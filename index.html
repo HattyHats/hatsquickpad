@@ -20,7 +20,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Inter:wght@300;400;500;600;700&family=Lora:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=118">
+    <link rel="stylesheet" href="style.css?v=119">
     
     <!-- Marked.js for markdown rendering -->
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
@@ -176,7 +176,7 @@
                         <div id="all-tabs-list" class="all-tabs-list"></div>
                     </div>
                 </div>
-                <button id="add-tab-btn" class="header-icon-btn" title="Add New Tab (Ctrl+T)">
+                <button id="add-tab-btn" class="header-icon-btn" title="Add New Tab (Alt+N)">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                 </button>
                 <button id="split-notes-btn" class="header-icon-btn" title="2 Notes Side-by-Side (Alt+2)">
@@ -1408,13 +1408,13 @@
     <div id="toast-container" class="toast-container"></div>
 
     <!-- Application Script (Standard Script for Universal file:// & HTTPS Compatibility) -->
-    <script src="app.js?v=118"></script>
+    <script src="app.js?v=119"></script>
     <script>
         // Auto-delete any legacy Service Worker caches immediately
         if (typeof window !== 'undefined' && 'caches' in window) {
             caches.keys().then((names) => {
                 names.forEach((name) => {
-                    if (name !== 'quickpad-v118') {
+                    if (name !== 'quickpad-v119') {
                         caches.delete(name);
                     }
                 });
@@ -1422,7 +1422,7 @@
         }
         if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
             window.addEventListener('load', () => {
-                navigator.serviceWorker.register('./sw.js?v=118')
+                navigator.serviceWorker.register('./sw.js?v=119')
                     .then((reg) => {
                         if (typeof reg.update === 'function') reg.update();
                         console.log('QuickPad SW active.');

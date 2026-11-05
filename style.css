@@ -17,7 +17,7 @@
     --primary-shadow: rgba(0, 255, 249, 0.4);
     --primary-rgb: 0, 255, 249;
     --header-height: 56px;
-    --hud-height: 48px;
+    --hud-height: 28px;
 }
 
 body.theme-matrix {

@@ -57,6 +57,7 @@
     try {
         let primaryDevId = localStorage.getItem('quickpad_device_id') || getCookieValue('qp_dev_id');
         const sessionDevId = sessionStorage.getItem('quickpad_tab_dev_id');
+        const sessionTabId = sessionStorage.getItem('quickpad_tab_inst_id');
         if (!primaryDevId) {
             primaryDevId = sessionDevId || ('dev_' + Date.now().toString(36) + Math.random().toString(36).substring(2));
         }
@@ -68,6 +69,7 @@
             myDeviceId = primaryDevId;
             isPrimaryDeviceTab = true;
             sessionStorage.setItem('quickpad_tab_dev_id', myDeviceId);
+            sessionStorage.setItem('quickpad_tab_inst_id', myTabInstanceId);
         } else {
             // On desktop, use the primary device ID unless another tab in the same browser is actively holding the primary lock
             let activeLock = null;
@@ -77,16 +79,18 @@
             } catch(e) {}
 
             const now = Date.now();
+            const isReloadOfPrimaryTab = activeLock && sessionTabId && activeLock.tabId === sessionTabId;
             const lockHeldByOtherLiveTab = activeLock &&
                 activeLock.tabId &&
                 activeLock.tabId !== myTabInstanceId &&
-                (now - (activeLock.ts || 0) < 4500) &&
-                sessionDevId !== primaryDevId;
+                !isReloadOfPrimaryTab &&
+                (now - (activeLock.ts || 0) < 12000);
 
             if (!lockHeldByOtherLiveTab) {
                 myDeviceId = primaryDevId;
                 isPrimaryDeviceTab = true;
                 sessionStorage.setItem('quickpad_tab_dev_id', myDeviceId);
+                sessionStorage.setItem('quickpad_tab_inst_id', myTabInstanceId);
                 try {
                     localStorage.setItem('quickpad_primary_tab_lock', JSON.stringify({ tabId: myTabInstanceId, devId: myDeviceId, ts: now }));
                 } catch(e) {}
@@ -97,6 +101,7 @@
                     myDeviceId = 'dev_' + now.toString(36) + Math.random().toString(36).substring(2);
                     sessionStorage.setItem('quickpad_tab_dev_id', myDeviceId);
                 }
+                sessionStorage.setItem('quickpad_tab_inst_id', myTabInstanceId);
             }
         }
     } catch(e) {
@@ -105,7 +110,9 @@
     }
 
     // iOS Keyboard Dismiss Fix
-    window.addEventListener('focusout', () => window.scrollTo(0, 0));
+    if (isMobileDevice) {
+        window.addEventListener('focusout', () => window.scrollTo(0, 0));
+    }
 
     // macOS Platform Detection & Dynamic Keyboard Label Adapter
     const isMacPlatform = (typeof navigator !== 'undefined') && (
@@ -751,10 +758,12 @@ Everything you type is encrypted directly in your browser with AES-256 before le
             const t = tabsObj[tid];
             if (!t) continue;
             if (t.is_secret) {
-                let encBlob = t.encrypted_blob || '';
-                if (!encBlob && t.secret_pass && t.content && !t.content.startsWith('U2FsdGVkX1') && typeof CryptoJS !== 'undefined') {
+                let encBlob = '';
+                if (t.secret_pass && typeof t.content === 'string' && t.content.length > 0 && !t.content.startsWith('U2FsdGVkX1') && typeof CryptoJS !== 'undefined') {
                     try { encBlob = CryptoJS.AES.encrypt(t.content, t.secret_pass).toString(); } catch(e) {}
-                } else if (!encBlob && t.content && t.content.startsWith('U2FsdGVkX1')) {
+                } else if (t.encrypted_blob) {
+                    encBlob = t.encrypted_blob;
+                } else if (t.content && t.content.startsWith('U2FsdGVkX1')) {
                     encBlob = t.content;
                 }
                 safeTabs[tid] = {
@@ -849,6 +858,11 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     let customDialogResolve = null;
 
     function showCustomPrompt(title, message, defaultValue = "") {
+        if (customDialogResolve) {
+            const prevResolve = customDialogResolve;
+            customDialogResolve = null;
+            prevResolve(null);
+        }
         return new Promise((resolve) => {
             customDialogResolve = resolve;
             const titleEl = document.getElementById('dialog-title');
@@ -866,6 +880,11 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     }
 
     function showCustomConfirm(title, message) {
+        if (customDialogResolve) {
+            const prevResolve = customDialogResolve;
+            customDialogResolve = null;
+            prevResolve(null);
+        }
         return new Promise((resolve) => {
             customDialogResolve = (val) => resolve(!!val);
             const titleEl = document.getElementById('dialog-title');
@@ -875,6 +894,8 @@ Everything you type is encrypted directly in your browser with AES-256 before le
             const input = document.getElementById('dialog-input');
             if (input) input.style.display = 'none';
             if (customDialogModal) customDialogModal.classList.remove('hidden');
+            const confirmBtn = document.getElementById('dialog-confirm-btn');
+            if (confirmBtn) setTimeout(() => confirmBtn.focus(), 30);
         });
     }
 
@@ -1189,14 +1210,27 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     function updateTaskProgress() {
         if (!editor || !hudTasks || !hudTasksContainer) return;
         const text = (glitchInterval ? currentGlitchOriginal : editor.value) || '';
-        const totalMatches = text.match(/^\s*-\s*\[[ xX]\]/gm);
-        if (!totalMatches || totalMatches.length === 0) {
+        const lines = text.split('\n');
+        let total = 0;
+        let done = 0;
+        let inCodeBlock = false;
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            if (/^\s*```/.test(line)) {
+                inCodeBlock = !inCodeBlock;
+                continue;
+            }
+            if (inCodeBlock) continue;
+            const m = line.match(/^\s*(?:>\s*)*(?:[-*+]|\d+\.)\s+\[([ xX])\]/);
+            if (m) {
+                total++;
+                if (m[1].toLowerCase() === 'x') done++;
+            }
+        }
+        if (total === 0) {
             hudTasksContainer.classList.add('hidden');
             return;
         }
-        const doneMatches = text.match(/^\s*-\s*\[[xX]\]/gm);
-        const total = totalMatches.length;
-        const done = doneMatches ? doneMatches.length : 0;
         const pct = Math.round((done / total) * 100);
         hudTasks.innerText = `☑️ ${done}/${total} (${pct}%)`;
         hudTasksContainer.classList.remove('hidden');
@@ -1255,10 +1289,17 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     // 7. --- Zero-Knowledge Encrypted Image Attachments ---
     function handleImageFile(file) {
         if (!file || !file.type.startsWith('image/') || !editor) return;
+        if (isReadOnly || isBurnMode || editor.readOnly) return;
+        if (tabsData[activeTabId] && tabsData[activeTabId].is_secret && !tabsData[activeTabId].secret_pass) return;
+        if (tabsData[activeTabId] && tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw')) {
+            showToast("Switch to a text/markdown tab to embed an image.", 'info');
+            return;
+        }
         const reader = new FileReader();
         reader.onload = (e) => {
             const img = new Image();
             img.onload = () => {
+                if (glitchInterval) stopCipherGlitchAnimation();
                 const maxDim = 1280;
                 let w = img.width;
                 let h = img.height;
@@ -1283,11 +1324,21 @@ Everything you type is encrypted directly in your browser with AES-256 before le
                 const tag = `\n![Image ${new Date().toLocaleTimeString()}](${compressedUrl})\n\n`;
                 editor.value = editor.value.substring(0, start) + tag + editor.value.substring(end);
                 editor.selectionStart = editor.selectionEnd = start + tag.length;
-                if (tabsData[activeTabId]) tabsData[activeTabId].content = editor.value;
-            if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId && multiPane2Editor && multiPane2Editor.value !== editor.value) {
-                multiPane2Editor.value = editor.value;
-                if (multiPanePreviews.pane2) updateMultiPanePreview(2);
-            }
+                if (tabsData[activeTabId]) {
+                    tabsData[activeTabId].content = editor.value;
+                    tabsContentDirty = true;
+                    dirtyTabIds.add(activeTabId);
+                }
+                if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId && multiPane2Editor && multiPane2Editor.value !== editor.value) {
+                    multiPane2Editor.value = editor.value;
+                    if (multiPanePreviews.pane2) updateMultiPanePreview(2);
+                }
+                broadcastLocalSync({
+                    type: 'tab_content',
+                    tid: activeTabId,
+                    content: editor.value,
+                    senderId: myDeviceId
+                });
                 updatePreview();
                 updateHUD();
                 saveWorkspace();
@@ -1354,6 +1405,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         window.addEventListener('resize', resizeWbCanvas);
 
         function startDraw(e) {
+            if (isReadOnly || isBurnMode) return;
             wbIsDrawing = true;
             saveWbHistory();
             strokeBatch = []; // reset batch on new stroke
@@ -1374,7 +1426,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         }
 
         function draw(e) {
-            if (!wbIsDrawing) return;
+            if (!wbIsDrawing || isReadOnly || isBurnMode) return;
             const rect = whiteboardCanvas.getBoundingClientRect();
             const clientX = e.clientX !== undefined ? e.clientX : (e.touches && e.touches[0] ? e.touches[0].clientX : 0);
             const clientY = e.clientY !== undefined ? e.clientY : (e.touches && e.touches[0] ? e.touches[0].clientY : 0);
@@ -1453,6 +1505,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 
         if (wbUndoBtn) {
             wbUndoBtn.addEventListener('click', () => {
+                if (isReadOnly || isBurnMode) return;
                 if (wbHistory.length > 0) {
                     const prev = wbHistory.pop();
                     wbCtx.putImageData(prev, 0, 0);
@@ -1463,6 +1516,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 
         if (wbClearBtn) {
             wbClearBtn.addEventListener('click', () => {
+                if (isReadOnly || isBurnMode) return;
                 saveWbHistory();
                 wbCtx.clearRect(0, 0, whiteboardCanvas.width, whiteboardCanvas.height);
                 saveWhiteboardToTab();
@@ -1472,6 +1526,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     }
 
     let wbIsLoading = false;
+    let wbLoadTimeout = null;
 
     function saveWbHistory() {
         if (!whiteboardCanvas || !wbCtx) return;
@@ -1482,17 +1537,29 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     }
 
     function saveWhiteboardToTab() {
-        if (!whiteboardCanvas || !activeTabId || !tabsData[activeTabId] || wbIsLoading) return;
+        if (!whiteboardCanvas || !activeTabId || !tabsData[activeTabId] || wbIsLoading || isReadOnly || isBurnMode) return;
         const isDraw = tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw');
         if (!isDraw) return;
         if (whiteboardCanvas.width <= 0 || whiteboardCanvas.height <= 0) return;
         const dataUrl = whiteboardCanvas.toDataURL('image/png');
         tabsData[activeTabId].content = dataUrl;
+        tabsContentDirty = true;
+        dirtyTabIds.add(activeTabId);
+        broadcastLocalSync({
+            type: 'tab_content',
+            tid: activeTabId,
+            content: dataUrl,
+            senderId: myDeviceId
+        });
         saveWorkspace();
     }
 
     function loadWhiteboardFromTab(dataUrl) {
         if (!whiteboardCanvas || !wbCtx) return;
+        if (wbLoadTimeout) {
+            clearTimeout(wbLoadTimeout);
+            wbLoadTimeout = null;
+        }
         const rect = canvasContainer ? canvasContainer.getBoundingClientRect() : null;
         const targetW = (rect && rect.width > 50) ? rect.width : (window.innerWidth || 800);
         const targetH = (rect && rect.height > 90) ? (rect.height - 42) : Math.max(300, window.innerHeight - 100);
@@ -1506,7 +1573,8 @@ Everything you type is encrypted directly in your browser with AES-256 before le
             wbIsLoading = true;
             const img = new Image();
             img.onload = () => {
-                setTimeout(() => {
+                wbLoadTimeout = setTimeout(() => {
+                    wbLoadTimeout = null;
                     wbCtx.drawImage(img, 0, 0);
                     saveWbHistory();
                     wbIsLoading = false;
@@ -2056,6 +2124,9 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 
             const myBubble = document.querySelector('#profile-avatar-display');
             if (myBubble) myBubble.classList.toggle('speaking', transmitting);
+
+            if (typeof updatePresenceUI === 'function') updatePresenceUI();
+            if (typeof syncMyCursor === 'function') syncMyCursor(true);
         },
 
         setMask(newMode) {
@@ -2320,12 +2391,9 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         voiceTestMonitorBtn.addEventListener('click', async (e) => {
             e.stopPropagation();
             // If mic not active yet, initialize it and update voice state so user can test immediately
-            if (!VoiceMaskEngine.micStream) {
-                const ok = await VoiceMaskEngine.startMic();
-                if (!ok) return;
-                isVoiceActive = true;
-                VoiceMaskEngine.setTransmitting(true);
-                updateVoiceUI();
+            if (!isVoiceActive) {
+                await startVoice();
+                if (!isVoiceActive) return;
             }
             VoiceMaskEngine.toggleHearMyVoice();
         });
@@ -2351,15 +2419,30 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     }
 
     // Push-to-Talk via Spacebar (active when in Muted mode)
+    let isSpacebarDown = false;
+    function releasePushToTalk() {
+        isSpacebarDown = false;
+        if (isPushToTalkActive) {
+            isPushToTalkActive = false;
+            VoiceMaskEngine.setTransmitting(false);
+            if (hudVoiceBtn) {
+                hudVoiceBtn.classList.remove('active', 'transmitting');
+                if (hudVoiceStatus) hudVoiceStatus.innerText = "Voice";
+            }
+        }
+    }
+
     window.addEventListener('keydown', async (e) => {
-        if (e.code === 'Space' && !isVoiceActive && !isPushToTalkActive) {
+        if (e.code === 'Space' && !e.repeat && !isVoiceActive && !isPushToTalkActive) {
             const tag = document.activeElement ? document.activeElement.tagName : '';
-            const isTypingField = ['INPUT', 'TEXTAREA'].includes(tag) || (document.activeElement && document.activeElement.isContentEditable);
-            if (!isTypingField) {
+            const isInteractiveField = ['INPUT', 'TEXTAREA', 'BUTTON', 'SELECT'].includes(tag) || (document.activeElement && document.activeElement.isContentEditable);
+            if (!isInteractiveField) {
                 e.preventDefault();
+                isSpacebarDown = true;
                 await VoiceMaskEngine.initContext();
+                if (!isSpacebarDown) return;
                 const ok = await VoiceMaskEngine.startMic();
-                if (ok) {
+                if (ok && isSpacebarDown && !isVoiceActive) {
                     isPushToTalkActive = true;
                     VoiceMaskEngine.setTransmitting(true);
                     if (hudVoiceBtn) {
@@ -2372,15 +2455,12 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     });
 
     window.addEventListener('keyup', (e) => {
-        if (e.code === 'Space' && isPushToTalkActive) {
-            isPushToTalkActive = false;
-            VoiceMaskEngine.setTransmitting(false);
-            if (hudVoiceBtn) {
-                hudVoiceBtn.classList.remove('active', 'transmitting');
-                if (hudVoiceStatus) hudVoiceStatus.innerText = "Voice";
-            }
+        if (e.code === 'Space') {
+            releasePushToTalk();
         }
     });
+
+    window.addEventListener('blur', releasePushToTalk);
 
     // Resume AudioContexts on any pointer click anywhere on the page
     document.addEventListener('pointerdown', () => {
@@ -2412,7 +2492,9 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         };
 
         recognition.onresult = (event) => {
-            if (!editor || isReadOnly || isBurnMode || (tabsData[activeTabId] && tabsData[activeTabId].name.endsWith('.draw'))) return;
+            if (!editor || isReadOnly || isBurnMode || editor.readOnly) return;
+            if (tabsData[activeTabId] && (tabsData[activeTabId].name.endsWith('.draw') || (tabsData[activeTabId].is_secret && !tabsData[activeTabId].secret_pass))) return;
+            if (glitchInterval) stopCipherGlitchAnimation();
             
             let interimTranscript = '';
             for (let i = event.resultIndex; i < event.results.length; ++i) {
@@ -2449,6 +2531,11 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         };
 
         recognition.onerror = (event) => {
+            if (event.error === 'no-speech') return; // Keep listening across pauses
+            if (event.error === 'aborted') {
+                stopDictation();
+                return;
+            }
             console.error('Speech recognition error', event.error);
             showToast("Dictation error: " + event.error, 'error');
             stopDictation();
@@ -2513,7 +2600,17 @@ Everything you type is encrypted directly in your browser with AES-256 before le
                 ["encrypt"]
             );
 
-            const payload = JSON.stringify({ tabs: tabsData, title: "QuickPad Vault Export", exportedAt: new Date().toISOString() });
+            const safeExportTabs = {};
+            for (let tid in tabsData) {
+                const t = tabsData[tid];
+                if (!t) continue;
+                safeExportTabs[tid] = {
+                    name: t.name,
+                    content: (t.is_secret && !t.secret_pass) ? '[🔒 Protected Secret Tab — Unlock before exporting]' : (t.content || ''),
+                    is_secret: !!t.is_secret
+                };
+            }
+            const payload = JSON.stringify({ tabs: safeExportTabs, title: "QuickPad Vault Export", exportedAt: new Date().toISOString() });
             const ciphertext = await window.crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, key, enc.encode(payload));
 
             const saltB64 = arrayBufferToBase64(salt);
@@ -2570,15 +2667,21 @@ document.getElementById("vault").style.display="block";
 renderTabs(payload.tabs);
 }catch(err){document.getElementById("err").style.display="block";}
 }
+function showTabContent(disp,tab){
+const c=(tab&&tab.content)||"";
+if(tab&&tab.name&&tab.name.endsWith(".draw")&&c.startsWith("data:image/")){
+disp.innerHTML="";const img=document.createElement("img");img.src=c;img.style.maxWidth="100%";disp.appendChild(img);
+}else{disp.textContent=c;}
+}
 function renderTabs(tabs){
 const tb=document.getElementById("tabs-bar"),disp=document.getElementById("display");tb.innerHTML="";
 const keys=Object.keys(tabs);
 keys.forEach((k,idx)=>{
 const b=document.createElement("button");b.className="tab-btn"+(idx===0?" active":"");b.innerText=tabs[k].name||"note.txt";
-b.onclick=()=>{document.querySelectorAll(".tab-btn").forEach(x=>x.classList.remove("active"));b.classList.add("active");disp.innerText=tabs[k].content||"";};
+b.onclick=()=>{document.querySelectorAll(".tab-btn").forEach(x=>x.classList.remove("active"));b.classList.add("active");showTabContent(disp,tabs[k]);};
 tb.appendChild(b);
 });
-if(keys.length>0)disp.innerText=tabs[keys[0]].content||"";
+if(keys.length>0)showTabContent(disp,tabs[keys[0]]);
 }
 document.getElementById("btn").onclick=unlock;
 document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
@@ -2587,12 +2690,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 </html>`;
 
             const blob = new Blob([htmlTemplate], { type: 'text/html;charset=utf-8' });
+            const objUrl = URL.createObjectURL(blob);
             const dl = document.createElement('a');
-            dl.href = URL.createObjectURL(blob);
+            dl.href = objUrl;
             dl.download = `quickpad-vault-${new Date().toISOString().slice(0,10)}.html`;
             document.body.appendChild(dl);
             dl.click();
             dl.remove();
+            setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
             hideLoader();
             showToast("🔐 Encrypted standalone HTML exported!", 'success');
         } catch(e) {
@@ -2626,6 +2731,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         dropdownGroups.forEach(group => {
             const menu = group.querySelector('.dropdown-menu');
             if (!menu) return;
+            let lastHoverOpenTime = 0;
 
             // Teleport dropdown menu to document.body so it is never clipped by #app-header or overflow
             document.body.appendChild(menu);
@@ -2677,6 +2783,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
             function openThisDropdown() {
                 clearTimeout(closeTimeout);
+                if (group.id === 'tabs-all-dropdown-group' && typeof renderTabsAllMenu === 'function') {
+                    renderTabsAllMenu();
+                }
                 menu.classList.remove('hidden');
                 if (activeMenu && activeMenu !== menu) {
                     activeMenu.classList.remove('show');
@@ -2703,6 +2812,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             group.addEventListener('click', (e) => {
                 e.stopPropagation();
                 if (menu.classList.contains('show')) {
+                    if (Date.now() - lastHoverOpenTime < 350) {
+                        updateMenuPosition();
+                        return;
+                    }
                     closeAllDropdowns();
                 } else {
                     openThisDropdown();
@@ -2712,6 +2825,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             // Hover Support (Desktop Mouse)
             group.addEventListener('mouseenter', () => {
                 if (window.matchMedia('(hover: hover)').matches) {
+                    if (!menu.classList.contains('show')) {
+                        lastHoverOpenTime = Date.now();
+                    }
                     openThisDropdown();
                 }
             });
@@ -2833,66 +2949,56 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         return 'poll_' + Math.abs(hash).toString(36);
     }
 
+    function replaceOutsideCodeBlocks(text, replacerFn) {
+        if (!text) return '';
+        const parts = text.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+        for (let i = 0; i < parts.length; i += 2) {
+            parts[i] = replacerFn(parts[i]);
+        }
+        return parts.join('');
+    }
+
     function processPollMarkup(text) {
         if (!text) return '';
-        return text.replace(/\[poll:\s*([^\|\]]+)((?:\|[^\|\]]+)+)\]/g, (match, q, rawOptions) => {
-            const question = q.trim();
-            const pollId = generatePollId(question);
-            const options = rawOptions.split('|').map(o => o.trim()).filter(Boolean);
-            if (options.length === 0) return match;
+        return replaceOutsideCodeBlocks(text, (segment) => {
+            return segment.replace(/\[poll:\s*([^\|\]]+)((?:\|[^\|\]]+)+)\]/g, (match, q, rawOptions) => {
+                const question = q.trim();
+                const pollId = generatePollId(question);
+                const options = rawOptions.split('|').map(o => o.trim()).filter(Boolean);
+                if (options.length === 0) return match;
 
-            const pollData = workspacePolls[pollId] || { options: {} };
-            let totalVotes = 0;
-            const optionCounts = options.map((opt, idx) => {
-                const voters = (pollData.options && pollData.options[idx]) ? pollData.options[idx] : [];
-                totalVotes += voters.length;
-                return voters.length;
+                const pollData = workspacePolls[pollId] || { options: {} };
+                let totalVotes = 0;
+                const optionCounts = options.map((opt, idx) => {
+                    const voters = (pollData.options && pollData.options[idx]) ? pollData.options[idx] : [];
+                    totalVotes += voters.length;
+                    return voters.length;
+                });
+
+                let optionsHtml = '';
+                options.forEach((opt, idx) => {
+                    const count = optionCounts[idx];
+                    const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+                    const voters = (pollData.options && pollData.options[idx]) ? pollData.options[idx] : [];
+                    const hasVoted = voters.includes(myDeviceId);
+
+                    optionsHtml += `<div class="poll-option-row ${hasVoted ? 'voted' : ''}" data-poll-id="${pollId}" data-opt-idx="${idx}"><div class="poll-bar-fill" style="width: ${pct}%"></div><div class="poll-option-content"><span class="poll-option-text"><span class="poll-check-icon">✓</span><span>${escapeHtml(opt)}</span></span><span class="poll-stats">${count} (${pct}%)</span></div></div>`;
+                });
+
+                return `<div class="cyber-poll-card" data-poll-id="${pollId}"><div class="cyber-poll-header"><span class="cyber-poll-title">📊 ${escapeHtml(question)}</span><span class="cyber-poll-badge">LIVE POLL</span></div><div class="cyber-poll-options">${optionsHtml}</div><div class="cyber-poll-footer"><span>Total: ${totalVotes} ${totalVotes === 1 ? 'vote' : 'votes'}</span><span>Click option to vote / unvote</span></div></div>`;
             });
-
-            let optionsHtml = '';
-            options.forEach((opt, idx) => {
-                const count = optionCounts[idx];
-                const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
-                const voters = (pollData.options && pollData.options[idx]) ? pollData.options[idx] : [];
-                const hasVoted = voters.includes(myDeviceId);
-
-                optionsHtml += `
-                    <div class="poll-option-row ${hasVoted ? 'voted' : ''}" data-poll-id="${pollId}" data-opt-idx="${idx}">
-                        <div class="poll-bar-fill" style="width: ${pct}%"></div>
-                        <div class="poll-option-content">
-                            <span class="poll-option-text">
-                                <span class="poll-check-icon">✓</span>
-                                <span>${escapeHtml(opt)}</span>
-                            </span>
-                            <span class="poll-stats">${count} (${pct}%)</span>
-                        </div>
-                    </div>
-                `;
-            });
-
-            return `
-                <div class="cyber-poll-card" data-poll-id="${pollId}">
-                    <div class="cyber-poll-header">
-                        <span class="cyber-poll-title">📊 ${escapeHtml(question)}</span>
-                        <span class="cyber-poll-badge">LIVE POLL</span>
-                    </div>
-                    <div class="cyber-poll-options">
-                        ${optionsHtml}
-                    </div>
-                    <div class="cyber-poll-footer">
-                        <span>Total: ${totalVotes} ${totalVotes === 1 ? 'vote' : 'votes'}</span>
-                        <span>Click option to vote / unvote</span>
-                    </div>
-                </div>
-            `;
         });
     }
 
-    function wirePollListeners() {
-        if (!preview) return;
-        preview.querySelectorAll('.poll-option-row').forEach(row => {
+    function wirePollListeners(targetContainer = preview) {
+        if (!targetContainer) return;
+        targetContainer.querySelectorAll('.poll-option-row').forEach(row => {
             row.addEventListener('click', (e) => {
                 e.stopPropagation();
+                if (isReadOnly || isBurnMode) {
+                    showToast("Read-only mode: voting disabled", 'info');
+                    return;
+                }
                 const pollId = row.getAttribute('data-poll-id');
                 const optIdx = parseInt(row.getAttribute('data-opt-idx'));
                 if (!pollId || isNaN(optIdx)) return;
@@ -2920,6 +3026,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
                 isPollsDirty = true;
                 updatePreview();
+                if (multiNoteMode === 2 && multiPanePreviews.pane2) {
+                    updateMultiPanePreview(2);
+                }
                 saveWorkspace();
             });
         });
@@ -2978,9 +3087,11 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         }
 
         try {
-            // 1. Pre-process poll syntax into cyber poll cards & markdown highlights
+            // 1. Pre-process poll syntax into cyber poll cards & markdown highlights (skipping code blocks)
             let processedContent = typeof processPollMarkup === 'function' ? processPollMarkup(rawContent) : rawContent;
-            processedContent = processedContent.replace(/==([^=\n\r]+)==/g, '<mark class="hl-yellow">$1</mark>');
+            processedContent = replaceOutsideCodeBlocks(processedContent, (segment) => {
+                return segment.replace(/==(\S(?:[^=\n\r]*?\S)?)==/g, '<mark class="hl-yellow">$1</mark>');
+            });
 
             // 2. Render Markdown & sanitize (preserving mark and style attributes)
             let parsed = '';
@@ -3020,19 +3131,18 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     const code = block.textContent;
                     const container = document.createElement('div');
                     container.className = 'mermaid';
-                    const containerId = 'mermaid-' + Date.now() + '-' + idx;
-                    container.id = containerId;
+                    const renderSvgId = 'mermaid-svg-' + Date.now() + '-' + idx;
                     try {
-                        mermaid.render(containerId, code).then(res => {
+                        mermaid.render(renderSvgId, code).then(res => {
                             container.innerHTML = res.svg;
                         }).catch(err => {
                             container.innerHTML = `<span style="color:#ff0055;font-size:0.8rem;font-family:monospace;">[Mermaid Diagram Error: ${escapeHtml(err.message || 'Syntax Error')}]</span>`;
-                            const errEl = document.getElementById('d' + containerId);
+                            const errEl = document.getElementById('d' + renderSvgId);
                             if (errEl) errEl.remove();
                         });
                     } catch(err) {
                         container.innerText = code;
-                        const errEl = document.getElementById('d' + containerId);
+                        const errEl = document.getElementById('d' + renderSvgId);
                         if (errEl) errEl.remove();
                     }
                     if (pre && pre.parentNode) pre.parentNode.replaceChild(container, pre);
@@ -3058,25 +3168,28 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         // 6. Wire interactive task list checkboxes
         try {
             preview.querySelectorAll('input[type="checkbox"]').forEach((checkbox, idx) => {
-                checkbox.removeAttribute('disabled');
-                checkbox.addEventListener('change', (e) => {
-                    toggleTaskInEditor(idx, e.target.checked);
-                });
+                if (!isReadOnly && !isBurnMode) {
+                    checkbox.removeAttribute('disabled');
+                    checkbox.addEventListener('change', (e) => {
+                        toggleTaskInEditor(idx, e.target.checked);
+                    });
+                }
             });
         } catch (e) {}
 
         // 7. Wire interactive poll click listeners
         if (typeof wirePollListeners === 'function') {
-            try { wirePollListeners(); } catch (e) {}
+            try { wirePollListeners(preview); } catch (e) {}
         }
     }
 
     function toggleTaskInEditor(taskIndex, isChecked) {
-        if (!editor) return;
+        if (!editor || isReadOnly || isBurnMode || editor.readOnly) return;
+        if (glitchInterval) stopCipherGlitchAnimation();
         const lines = editor.value.split('\n');
         let currentTask = 0;
         let inCodeBlock = false;
-        const taskRegex = /^(\s*(?:[-*+]|\d+\.)\s+\[)[ xX](\])/;
+        const taskRegex = /^(\s*(?:>\s*)*(?:[-*+]|\d+\.)\s+\[)[ xX](\])/;
         for (let i = 0; i < lines.length; i++) {
             if (/^\s*```/.test(lines[i])) {
                 inCodeBlock = !inCodeBlock;
@@ -3229,7 +3342,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     avatarPresetBtns.forEach(btn => {
         btn.addEventListener('click', () => {
             const emoji = btn.getAttribute('data-avatar');
-            if (profileAvatarInput) profileAvatarInput.value = emoji;
+            if (profileAvatarInput) profileAvatarInput.value = '';
             myAvatarUrl = emoji;
             updateProfileUI();
             if (profileAvatarClearBtn) profileAvatarClearBtn.classList.remove('hidden');
@@ -3240,7 +3353,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         profilePillBtn.addEventListener('click', () => {
             if (profileNameInput) profileNameInput.value = myUsername !== 'Anon' ? myUsername : '';
             if (profileAvatarInput) {
-                // If it's a web URL, show it; don't dump huge data URLs in text input
+                // If it's a web URL, show it; don't dump huge data URLs or emojis in url input
                 profileAvatarInput.value = (myAvatarUrl && (myAvatarUrl.startsWith('http://') || myAvatarUrl.startsWith('https://'))) ? myAvatarUrl : '';
             }
             updateProfileUI();
@@ -3266,6 +3379,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             const inputVal = profileAvatarInput ? profileAvatarInput.value.trim() : '';
             if (inputVal) {
                 myAvatarUrl = inputVal;
+            } else if (myAvatarUrl && (myAvatarUrl.startsWith('http://') || myAvatarUrl.startsWith('https://'))) {
+                myAvatarUrl = '';
             }
             
             localStorage.setItem('quickpad_username', myUsername);
@@ -3374,7 +3489,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     }
                 }
                 if (isDuressUnlocked) {
+                    if (tabsBar) tabsBar.classList.remove('hidden');
+                    if (liveHud) liveHud.classList.remove('hidden');
                     tabsData = { 'main': { name: 'notes.txt', content: duressContent || 'Biology 101 Lecture Notes - Cell Mitosis\n\n1. Interphase\n2. Prophase\n3. Metaphase\n4. Anaphase\n5. Telophase', is_encrypted: false } };
+                    tabOrder = ['main'];
                     activeTabId = 'main';
                     renderTabs();
                     if (editor) {
@@ -3383,13 +3501,16 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     }
                     updatePreview();
                     updateHUD();
+                    isAppInitialized = true;
                     return;
                 }
                 if (!unlocked) {
+                    if (liveHud) liveHud.classList.remove('hidden');
                     if (editor) {
                         editor.value = "🔒 Protected Read-Only Note — Passcode required to decrypt.";
                         editor.readOnly = true;
                     }
+                    isAppInitialized = true;
                     return;
                 }
             } else if (rawToken.includes('_')) {
@@ -3434,10 +3555,16 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         const parsed = JSON.parse(savedOrder);
                         if (Array.isArray(parsed) && parsed.length > 0) {
                             tabOrder = parsed;
-                            ensureTabOrder();
                         }
                     }
                 } catch(e){}
+                ensureTabOrder();
+                if (!tabsData[activeTabId]) {
+                    activeTabId = tabOrder[0] || Object.keys(tabsData)[0] || 'main';
+                }
+                if (tabsData[activeTabId]) {
+                    switchTab(activeTabId, true);
+                }
                 try {
                     const savedMulti = localStorage.getItem('quickpad_multi_note_' + currentToken);
                     if (savedMulti && savedMulti === '2') {
@@ -3481,6 +3608,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
             container.addEventListener('mousedown', (e) => {
                 if (e.target.closest('button, input, select, a, .flare-btn, .dropdown-group, .tab')) return;
+                if (container.id === 'app-header' && e.target.closest('#tabs-bar')) return;
                 isDown = true;
                 startX = e.pageX - container.offsetLeft;
                 scrollLeft = container.scrollLeft;
@@ -3543,6 +3671,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             if (data.senderId !== myDeviceId) {
                                 triggerTabRemoteActivity(data.tid, data.senderId, (peerCursorsData[data.senderId] ? peerCursorsData[data.senderId].name : null));
                             }
+                            if (isTypingInTab(data.tid)) {
+                                lastSyncedServerTabs[data.tid] = { content: data.content };
+                                return;
+                            }
                             tabsData[data.tid].content = data.content;
                             lastSavedTabsJSON = JSON.stringify(tabsData);
                             lastSyncedServerTabs[data.tid] = { content: data.content };
@@ -3561,7 +3693,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                             const start = editor.selectionStart;
                                             const end = editor.selectionEnd;
                                             editor.value = data.content;
-                                            editor.setSelectionRange(start, end);
+                                            const maxLen = editor.value.length;
+                                            editor.setSelectionRange(Math.min(start, maxLen), Math.min(end, maxLen));
                                         } else {
                                             editor.value = data.content;
                                         }
@@ -3579,7 +3712,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         const start = multiPane2Editor.selectionStart;
                                         const end = multiPane2Editor.selectionEnd;
                                         multiPane2Editor.value = data.content;
-                                        multiPane2Editor.setSelectionRange(start, end);
+                                        const maxLen = multiPane2Editor.value.length;
+                                        multiPane2Editor.setSelectionRange(Math.min(start, maxLen), Math.min(end, maxLen));
                                     } else {
                                         multiPane2Editor.value = data.content;
                                     }
@@ -3630,8 +3764,15 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         if (typeof checkLockedTabUI === 'function') checkLockedTabUI(activeTabId);
                         if (tabsData[activeTabId] && editor && (!tabsData[activeTabId].is_secret || tabsData[activeTabId].secret_pass)) {
                             const isDraw = tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw');
-                            if (!isDraw) {
+                            if (!isDraw && !isTypingInTab(activeTabId) && editor.value !== (tabsData[activeTabId].content || '')) {
+                                const isFocused = (document.activeElement === editor);
+                                const start = editor.selectionStart;
+                                const end = editor.selectionEnd;
                                 editor.value = tabsData[activeTabId].content || '';
+                                if (isFocused) {
+                                    const maxLen = editor.value.length;
+                                    editor.setSelectionRange(Math.min(start, maxLen), Math.min(end, maxLen));
+                                }
                                 updatePreview();
                                 updateHUD();
                             }
@@ -3738,7 +3879,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         }
                     }
                 } else if (data.type === 'request_initial_sync') {
-                    if (tabsData && Object.keys(tabsData).length > 0) {
+                    const hasAuthoritativeLocalData = hasLoadedInitialCloudSnapshot || !!lastSavedTabsJSON || tabsContentDirty;
+                    if (hasAuthoritativeLocalData && tabsData && Object.keys(tabsData).length > 0) {
                         broadcastLocalSync({
                             type: 'tabs_structure',
                             tabs: tabsData,
@@ -3834,6 +3976,11 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     removePeerCursor(staleCid);
                     delete peerCursorsData[staleCid];
                     byIdentityKey.set(k, keepCid);
+                    for (const [mapKey, mapVal] of byIdentityKey.entries()) {
+                        if (mapVal === staleCid) {
+                            byIdentityKey.set(mapKey, keepCid);
+                        }
+                    }
 
                     if (db && currentToken && !isBurnMode) {
                         try {
@@ -3842,6 +3989,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             db.collection("workspaces").doc(currentToken).update(delPayload).catch(() => {});
                         } catch(e) {}
                     }
+                    if (staleCid === cid) break;
                 }
             }
         }
@@ -4001,7 +4149,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     // Heartbeat to keep collaborator presence in sync across tabs and cloud (only when page is visible)
     setInterval(() => {
-        if (isPrimaryDeviceTab && !isMobileDevice && !document.hidden) {
+        if (isPrimaryDeviceTab && !isMobileDevice) {
             try {
                 localStorage.setItem('quickpad_primary_tab_lock', JSON.stringify({ tabId: myTabInstanceId, devId: myDeviceId, ts: Date.now() }));
             } catch(e) {}
@@ -4117,6 +4265,13 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (!cLocal) return { text: remote, cursor: Math.min(localCursor, remote.length) };
         if (!cRemote) return { text: local, cursor: Math.min(localCursor, local.length) };
 
+        // Case 0: Concurrent appends at the end of the document
+        if (cLocal.start >= base.length && cRemote.start >= base.length) {
+            const sep = (base.endsWith('\n') || cRemote.insertedText.endsWith('\n') || cLocal.insertedText.startsWith('\n')) ? '' : '\n';
+            const merged = base + cRemote.insertedText + sep + cLocal.insertedText;
+            return { text: merged, cursor: merged.length };
+        }
+
         // Case 1: Remote change is strictly after local change
         if (cRemote.start >= cLocal.start + cLocal.delCount) {
             const localDelta = cLocal.insertedText.length - cLocal.delCount;
@@ -4150,14 +4305,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             return { text: merged, cursor: Math.max(0, Math.min(newCursor, merged.length)) };
         }
 
-        // Case 3: Overlapping changes in the same region (e.g. concurrent appends)
-        if (cLocal.start >= base.length && cRemote.start >= base.length) {
-            const sep = (base.endsWith('\n') || cRemote.insertedText.endsWith('\n') || cLocal.insertedText.startsWith('\n')) ? '' : '\n';
-            const merged = base + cRemote.insertedText + sep + cLocal.insertedText;
-            return { text: merged, cursor: merged.length };
-        }
-
         // Interleaved non-destructive combination (keep both lines)
+        if (!cRemote.insertedText) {
+            return { text: local, cursor: Math.min(localCursor, local.length) };
+        }
         const merged = local + '\n' + cRemote.insertedText;
         return { text: merged, cursor: localCursor };
     }
@@ -4204,10 +4355,17 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         let hasUnappliedServerChanges = false;
                         if (data.tabs) {
                             for (let tid in data.tabs) {
-                                let content = data.tabs[tid].content || '';
+                                let sTabPre = data.tabs[tid];
+                                let content = sTabPre.content || '';
                                 if (vaultPassword && content.startsWith("U2FsdGVkX1") && typeof CryptoJS !== 'undefined') {
                                     try {
                                         const dec = CryptoJS.AES.decrypt(content, vaultPassword).toString(CryptoJS.enc.Utf8);
+                                        if (dec && dec.length > 0) content = dec;
+                                    } catch(e) {}
+                                }
+                                if (sTabPre.is_secret && content.startsWith("U2FsdGVkX1") && tabsData[tid] && tabsData[tid].secret_pass && typeof CryptoJS !== 'undefined') {
+                                    try {
+                                        const dec = CryptoJS.AES.decrypt(content, tabsData[tid].secret_pass).toString(CryptoJS.enc.Utf8);
                                         if (dec && dec.length > 0) content = dec;
                                     } catch(e) {}
                                 }
@@ -4215,8 +4373,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     // Check if another device modified a different tab concurrently just before our write landed
                                     const localVal = tabsData[tid] ? (tabsData[tid].content || '') : '';
                                     const sentByMe = lastSentByMeTabs[tid];
-                                    const normServer = content.replace(/\r\n/g, '\n').trimEnd();
-                                    const normLocal = localVal.replace(/\r\n/g, '\n').trimEnd();
+                                    const normServer = content.replace(/\r\n/g, '\n');
+                                    const normLocal = localVal.replace(/\r\n/g, '\n');
                                     if (normServer !== normLocal && (sentByMe === undefined || content !== sentByMe)) {
                                         hasUnappliedServerChanges = true;
                                     } else {
@@ -4267,7 +4425,11 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             if (duressPin && vaultPassword.trim() === duressPin.trim()) {
                                 isDuressUnlocked = true;
                                 isReadOnly = true;
+                                if (multiNoteMode > 1) setMultiNoteLayout(1);
+                                if (multiPane2Editor) multiPane2Editor.value = '';
+                                if (multiPane2Preview) multiPane2Preview.innerHTML = '';
                                 tabsData = { 'main': { name: 'notes.txt', content: duressContent || 'Biology 101 Lecture Notes - Cell Mitosis\n\n1. Interphase\n2. Prophase\n3. Metaphase\n4. Anaphase\n5. Telophase', is_encrypted: false } };
+                                tabOrder = ['main'];
                                 renderTabs();
                                 switchTab('main', true);
                                 return;
@@ -4350,7 +4512,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     for (let dupTid of tids) {
                                         if (dupTid !== primaryTid) {
                                             const dupContent = (serverTabs[dupTid] && serverTabs[dupTid].content) ? serverTabs[dupTid].content.trim() : '';
-                                            if (!dupContent) {
+                                            const hasLocalEdits = dirtyTabIds.has(dupTid) || !!(tabsData[dupTid] && tabsData[dupTid].content && tabsData[dupTid].content.trim());
+                                            if (!dupContent && !hasLocalEdits) {
                                                 delete serverTabs[dupTid];
                                                 if (tabsData[dupTid]) {
                                                     delete tabsData[dupTid];
@@ -4370,12 +4533,22 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                                 const extMatch = (serverTabs[dupTid].name || '').match(/\.[^/.]+$/);
                                                 const ext = extMatch ? extMatch[0] : '.txt';
                                                 const base = (serverTabs[dupTid].name || 'tab').replace(/\.[^/.]+$/, '');
-                                                const disambiguatedName = `${base}-2${ext}`;
+                                                const existingNamesLower = new Set(Object.values(serverTabs).map(t => (t && t.name ? t.name.trim().toLowerCase() : '')));
+                                                let suffixNum = 2;
+                                                let disambiguatedName = `${base}-${suffixNum}${ext}`;
+                                                while (existingNamesLower.has(disambiguatedName.toLowerCase())) {
+                                                    suffixNum++;
+                                                    disambiguatedName = `${base}-${suffixNum}${ext}`;
+                                                }
+                                                existingNamesLower.add(disambiguatedName.toLowerCase());
                                                 serverTabs[dupTid].name = disambiguatedName;
                                                 if (tabsData[dupTid]) {
                                                     tabsData[dupTid].name = disambiguatedName;
                                                     tabsUpdated = true;
                                                 }
+                                                dirtyTabIds.add(dupTid);
+                                                tabsContentDirty = true;
+                                                scheduleWorkspaceSave();
                                             }
                                         }
                                     }
@@ -4402,7 +4575,11 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     if (tid === activeTabId) {
                                         if (typeof checkLockedTabUI === 'function') checkLockedTabUI(tid);
                                         if (!isServerSecret || tabsData[tid].secret_pass) {
-                                            if (editor) {
+                                            const isDraw = sTab.name && sTab.name.endsWith('.draw');
+                                            if (isDraw) {
+                                                if (typeof updateViewVisibility === 'function') updateViewVisibility();
+                                                loadWhiteboardFromTab(content);
+                                            } else if (editor) {
                                                 editor.value = content;
                                                 editor.readOnly = isReadOnly;
                                             }
@@ -4427,8 +4604,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         }
                                     }
 
-                                    // If secret tab was updated with ciphertext and this tab doesn't have password
-                                    if (isServerSecret && isCiphertext && !tabsData[tid].secret_pass) {
+                                    // If secret tab is still ciphertext after decryption attempt (either no password or password changed remotely)
+                                    if (isServerSecret && isCiphertext) {
+                                        tabsData[tid].secret_pass = null;
+                                        tabsData[tid].content = '';
                                         tabsData[tid].encrypted_blob = content;
                                         if (tid === activeTabId && typeof checkLockedTabUI === 'function') {
                                             checkLockedTabUI(tid);
@@ -4442,8 +4621,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
                                     let localContent = tabsData[tid].content || '';
                                     let baseContent = lastSyncedServerTabs[tid] ? lastSyncedServerTabs[tid].content : '';
-                                    let normLocal = localContent.replace(/\r\n/g, '\n').trimEnd();
-                                    let normServer = content.replace(/\r\n/g, '\n').trimEnd();
+                                    let normLocal = localContent.replace(/\r\n/g, '\n');
+                                    let normServer = content.replace(/\r\n/g, '\n');
 
                                     const serverChanged = (normServer !== normLocal);
                                     const isDirtyLocally = dirtyTabIds.has(tid);
@@ -4453,6 +4632,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     if (serverChanged && (!isOwnTabEcho || isInitialLoad)) {
                                         let finalContent = content;
                                         let newCursorPos = null;
+                                        const isDrawTab = !!(tabsData[tid].name && tabsData[tid].name.endsWith('.draw'));
 
                                         // Glow the tab if a collaborator changed its content and local user is not viewing it
                                         if (data.last_writer && data.last_writer !== myDeviceId) {
@@ -4463,9 +4643,19 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                             triggerTabRemoteActivity(tid, null, null);
                                         }
 
-                                        if (isDirtyLocally || isCurrentlyTypingInThisTab) {
+                                        if (isDrawTab) {
+                                            if (typeof wbIsDrawing !== 'undefined' && wbIsDrawing && tid === activeTabId) {
+                                                finalContent = localContent;
+                                            } else {
+                                                finalContent = content;
+                                                tabsData[tid].content = finalContent;
+                                                dirtyTabIds.delete(tid);
+                                            }
+                                        } else if (isDirtyLocally || isCurrentlyTypingInThisTab) {
                                             // Non-blocking 3-way concurrent merge!
-                                            const activeTextarea = (tid === activeTabId) ? editor : ((multiNoteMode === 2 && multiPaneTabs.pane2 === tid) ? multiPane2Editor : null);
+                                            const activeTextarea = (multiNoteMode === 2 && multiPaneTabs.pane2 === tid && document.activeElement === multiPane2Editor)
+                                                ? multiPane2Editor
+                                                : ((tid === activeTabId) ? editor : ((multiNoteMode === 2 && multiPaneTabs.pane2 === tid) ? multiPane2Editor : null));
                                             const currentCursor = activeTextarea ? activeTextarea.selectionStart || 0 : 0;
 
                                             const mergeResult = mergeConcurrentEdits(baseContent, localContent, content, currentCursor);
@@ -4535,21 +4725,33 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             
                             // Remove tabs deleted remotely (only when serverTabs has entries and tab is not dirty locally)
                             if (Object.keys(serverTabs).length > 0) {
+                                let deletedAnyRemoteTab = false;
+                                let deletedPane2Tab = false;
                                 for (let tid in tabsData) {
                                     if (!serverTabs[tid] && !dirtyTabIds.has(tid)) {
-                                        delete tabsData[tid];
-                                        tabsUpdated = true;
-                                        if (tid === activeTabId) {
-                                            activeTabId = Object.keys(tabsData)[0] || 'main';
-                                            if (!tabsData[activeTabId]) {
-                                                tabsData[activeTabId] = { name: 'main.txt', content: '', is_encrypted: false };
-                                            }
-                                            switchTab(activeTabId, true);
-                                        }
                                         if (multiNoteMode === 2 && multiPaneTabs.pane2 === tid) {
-                                            updateMultiPaneSelectors();
-                                            loadMultiPaneContent(2);
+                                            deletedPane2Tab = true;
                                         }
+                                        delete tabsData[tid];
+                                        delete lastSyncedServerTabs[tid];
+                                        delete lastSentByMeTabs[tid];
+                                        if (typeof clearTabRemoteActivity === 'function') clearTabRemoteActivity(tid);
+                                        tabsUpdated = true;
+                                        deletedAnyRemoteTab = true;
+                                    }
+                                }
+                                if (deletedAnyRemoteTab) {
+                                    ensureTabOrder();
+                                    if (!tabsData[activeTabId]) {
+                                        activeTabId = tabOrder[0] || Object.keys(tabsData)[0] || 'main';
+                                        if (!tabsData[activeTabId]) {
+                                            tabsData[activeTabId] = { name: 'main.txt', content: '', is_encrypted: false };
+                                        }
+                                        switchTab(activeTabId, true);
+                                    }
+                                    if (deletedPane2Tab && multiNoteMode === 2) {
+                                        updateMultiPaneSelectors();
+                                        loadMultiPaneContent(2);
                                     }
                                 }
                             }
@@ -4655,6 +4857,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 const prevFlareTime = prevPeer ? prevPeer.lastFlareTime : 0;
                                 const prevLaserTime = prevPeer ? prevPeer.lastLaserTime : 0;
                                 const prevHeartbeatCount = prevPeer ? (prevPeer.heartbeatCount || 0) : 0;
+                                const wasLocalTab = !!(prevPeer && prevPeer.isLocalTab);
                                 peerCursorsData[cid] = {
                                     pos: typeof c.pos === 'number' ? c.pos : 0,
                                     name: c.name || 'Anon',
@@ -4669,7 +4872,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     lastSeenLocalTime: remoteChanged ? now : (prevPeer ? prevPeer.lastSeenLocalTime : now),
                                     heartbeatCount: prevHeartbeatCount + (remoteChanged ? 1 : 0),
                                     lastFlareTime: prevFlareTime,
-                                    lastLaserTime: prevLaserTime
+                                    lastLaserTime: prevLaserTime,
+                                    isLocalTab: wasLocalTab
                                 };
                                 activeUsers.set(cid, {
                                     name: c.name || 'Anon',
@@ -4733,10 +4937,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                             rl.active = true;
                                             rl.opacity = 1;
                                             rl.lastUpdate = now;
-                                            if (Math.hypot(rx - rl.x, ry - rl.y) > 2) {
-                                                rl.trail.push({ x: rx, y: ry, time: now });
-                                                if (rl.trail.length > 25) rl.trail.shift();
-                                            }
                                         }
                                     }
                                 } else {
@@ -4792,6 +4992,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         if (data.polls) {
                             workspacePolls = data.polls;
                             if (isMarkdown || isSplitMode) updatePreview();
+                            if (multiNoteMode === 2 && multiPanePreviews.pane2) updateMultiPanePreview(2);
                         }
 
                         // v3.0 WebRTC Wormhole Signal Handling
@@ -5332,6 +5533,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 if (isTouchDragging) {
                     isTouchDragging = false;
                     t.classList.remove('touch-dragging');
+                    document.querySelectorAll('.tab.drop-before, .tab.drop-after').forEach(el => {
+                        el.classList.remove('drop-before', 'drop-after');
+                    });
                     const lastTouch = e.changedTouches[0];
                     const targetEl = document.elementFromPoint(lastTouch.clientX, lastTouch.clientY);
                     const targetTab = targetEl ? targetEl.closest('.tab') : null;
@@ -5339,9 +5543,20 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         const targetTid = targetTab.getAttribute('data-tid');
                         const rect = targetTab.getBoundingClientRect();
                         const insertBefore = lastTouch.clientX < (rect.left + rect.width / 2);
-                        targetTab.classList.remove('drop-before', 'drop-after');
                         reorderTabs(tid, targetTid, insertBefore);
                     }
+                    draggedTabId = null;
+                }
+            });
+
+            t.addEventListener('touchcancel', () => {
+                clearTimeout(touchTimer);
+                if (isTouchDragging) {
+                    isTouchDragging = false;
+                    t.classList.remove('touch-dragging');
+                    document.querySelectorAll('.tab.drop-before, .tab.drop-after').forEach(el => {
+                        el.classList.remove('drop-before', 'drop-after');
+                    });
                     draggedTabId = null;
                 }
             });
@@ -5374,6 +5589,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 const commit = () => {
                     if (committed) return;
                     committed = true;
+                    if (!tabsData[tid]) {
+                        renderTabs();
+                        return;
+                    }
                     const val = input.value.trim();
                     if (val && val !== oldName) {
                         const wasDraw = oldName.endsWith('.draw');
@@ -5396,6 +5615,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         });
                         if (tid === activeTabId && wasDraw !== nowDraw) {
                             switchTab(tid);
+                            if (multiNoteMode === 2 && multiPaneTabs.pane2 === tid) {
+                                loadMultiPaneContent(2);
+                            }
                         } else {
                             saveWorkspace();
                             renderTabs();
@@ -5597,12 +5819,16 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 isSplitMode = false;
                 document.body.classList.remove('split-mode');
                 if (splitToggleBtn) splitToggleBtn.innerHTML = `<span>🌗 Split View</span><kbd>${isMacPlatform ? '⌥S' : 'Alt+S'}</kbd>`;
+                if (mdToggleBtn) {
+                    mdToggleBtn.style.opacity = '1';
+                    mdToggleBtn.style.pointerEvents = 'auto';
+                }
             }
             if (isMarkdown) {
                 isMarkdown = false;
-                updateViewVisibility();
                 if (mdToggleBtn) mdToggleBtn.innerHTML = `<span>👁️ Markdown Preview</span><kbd>${isMacPlatform ? '⌥M' : 'Alt+M'}</kbd>`;
             }
+            updateViewVisibility();
         }
 
         document.body.classList.remove('multi-note-active', 'multi-note-2');
@@ -5733,6 +5959,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
         const tid = multiPaneTabs.pane2;
         const tab = tid ? tabsData[tid] : null;
+        if (tab && tab.is_secret && !tab.secret_pass) {
+            multiPane2Preview.innerText = "🔒 This tab is protected with a password.\n\nUnlock it in the primary tab to view/edit content here.";
+            return;
+        }
         if (tab && tab.name && tab.name.endsWith('.draw')) {
             if (tab.content && tab.content.startsWith('data:image/')) {
                 multiPane2Preview.innerHTML = `<div style="display:flex;justify-content:center;align-items:center;padding:16px;"><img src="${escapeHtml(tab.content)}" alt="Whiteboard Preview" style="max-width:100%;border-radius:8px;border:1px solid rgba(0,255,249,0.2);"></div>`;
@@ -5745,12 +5975,12 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         let raw = (glitchIntervalPane2 ? currentGlitchOriginalPane2 : multiPane2Editor.value) || '';
         if (typeof marked !== 'undefined') {
             try {
-                raw = raw.replace(/==([^=\n\r]+)==/g, '<mark>$1</mark>');
+                raw = replaceOutsideCodeBlocks(raw, /==([^=\n\r]+)==/g, '<mark>$1</mark>');
                 raw = processPollMarkup(raw);
                 const parsedHtml = marked.parse(raw);
                 multiPane2Preview.innerHTML = (typeof DOMPurify !== 'undefined') ? DOMPurify.sanitize(parsedHtml, {
                     ADD_TAGS: ['input', 'button', 'svg', 'path', 'g', 'rect', 'circle', 'line', 'polyline', 'polygon', 'text', 'tspan', 'style', 'defs', 'marker', 'foreignObject', 'span', 'div', 'math', 'semantics', 'mrow', 'mi', 'mo', 'mn', 'msup', 'msub', 'mfrac', 'msqrt', 'mroot', 'mtable', 'mtr', 'mtd', 'annotation', 'mark'],
-                    ADD_ATTR: ['type', 'checked', 'disabled', 'class', 'id', 'style', 'data-poll-id', 'data-opt-idx', 'viewBox', 'd', 'fill', 'stroke', 'stroke-width', 'transform', 'x', 'y', 'width', 'height', 'rx', 'ry', 'cx', 'cy', 'r', 'x1', 'y1', 'x2', 'y2', 'points', 'marker-end', 'marker-start', 'text-anchor', 'dominant-baseline', ' aria-hidden', 'encoding', 'xmlns']
+                    ADD_ATTR: ['type', 'checked', 'disabled', 'class', 'id', 'style', 'data-poll-id', 'data-opt-idx', 'viewBox', 'd', 'fill', 'stroke', 'stroke-width', 'transform', 'x', 'y', 'width', 'height', 'rx', 'ry', 'cx', 'cy', 'r', 'x1', 'y1', 'x2', 'y2', 'points', 'marker-end', 'marker-start', 'text-anchor', 'dominant-baseline', 'aria-hidden', 'encoding', 'xmlns']
                 }) : parsedHtml;
                 if (typeof hljs !== 'undefined') {
                     multiPane2Preview.querySelectorAll('pre code').forEach((block) => {
@@ -5759,6 +5989,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         }
                     });
                 }
+                wirePollListeners(multiPane2Preview);
             } catch(e) {
                 multiPane2Preview.innerText = raw;
             }
@@ -5901,15 +6132,17 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     // Allow dragging a tab from the tabs strip directly onto Pane 2
     if (multiPane2) {
         multiPane2.addEventListener('dragover', (e) => {
+            if (!draggedTabId) return;
             e.preventDefault();
             e.dataTransfer.dropEffect = 'copy';
             multiPane2.classList.add('drag-target-hover');
         });
         multiPane2.addEventListener('dragleave', () => multiPane2.classList.remove('drag-target-hover'));
         multiPane2.addEventListener('drop', (e) => {
+            if (!draggedTabId) return;
             e.preventDefault();
             multiPane2.classList.remove('drag-target-hover');
-            const tid = e.dataTransfer.getData('text/plain') || draggedTabId;
+            const tid = draggedTabId;
             if (tid && tabsData[tid]) {
                 if (multiNoteMode < 2) setMultiNoteLayout(2, tid);
                 else selectTabInMultiPane(2, tid);
@@ -5927,6 +6160,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
         if (lockedTabOverlay) {
             if (isLocked) {
+                if (glitchInterval) stopCipherGlitchAnimation();
                 const wasAlreadyShowingForThisTab = !lockedTabOverlay.classList.contains('hidden') && (lastLockedTabIdShowing === tid);
                 lockedTabOverlay.classList.remove('hidden');
                 lastLockedTabIdShowing = tid;
@@ -5954,6 +6188,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 if (editor) {
                     editor.readOnly = isReadOnly;
                 }
+                if (typeof updateViewVisibility === 'function') {
+                    updateViewVisibility();
+                }
             }
         }
     }
@@ -5969,7 +6206,11 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (duressPin && trimmedPass === duressPin.trim()) {
             isDuressUnlocked = true;
             isReadOnly = true;
+            if (multiNoteMode > 1) setMultiNoteLayout(1);
+            if (multiPane2Editor) multiPane2Editor.value = '';
+            if (multiPane2Preview) multiPane2Preview.innerHTML = '';
             tabsData = { 'main': { name: 'notes.txt', content: duressContent || 'Biology 101 Lecture Notes - Cell Mitosis\n\n1. Interphase\n2. Prophase\n3. Metaphase\n4. Anaphase\n5. Telophase', is_encrypted: false } };
+            tabOrder = ['main'];
             activeTabId = 'main';
             checkLockedTabUI('main');
             renderTabs();
@@ -5988,6 +6229,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         tab.content = dec;
                         tab.secret_pass = trimmedPass;
                         tab.encrypted_blob = null;
+                        lastSyncedServerTabs[activeTabId] = { content: dec };
                         checkLockedTabUI(activeTabId);
                         const isDraw = tab.name && tab.name.endsWith('.draw');
                         if (isDraw) {
@@ -6065,12 +6307,21 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (activeTabId !== tid && activeTabId && tabsData[activeTabId]) {
             if (tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw')) {
                 if (whiteboardCanvas && whiteboardCanvas.width > 0 && whiteboardCanvas.height > 0 && !wbIsLoading) {
-                    tabsData[activeTabId].content = whiteboardCanvas.toDataURL('image/png');
-                    saveWorkspace();
+                    const canvasData = whiteboardCanvas.toDataURL('image/png');
+                    if (tabsData[activeTabId].content !== canvasData) {
+                        tabsData[activeTabId].content = canvasData;
+                        dirtyTabIds.add(activeTabId);
+                        tabsContentDirty = true;
+                        saveWorkspace();
+                    }
                 }
             } else if (editor) {
                 if (!tabsData[activeTabId].is_secret || tabsData[activeTabId].secret_pass) {
-                    tabsData[activeTabId].content = editor.value;
+                    if (tabsData[activeTabId].content !== editor.value) {
+                        tabsData[activeTabId].content = editor.value;
+                        dirtyTabIds.add(activeTabId);
+                        tabsContentDirty = true;
+                    }
                 }
             }
         }
@@ -6293,6 +6544,23 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 isMobile: isMobileDevice,
                 typing: isCurrentlyTyping
             };
+            if (latestFlare && (Date.now() - latestFlare.timestamp < 3500)) {
+                myCursorData.flare = latestFlare;
+            }
+            if (isVoiceTransmitting) {
+                myCursorData.speaking = true;
+            }
+            if (isLaserActive && localLaser.visible && localLaser.inBounds && localLaser.x !== null) {
+                myCursorData.laser = {
+                    active: true,
+                    x: Math.round(localLaser.x),
+                    y: Math.round(localLaser.y),
+                    color: getPeerColor(myDeviceId).color,
+                    name: myUsername || 'Collaborator',
+                    tabId: activeTabForCursor,
+                    timestamp: Date.now()
+                };
+            }
 
             const isInitialSave = !lastSavedTabsJSON;
             const payload = {
@@ -6479,6 +6747,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         const style = window.getComputedStyle(targetTextarea);
         const containerRect = cursorsContainer.getBoundingClientRect();
         const textareaRect = targetTextarea.getBoundingClientRect();
+
+        if (editorMirror.style.display === 'none') {
+            editorMirror.style.display = 'block';
+        }
 
         // Exact typography & text rendering replication from targetTextarea to mirror
         editorMirror.style.fontFamily = style.fontFamily;
@@ -6801,6 +7073,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
             // Indent / Unindent with Tab Key (skip if slash command popup is open)
             if (e.key === 'Tab' && !slashActive) {
+                if (isReadOnly || isBurnMode || editor.readOnly) return;
                 e.preventDefault();
                 const start = editor.selectionStart;
                 const end = editor.selectionEnd;
@@ -6842,6 +7115,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
         // Zero-Knowledge Encrypted Image Clipboard Paste
         editor.addEventListener('paste', (e) => {
+            if (isReadOnly || isBurnMode || editor.readOnly) return;
             if (e.clipboardData && e.clipboardData.items) {
                 for (let i = 0; i < e.clipboardData.items.length; i++) {
                     const item = e.clipboardData.items[i];
@@ -6857,6 +7131,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
         // Zero-Knowledge Encrypted Image Drag and Drop
         editor.addEventListener('drop', (e) => {
+            if (isReadOnly || isBurnMode || editor.readOnly) return;
             if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
                 const file = e.dataTransfer.files[0];
                 if (file.type && file.type.startsWith('image/')) {
@@ -6910,6 +7185,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     // --- Markdown & Split View Toggles ---
     if (mdToggleBtn) {
         mdToggleBtn.addEventListener('click', () => {
+            if (multiNoteMode > 1) {
+                setMultiNoteLayout(1);
+            }
             if (isSplitMode) {
                 if (typeof showToast === 'function') showToast("Markdown preview is active in Split View", "info", 2000);
                 return;
@@ -6929,6 +7207,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     if (splitToggleBtn) {
         splitToggleBtn.addEventListener('click', () => {
+            if (multiNoteMode > 1) {
+                setMultiNoteLayout(1);
+            }
             isSplitMode = !isSplitMode;
             if (isSplitMode) {
                 splitToggleBtn.innerHTML = `<span>💻 Single View</span><kbd>${isMacPlatform ? '⌥S' : 'Alt+S'}</kbd>`;
@@ -6952,6 +7233,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     // --- Quick Copy Button ---
     if (copyBtn) {
         copyBtn.addEventListener('click', async () => {
+            if (glitchInterval) stopCipherGlitchAnimation();
             if (editor) await copyToClipboard(editor.value, "Note content copied to clipboard!");
         });
     }
@@ -7011,9 +7293,13 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     if (burnClearNoteBtn) {
         burnClearNoteBtn.addEventListener('click', () => {
+            if (glitchInterval) stopCipherGlitchAnimation();
             if (editor) editor.value = '';
             if (activeTabId && tabsData[activeTabId]) {
                 tabsData[activeTabId].content = '';
+                if (tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw')) {
+                    loadWhiteboardFromTab('');
+                }
                 dirtyTabIds.add(activeTabId);
                 tabsContentDirty = true;
             }
@@ -7037,6 +7323,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     if (burnBtn) {
         burnBtn.addEventListener('click', async () => {
+            if (glitchInterval) stopCipherGlitchAnimation();
+            if (!db && typeof firebase !== 'undefined' && firebase.firestore) {
+                db = firebase.firestore();
+            }
+            if (!db || !navigator.onLine) {
+                showToast("Burn Notes require an active internet connection.", "error");
+                return;
+            }
             let content = '';
             let selection = '';
             let start = 0;
@@ -7063,9 +7357,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 let encryptedContent = content;
                 if (typeof CryptoJS !== 'undefined') {
                     encryptedContent = CryptoJS.AES.encrypt(content, burnKey).toString();
-                }
-                if (!db && typeof firebase !== 'undefined' && firebase.firestore) {
-                    db = firebase.firestore();
                 }
                 if (db) {
                     await db.collection("burn_notes").doc(burnId).set({
@@ -7244,6 +7535,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 showToast(`Auto-destruct set for ${parsed} minutes`, 'info');
             } else {
                 timerMinutes = null;
+                if (countdownInterval) clearInterval(countdownInterval);
                 if (db) await db.collection("workspaces").doc(currentToken).set({ expires_at: null }, { merge: true });
                 timerBtn.innerHTML = '⏳ Set Timer';
                 if (hudTimerBadge) hudTimerBadge.classList.add('hidden');
@@ -7275,17 +7567,29 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     if (btnMergeApprove) {
         btnMergeApprove.addEventListener('click', () => {
-            if (!activeMergeTabId || !mergeFinalText) return;
+            if (!activeMergeTabId || !tabsData[activeMergeTabId] || !mergeFinalText) return;
             const mergedContent = mergeFinalText.value;
             tabsData[activeMergeTabId].content = mergedContent;
-            lastSyncedServerTabs[activeMergeTabId].content = mergedContent;
+            lastSyncedServerTabs[activeMergeTabId] = { content: mergedContent };
+            dirtyTabIds.add(activeMergeTabId);
+            tabsContentDirty = true;
             
             if (activeMergeTabId === activeTabId && editor) {
+                if (glitchInterval) stopCipherGlitchAnimation();
                 editor.value = mergedContent;
                 if (isMarkdown || isSplitMode) updatePreview();
                 updateHUD();
             }
-            
+            if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeMergeTabId && multiPane2Editor) {
+                multiPane2Editor.value = mergedContent;
+                if (multiPanePreviews.pane2) updateMultiPanePreview(2);
+            }
+            broadcastLocalSync({
+                type: 'tab_content',
+                tid: activeMergeTabId,
+                content: mergedContent,
+                senderId: myDeviceId
+            });
             saveWorkspace();
             if (mergeModal) mergeModal.classList.add('hidden');
             activeMergeTabId = null;
@@ -7453,6 +7757,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     function executeFind(jumpToNext = true) {
         if (!findInput || !editor) return;
+        if (glitchInterval) stopCipherGlitchAnimation();
         const query = findInput.value;
         if (!query) {
             currentFindMatches = [];
@@ -7495,6 +7800,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     function toggleFindBar() {
         if (!findReplaceBar || !editor) return;
+        if (glitchInterval) stopCipherGlitchAnimation();
         findReplaceBar.classList.toggle('hidden');
         if (!findReplaceBar.classList.contains('hidden')) {
             const selected = editor.value.substring(editor.selectionStart, editor.selectionEnd);
@@ -7527,11 +7833,14 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     if (replaceBtn) {
         replaceBtn.addEventListener('click', () => {
-            if (currentMatchIndex < 0 || currentMatchIndex >= currentFindMatches.length || !editor || !replaceInput) return;
+            if (isReadOnly || isBurnMode || !editor || editor.readOnly) return;
+            if (glitchInterval) stopCipherGlitchAnimation();
+            if (currentMatchIndex < 0 || currentMatchIndex >= currentFindMatches.length || !replaceInput) return;
             const match = currentFindMatches[currentMatchIndex];
             const repl = replaceInput.value;
             const val = editor.value;
             editor.value = val.substring(0, match.start) + repl + val.substring(match.end);
+            const nextSearchPos = match.start + repl.length;
             if (tabsData[activeTabId]) {
                 tabsData[activeTabId].content = editor.value;
                 dirtyTabIds.add(activeTabId);
@@ -7549,15 +7858,34 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                 content: editor.value,
                 senderId: myDeviceId
             });
-            currentMatchIndex--;
-            executeFind(true);
+            // Recompute matches and select the first match at or after nextSearchPos
+            const query = findInput ? findInput.value : '';
+            currentFindMatches = [];
+            if (query) {
+                let pos = 0;
+                const lowerQuery = query.toLowerCase();
+                const lowerText = editor.value.toLowerCase();
+                while ((pos = lowerText.indexOf(lowerQuery, pos)) !== -1) {
+                    currentFindMatches.push({ start: pos, end: pos + query.length });
+                    pos += query.length;
+                }
+            }
+            if (currentFindMatches.length === 0) {
+                currentMatchIndex = -1;
+                if (findMatchCount) findMatchCount.innerText = "0/0";
+            } else {
+                const nextIdx = currentFindMatches.findIndex(m => m.start >= nextSearchPos);
+                currentMatchIndex = nextIdx !== -1 ? nextIdx : 0;
+                highlightCurrentMatch();
+            }
             saveWorkspace();
         });
     }
 
     if (replaceAllBtn) {
         replaceAllBtn.addEventListener('click', () => {
-            if (!findInput || !editor || !replaceInput) return;
+            if (isReadOnly || isBurnMode || !findInput || !editor || editor.readOnly || !replaceInput) return;
+            if (glitchInterval) stopCipherGlitchAnimation();
             const query = findInput.value;
             if (!query) return;
             const repl = replaceInput.value;
@@ -7603,6 +7931,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     if (exportMdBtn) {
         exportMdBtn.addEventListener('click', () => {
+            if (glitchInterval) stopCipherGlitchAnimation();
             const tab = tabsData[activeTabId] || { name: 'note.md' };
             const fname = tab.name.endsWith('.md') ? tab.name : `${tab.name.replace(/\.[^/.]+$/, "")}.md`;
             if (editor) downloadFile(fname, editor.value, 'text/markdown');
@@ -7611,6 +7940,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     if (exportTxtBtn) {
         exportTxtBtn.addEventListener('click', () => {
+            if (glitchInterval) stopCipherGlitchAnimation();
             const tab = tabsData[activeTabId] || { name: 'note.txt' };
             const fname = tab.name.endsWith('.txt') ? tab.name : `${tab.name.replace(/\.[^/.]+$/, "")}.txt`;
             if (editor) downloadFile(fname, editor.value, 'text/plain');
@@ -7619,10 +7949,16 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     if (exportJsonBtn) {
         exportJsonBtn.addEventListener('click', () => {
+            if (glitchInterval) stopCipherGlitchAnimation();
+            let sanitizedTabs = tabsData;
+            try {
+                sanitizedTabs = JSON.parse(serializeTabsForLocalCache(tabsData));
+            } catch(e) {}
             const backup = {
-                version: "2.0",
+                version: "4.6",
                 exported_at: new Date().toISOString(),
-                tabs: tabsData
+                tab_order: tabOrder,
+                tabs: sanitizedTabs
             };
             downloadFile(`quickpad-backup-${Date.now()}.json`, JSON.stringify(backup, null, 2), 'application/json');
         });
@@ -7674,6 +8010,10 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     async function processAndImportFile(file) {
         if (!file) return;
+        if (isReadOnly || isBurnMode) {
+            showToast("Cannot import files in Read-Only mode.", "error");
+            return;
+        }
         const filename = file.name;
         const lowerName = filename.toLowerCase();
 
@@ -7691,18 +8031,23 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                 const text = await file.text();
                 try {
                     const parsed = JSON.parse(text);
-                    if (parsed.tabs) {
+                    if (parsed.tabs && typeof parsed.tabs === 'object' && Object.keys(parsed.tabs).length > 0) {
                         const overwrite = await showCustomConfirm("Restore Workspace", `"${filename}" contains a multi-tab workspace backup. Restore these tabs into your workspace?`);
                         if (overwrite) {
+                            Object.keys(tabsData).forEach(tid => dirtyTabIds.add(tid));
                             tabsData = parsed.tabs;
-                            tabOrder = Object.keys(tabsData);
+                            tabOrder = Array.isArray(parsed.tab_order) ? parsed.tab_order : Object.keys(tabsData);
                             ensureTabOrder();
-                            activeTabId = tabOrder[0] || 'main';
+                            activeTabId = tabOrder[0] || Object.keys(tabsData)[0] || 'main';
                             Object.keys(tabsData).forEach(tid => dirtyTabIds.add(tid));
                             tabsContentDirty = true;
                             isTabOrderDirty = true;
                             renderTabs();
-                            switchTab(activeTabId);
+                            switchTab(activeTabId, true);
+                            if (multiNoteMode === 2) {
+                                updateMultiPaneSelectors();
+                                loadMultiPaneContent(2);
+                            }
                             broadcastLocalSync({
                                 type: 'tabs_structure',
                                 tabs: tabsData,
@@ -7750,10 +8095,8 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             if (isCurrentTabEmpty) {
                 activeTab.name = filename;
                 activeTab.content = content;
-                if (editor) editor.value = content;
                 renderTabs();
-                updateHUD();
-                updatePreview();
+                switchTab(activeTabId, true);
                 tabsContentDirty = true;
                 dirtyTabIds.add(activeTabId);
                 isTabOrderDirty = true;
@@ -7807,6 +8150,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
     window.addEventListener('dragover', (e) => e.preventDefault());
     window.addEventListener('drop', async (e) => {
         e.preventDefault();
+        if (isReadOnly || isBurnMode) return;
         if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
             const files = Array.from(e.dataTransfer.files);
             showLoader();
@@ -7857,7 +8201,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             }
             if (currentToken) {
                 try {
-                    localStorage.setItem('quickpad_cached_tabs_' + currentToken, JSON.stringify(serializeTabsForLocalCache(tabsData)));
+                    localStorage.setItem('quickpad_cached_tabs_' + currentToken, serializeTabsForLocalCache(tabsData));
                 } catch(e){}
             }
         }
@@ -8749,6 +9093,9 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         }
     }
 
+    let activeJsSandboxFrame = null;
+    let activeJsSandboxTimer = null;
+
     function updateCodeRunnerBadge() {
         if (!runnerModeBadge || !tabsData[activeTabId]) return;
         const name = tabsData[activeTabId].name.toLowerCase();
@@ -8759,6 +9106,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         } else if (name.endsWith('.html') || name.endsWith('.svg')) {
             runnerModeBadge.innerText = name.endsWith('.html') ? 'HTML Sandbox' : 'SVG Sandbox';
             if (sandboxIframeContainer) sandboxIframeContainer.classList.remove('hidden');
+            if (consoleOutput) consoleOutput.classList.add('hidden');
         } else {
             runnerModeBadge.innerText = 'JS Eval';
             if (sandboxIframeContainer) sandboxIframeContainer.classList.add('hidden');
@@ -8778,6 +9126,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     function runCodeSandbox() {
         if (!editor || !tabsData[activeTabId]) return;
+        if (glitchInterval) stopCipherGlitchAnimation();
         const code = editor.value || '';
         const name = tabsData[activeTabId].name.toLowerCase();
         updateCodeRunnerBadge();
@@ -8791,10 +9140,19 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         }
 
         appendConsoleEntry('info', `▶ Executing JavaScript (${new Date().toLocaleTimeString()})...`);
+        if (activeJsSandboxTimer) {
+            clearTimeout(activeJsSandboxTimer);
+            activeJsSandboxTimer = null;
+        }
+        if (activeJsSandboxFrame) {
+            try { activeJsSandboxFrame.remove(); } catch(e) {}
+            activeJsSandboxFrame = null;
+        }
         const frame = document.createElement('iframe');
         frame.style.display = 'none';
         frame.sandbox = 'allow-scripts';
         document.body.appendChild(frame);
+        activeJsSandboxFrame = frame;
 
         const safeCode = `
             <!DOCTYPE html>
@@ -8831,7 +9189,10 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             </html>
         `;
         frame.srcdoc = safeCode;
-        setTimeout(() => frame.remove(), 2500);
+        activeJsSandboxTimer = setTimeout(() => {
+            try { frame.remove(); } catch(e) {}
+            if (activeJsSandboxFrame === frame) activeJsSandboxFrame = null;
+        }, 2500);
     }
 
     window.addEventListener('message', (e) => {
@@ -8941,7 +9302,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
         if (focusLineIndicator) {
             focusLineIndicator.style.opacity = '1';
-            focusLineIndicator.style.top = `${top}px`;
+            focusLineIndicator.style.top = `${top + (editor.offsetTop || 0)}px`;
             focusLineIndicator.style.height = `${height}px`;
             focusLineIndicator.style.left = `${Math.max(8, paddingLeft - 18)}px`;
         }
@@ -9090,7 +9451,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
     }
 
     function handleEditorSlashInput(e) {
-        if (!editor || !slashPopup) return;
+        if (!editor || !slashPopup || isReadOnly || isBurnMode || editor.readOnly) return;
         const val = editor.value;
         const pos = editor.selectionStart;
 
@@ -9177,7 +9538,11 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
     }
 
     function insertSlashSnippet(template) {
-        if (!editor) return;
+        if (!editor || isReadOnly || isBurnMode || editor.readOnly) {
+            closeSlashPopup();
+            return;
+        }
+        if (glitchInterval) stopCipherGlitchAnimation();
         const val = editor.value;
         const pos = editor.selectionStart;
         const snippetText = typeof template.snippet === 'function' ? template.snippet() : template.snippet;
@@ -9242,6 +9607,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
         if (stegGenPatternBtn) stegGenPatternBtn.addEventListener('click', drawStegMatrixPattern);
         if (stegLoadCurrentBtn) stegLoadCurrentBtn.addEventListener('click', () => {
+            if (glitchInterval) stopCipherGlitchAnimation();
             if (stegHideText && editor) stegHideText.value = editor.value;
         });
 
@@ -9262,6 +9628,11 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
         if (stegLoadEditorBtn) {
             stegLoadEditorBtn.addEventListener('click', () => {
+                if (isReadOnly || isBurnMode || (editor && editor.readOnly)) {
+                    showToast("Cannot modify workspace in Read-Only mode.", "error");
+                    return;
+                }
+                if (glitchInterval) stopCipherGlitchAnimation();
                 if (stegExtractedText && editor) {
                     editor.value = stegExtractedText.value;
                     if (tabsData[activeTabId]) {
@@ -9290,6 +9661,10 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
         if (stegNewTabBtn) {
             stegNewTabBtn.addEventListener('click', () => {
+                if (isReadOnly || isBurnMode) {
+                    showToast("Cannot modify workspace in Read-Only mode.", "error");
+                    return;
+                }
                 if (stegExtractedText) {
                     const tid = generateToken();
                     tabsData[tid] = { name: 'ghost-secret.txt', content: stegExtractedText.value, is_encrypted: false };
@@ -9531,7 +9906,8 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                     len = (len << 1) | readBit();
                 }
 
-                if (len <= 0 || len > 2000000) {
+                const maxPossibleBytes = Math.floor(((img.width * img.height * 3) - 32) / 8);
+                if (len <= 0 || len > maxPossibleBytes || len > 2000000) {
                     showToast("No QuickPad secret found in this image.", 'error');
                     return;
                 }
@@ -9721,9 +10097,14 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                 ? '<span class="wormhole-peer-check">✓ Selected</span>'
                 : '<span class="wormhole-peer-select-btn">Click to select</span>';
 
+            const isImgAvatar = user.avatar && (user.avatar.startsWith('http') || user.avatar.startsWith('data:'));
+            const avatarHtml = isImgAvatar
+                ? `<img src="${escapeHtml(user.avatar)}" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:50%;display:block;">`
+                : escapeHtml(user.avatar || '👤');
+
             item.innerHTML = `
                 <div class="wormhole-peer-info">
-                    <span class="wormhole-peer-avatar" style="border:1.5px solid ${colorObj.color}">${user.avatar && !user.avatar.startsWith('http') && !user.avatar.startsWith('data:') ? user.avatar : '👤'}</span>
+                    <span class="wormhole-peer-avatar" style="border:1.5px solid ${colorObj.color};overflow:hidden;">${avatarHtml}</span>
                     <span style="font-weight:600;color:${colorObj.color}">${escapeHtml(user.name)}</span>
                 </div>
                 ${badgeHtml}
@@ -9860,8 +10241,10 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     async function handleIncomingWormholeSignal(sig) {
         if (!sig || sig.from === myDeviceId) return;
+        if (sig.to && sig.to !== myDeviceId) return;
 
         if (sig.type === 'offer') {
+            if (!sig.fileMeta) return;
             const senderUser = currentActiveUsers.get(sig.from) || { name: 'Collaborator' };
             const accept = await showCustomConfirm(
                 "⚡ P2P Wormhole File Beam",
@@ -10411,6 +10794,11 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
     }
 
     async function lockCurrentTab() {
+        if (isReadOnly || isBurnMode) {
+            showToast("Cannot modify tab locks in Read-Only mode.", 'error');
+            return;
+        }
+        if (glitchInterval) stopCipherGlitchAnimation();
         if (!activeTabId || !tabsData[activeTabId]) return;
         if (tabsData[activeTabId].is_secret) {
             const remove = await showCustomConfirm("Unlock Tab", "This tab is already locked. Remove the lock password?");
@@ -10619,7 +11007,8 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
     }
 
     function applyHighlight(color = activeHighlightColor) {
-        if (!editor) return;
+        if (!editor || isReadOnly || isBurnMode || editor.readOnly) return;
+        if (glitchInterval) stopCipherGlitchAnimation();
         const start = editor.selectionStart;
         const end = editor.selectionEnd;
         const val = editor.value;
@@ -10681,7 +11070,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         }
 
         function updateFormatBarPos() {
-            if (isBurnMode || !tabsData[activeTabId] || (tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw'))) {
+            if (isReadOnly || isBurnMode || editor.readOnly || !tabsData[activeTabId] || (tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw'))) {
                 floatingFormatBar.classList.add('hidden');
                 closeHighlightPalette();
                 return;
@@ -10802,7 +11191,8 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
     }
 
     function applyTextFormat(format) {
-        if (!editor) return;
+        if (!editor || isReadOnly || isBurnMode || editor.readOnly) return;
+        if (glitchInterval) stopCipherGlitchAnimation();
         const start = editor.selectionStart;
         const end = editor.selectionEnd;
         const val = editor.value;
@@ -10913,7 +11303,8 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     function playPomodoroChime() {
         try {
-            const ctx = new (window.AudioContext || window.webkitAudioContext)();
+            const ctx = getAudioContext();
+            if (!ctx) return;
             const freqs = [523.25, 659.25, 783.99, 1046.50];
             freqs.forEach((f, idx) => {
                 const osc = ctx.createOscillator();
@@ -11481,6 +11872,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         // Download Note as Plain Text (.txt) directly from Card Modal
         if (cardDownloadTxtBtn) {
             cardDownloadTxtBtn.addEventListener('click', () => {
+                if (glitchInterval) stopCipherGlitchAnimation();
                 const tab = tabsData[activeTabId] || { name: 'note.txt' };
                 const fname = tab.name.endsWith('.txt') ? tab.name : `${tab.name.replace(/\.[^/.]+$/, "")}.txt`;
                 if (editor) {
@@ -11492,6 +11884,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         // Download Note as Markdown (.md) directly from Card Modal
         if (cardDownloadMdBtn) {
             cardDownloadMdBtn.addEventListener('click', () => {
+                if (glitchInterval) stopCipherGlitchAnimation();
                 const tab = tabsData[activeTabId] || { name: 'note.md' };
                 const fname = tab.name.endsWith('.md') ? tab.name : `${tab.name.replace(/\.[^/.]+$/, "")}.md`;
                 if (editor) {
