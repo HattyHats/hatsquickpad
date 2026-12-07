@@ -1,4 +1,4 @@
-# QuickPad ⚡ (v4.6 Pro — Zero-Knowledge Real-Time Scratchpad)
+# QuickPad ⚡ (v4.7 Pro — Zero-Knowledge Real-Time Scratchpad)
 
 QuickPad is a hyper-fast, serverless, real-time scratchpad engineered for absolute privacy and frictionless productivity. Designed to eliminate the bloat of modern note-taking: **no logins, no accounts, no tracking cookies, and no data harvesting**. You open the link, type, sketch, format, and collaborate.
 
@@ -8,15 +8,24 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 
 ---
 
-## ✨ What's New in Version 4.6 Pro
+## ✨ What's New in Version 4.7 Pro
+
+- 🔐 **Authenticated QPV3 Encryption Engine (`qp-crypto.js`):** Notes, whiteboards, live strokes, tab names (`QPN3`), burn notes, DMs, protected share links, and P2P Wormhole signaling are all sealed with authenticated **AES-256-CBC + HMAC-SHA256** envelopes (`QPV3S` SHA-512 key schedule for workspace keys; `QPV3P` PBKDF2-SHA256 at 600,000 iterations for passphrase-protected tabs and links) with automatic backward-compatible unwrapping of legacy notes.
+- 🛡️ **100% Self-Hosted Zero-CDN Runtime & Fail-Closed SRI Boot:** Every script, font, and stylesheet (KaTeX, Highlight.js, Marked, DOMPurify, CryptoJS, Firebase, Mermaid, PDF.js, Mammoth, Fira Code, Inter, Lora) is served directly from this origin, pinned with SHA-384 Subresource Integrity hashes, and enforced under a strict inline-free `script-src 'self'` CSP across `_headers` and `vercel.json`.
+- 🧪 **Isolated `sandbox.html` Code Runner (Online & Offline):** JavaScript, HTML, and SVG execution runs inside a dedicated sandboxed origin document with strict network-blocked CSP (`connect-src 'none'`, `default-src 'none'`) and full offline Service Worker v143 support.
+- 📱 **Tablet & Mobile Touch Ergonomics:** Added touch-friendly Rename (`✏️`) and Lock/Unlock (`🔒`) actions directly inside the `📑 All Notes` menu, notched-device `safe-area-inset` HUD support, and `16px` mobile inputs to prevent iOS Safari auto-zoom.
+
+---
+
+## ✨ Version 4.6 Pro Highlights
 
 - 📑 **Multi-Tab Navigation Suite (`‹` / `›` Arrows, Drag-to-Scroll & `📑 All Notes` Dropdown):** Effortlessly manage dozens of note tabs with automatic `‹` and `›` scroll buttons, smooth click-and-drag horizontal tab sliding, mouse-wheel scrolling, and an interactive **`📑 All Notes`** quick-switcher dropdown with one-click side-by-side (`◫`) Pane 2 opening.
 - ⚡ **Cipher Decryption Wave on Tab Switch:** Switching between notes in either Pane 1 or Pane 2 plays a smooth, real-time cyber-glyph decryption wave without interrupting background auto-saves or HUD word/character metrics.
 - 📐 **Zero-Cutoff Responsive Header & 2-Pane Controls:** Pinned `+` New Tab, `◫` 2-Note Split View, and `📑 All Notes` controls stay 100% visible and clickable alongside the top action menu across all window sizes and tab counts.
-- 🍎 **Native macOS Quick Keys & Shortcut Overhaul:** Deep support for Mac keyboard ergonomics (`⌥ Option + M`, `⌘ Cmd + M`, `⌥ Option + S`, `⌥ Option + 2`, `⌥ Option + N`) with dynamic Mac UI badges (`⌥` / `⌘`), window-minimize protection, and interactive toast confirmations.
+- 🍎 **Native macOS Quick Keys & Shortcut Overhaul:** Deep support for Mac keyboard ergonomics (`⌥ Option + M`, `⌥ Option + S`, `⌥ Option + 2`, `⌥ Option + 1`, `⌥ Option + N`) with dynamic Mac/Windows UI badges (`⌥` / `⌘` vs `Alt` / `Ctrl`), preserving native OS window/tab shortcuts and AltGr character entry.
 - 👥 **Real-Time Isolated Multi-Pane Tab Sync:** Tabs created, deleted, or synchronized remotely update secondary split-note dropdown menus immediately without closing and reopening Pane 2.
 - 🎯 **Tab-Isolated Laser Pointers & Collaborative Presence:** Multi-user laser pointers and visual presence are strictly isolated to their active note tab, preventing cross-tab pointer pollution during multi-note collaboration.
-- ⚡ **Auto-Purging PWA Cache Engine (v119):** Proactive client-side cache cleaner and instant controller reload for seamless PWA updates.
+- ⚡ **Zero-Leak Offline QR Codes & Hardened PWA Cache Engine (v143):** 100% client-side offline QR code rendering (keys never leave the browser), hardened Service Worker v143 excluding sensitive query URLs from cache storage, and clean instant PWA updates.
 
 ---
 
@@ -43,7 +52,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 
 ## 🚀 Version 4.0 Pro Features
 
-- 🛡️ **Zero-Knowledge & Privacy Inspector:** Click the floating shield in the header to view a real-time cryptographic audit. Features split-screen Plaintext vs. AES-256 Ciphertext comparison, actual random IV & salt parameters, a "Central Server Payloads: 0 bytes sent" transparency guarantee, and one-click log export.
+- 🛡️ **Zero-Knowledge & Privacy Inspector:** Click the floating shield in the header to view a real-time cryptographic audit. Features split-screen plaintext vs. ciphertext comparison, the exact envelope format and random IV/salt parameters in use, a plain-language list of the non-secret metadata that does travel (cursors, timestamps, tab order), and one-click log export.
 - ✍️ **Floating Text Formatting Mini-Toolbar:** Medium/Notion-style contextual formatting bar appears automatically whenever you highlight text. Format bold, italics, headings, strikethrough, checklists, links, inline code, and blockquotes with zero markdown memory required.
 - 🎨 **Social Note & Code Card Generator:** Turn any note or code snippet into a gorgeous, high-resolution (retina 2x) image card with custom themes (*Cyber Cyan, Matrix Neon, Sunset Crimson, Neon Nebula, Midnight Slate*), macOS window chrome, tab title, and watermark. One-click PNG download or direct clipboard copy for Twitter/X, Discord, and documentation.
 - 🔐 **Password-Protected Read-Only Sharing:** Share read-only notes protected by custom or randomly generated passcodes. The decryption key is client-encrypted so observers must enter the password to decrypt the note locally.
@@ -80,11 +89,11 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 
 - ⚡ **Instant Multi-Device Sync:** Share your workspace URL to collaborate in real-time with remote cursors, active tab badges, and customized user profiles.
 - 🔦 **Collaborator Laser Pointer (`Alt+L`) & Presenter Spotlight (`Alt+O`):** Leave glowing, decaying neon laser trails across everyone's screens in real time, or focus audience attention with an interactive spotlight that dims surrounding text.
-- 🎙️ **Encrypted P2P Voice Walkie-Talkie:** Low-latency WebRTC push-to-talk audio channel directly between active collaborators with animated speaking visualizer rings.
-- 🗣️ **Private On-Device Speech Dictation:** Speech-to-text streamed directly into notes using client-side Web Speech APIs with zero third-party audio transmission.
+- 🎙️ **Encrypted Voice Walkie-Talkie & Anonymous Voice Mask:** Push-to-talk audio channel between active collaborators with client-side real-time DSP pitch/formant voice masking and animated speaking visualizer rings.
+- 🗣️ **Voice Speech Dictation:** Speech-to-text streamed directly into notes via the browser's built-in Web Speech API (note: audio handling depends on your browser/OS speech engine).
 - 🎉 **Live Cursor Emoji Flares (`Ctrl+1..5`):** Send rising reaction particles (`🔥 💡 🚀 🔒 👏`) that float upwards directly from your cursor position for your collaborators to see in real-time.
 - 📷 **Custom Avatar Photo Upload:** Upload personal avatar photos directly from your computer or phone camera/library—auto-cropped to square and optimized for instant peer sync.
-- 🔗 **Dedicated Quick Share:** One-touch modal with instant workspace URL copying, live QR Code generator for lightning-fast mobile scanning, password protection, and read-only mode toggles.
+- 🔗 **Dedicated Quick Share & Offline QR Codes:** One-touch modal with instant workspace URL copying, 100% offline client-side QR Code generator (zero third-party API calls so URL keys never leak), password-protected read-only links, and view-only mode toggles.
 
 ---
 
@@ -107,7 +116,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 
 - 🖥️ **Adaptive Multi-Stage Desktop Responsiveness:** Automatically collapses top menu buttons into sleek glass icon buttons and streamlines the bottom HUD into an ultra-clean 28px status bar with an interactive `⚡ Tools` dropup menu, ensuring tabs and notes have maximum breathing room with zero overflow.
 - 📲 **Fluid Horizontal Drag & Touch Navigation:** Both the top header menu/tabs and bottom Live HUD feature smooth drag-and-swipe horizontal scrolling with hidden scrollbars, optimized for smartphones, tablets, and desktops alike.
-- 📴 **Progressive Web App (PWA v119):** Full offline caching with Service Worker v119, background sync resilience, and installability to home screens on iOS, Android, macOS, and Windows.
+- 📴 **Progressive Web App (PWA v143):** Full offline caching with Service Worker v143, background sync resilience, and installability to home screens on iOS, Android, macOS, and Windows.
 - 🌗 **Split View & Markdown:** Side-by-side live Markdown preview with automated syntax highlighting via Highlight.js and interactive task list checkboxes.
 - 🔤 **Typography Controls:** Switch between Monospace (`Fira Code`), Sans-Serif (`Inter`), and Serif (`Lora`) typography with instant font size scaling (`A-` / `A+`).
 - 🎨 **Custom Themes & Screensaver:** 6 cyber neon themes, custom hex background picker, and customizable idle Matrix screensaver.
@@ -121,19 +130,25 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 | :--- | :--- |
 | `⌘K` / `Ctrl+K` | Open Command Palette |
 | `⌘F` / `Ctrl+F` | Open Find & Replace |
+| `⌘S` / `Ctrl+S` | Force Immediate Encrypted Save |
+| `⌘B` / `Ctrl+B` | Bold Selection |
+| `⌘I` / `Ctrl+I` | Italicize Selection |
 | `⌘Enter` / `Ctrl+Enter` | Run Live Code in Sandbox Console |
 | `/` (at start of line) | Open Inline Snippet & Template Expander |
-| `Alt+T` | Toggle Typewriter Scroll (Centers active line) |
-| `Alt+H` | Toggle Focus Dimming (Fades background text) |
-| `Alt+O` | Toggle Presenter Spotlight |
-| `Alt+L` | Toggle Collaborator Laser Pointer |
+| `Alt+1` / `⌥1` | Single Note View |
+| `Alt+2` / `⌥2` | Toggle 2-Note Side-by-Side Split View |
+| `Alt+N` / `⌥N` | Create New Note Tab |
+| `Alt+M` / `⌥M` | Toggle Markdown Preview (active pane) |
+| `Alt+S` / `⌥S` | Toggle Markdown Split View |
+| `Alt+Z` / `⌥Z` | Toggle Zen Mode |
+| `Alt+T` / `⌥T` | Toggle Typewriter Scroll (Centers active line) |
+| `Alt+H` / `⌥H` | Toggle Focus Dimming (Fades background text) |
+| `Alt+O` / `⌥O` | Toggle Presenter Spotlight |
+| `Alt+L` / `⌥L` | Toggle Collaborator Laser Pointer |
 | `Ctrl+1..5` | Trigger Live Cursor Emoji Flare (`🔥 💡 🚀 🔒 👏`) |
-| `Alt+P` or Double `Esc` | Stealth Panic Camouflage Mode (Boss Key) |
-| `Space` (Held, outside editor) | Push-to-Talk (When Voice Walkie-Talkie is Active) |
-| `Alt+M` | Toggle Markdown Preview |
-| `Alt+S` | Toggle Split View |
-| `Alt+Z` | Toggle Zen Mode |
-| `Esc` | Dismiss any open modal, Drawer, Zen, Spotlight, or Laser |
+| `Alt+P` / `⌥P` or Double `Esc` | Stealth Panic Camouflage Mode (Boss Key) |
+| `Space` (Held in Voice Mask modal) | Push-to-Talk (When Voice Walkie-Talkie is Active) |
+| `Esc` | Dismiss topmost open dialog, menu, bar, or overlay |
 
 ---
 
@@ -142,9 +157,10 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 QuickPad is engineered for **zero trust and total anonymity**. It uses a serverless architecture where cloud storage functions purely as an encrypted relay.
 
 *   **Zero-Knowledge URLs:** Decryption keys never leave the client device; the server cannot access or decrypt payload content.
-*   **IP Masking:** Your IP address is never routed to other users.
-*   **Military-Grade Cryptography:** Notes and whiteboard canvases are encrypted locally with **AES-256 (CBC/GCM)**. Direct messages are encrypted using **RSA-OAEP 2048-bit with SHA-256** and hybrid session keys.
-*   **Zero-Trace Ephemeral Storage:** Once a tab or a burn note is deleted or reaches expiration, ciphertext is completely wiped from the database.
+*   **Relayed Peer Privacy:** Relayed notes, whiteboards, and DMs never expose your IP address to collaborators (direct WebRTC P2P Wormhole file beams negotiate peer-to-peer routes only when you explicitly initiate/accept a transfer).
+*   **Authenticated Encryption:** Notes, whiteboard canvases, live strokes and tab names are sealed locally in a **QPV3 envelope** (AES-256-CBC + HMAC-SHA256, fresh IV per payload). Workspace keys use a SHA-512 key schedule; passphrase-protected tabs and standalone vaults use **PBKDF2-SHA256 at 600,000 iterations** (150,000-recorded fallback where WebCrypto is unavailable). Direct messages are encrypted using **RSA-OAEP 2048-bit with SHA-256** and CSPRNG hybrid session keys. Tabs written by older releases keep their original CryptoJS bodies and plaintext names until that tab is next saved, then upgrade to QPV3. Legacy CryptoJS vaults carry no integrity tag, so a wrong passphrase can yield garbage instead of a clean rejection; QPV3 vaults reject a wrong key.
+*   **No Third-Party Code at Runtime:** Every script library is served from this origin and pinned with a subresource-integrity hash (including Mermaid, PDF.js and Mammoth, which load on demand). Fonts and stylesheets are self-hosted too; SRI cannot cover `@font-face`, and stylesheet hashes would have to be skipped for `file://` pages, so those rely on the strict `script-src 'self'` Content-Security-Policy (with `X-Frame-Options: DENY`, `nosniff` and a no-referrer policy on hosts that apply the bundled `_headers`/`vercel.json`).
+*   **Zero-Trace Ephemeral Storage:** Once a tab, workspace, or burn note is deleted or reaches expiration, ciphertext and subcollection data are wiped from the database.
 
 ### Firestore Security Rules
 To prevent web scrapers from mass-downloading ciphertext, the database explicitly bans listing documents. A user can only access a workspace if they know the exact cryptographically random Token ID.
@@ -156,6 +172,10 @@ service cloud.firestore {
     match /workspaces/{workspaceId} {
       allow get, create, update, delete: if true;
       allow list: if false; // CRITICAL: Blocks scraping
+
+      match /strokes/{strokeId} {
+        allow get, list, create, delete: if true; // Scoped to known workspaceId
+      }
     }
     match /burn_notes/{burnId} {
       allow get, create, update, delete: if true;
@@ -175,7 +195,13 @@ QuickPad is a static PWA (Progressive Web App). There is no Node.js build step o
 2. Create a [Firebase](https://firebase.google.com/) account and initialize a Firestore Database.
 3. Replace the `firebaseConfig` object in `app.js` with your own Firebase project credentials.
 4. Apply the Firestore Security Rules shown above in your Firebase Console.
-5. Deploy the folder directly to Netlify, Vercel, Cloudflare Pages, GitHub Pages, Firebase Hosting, or any static host.
+5. Deploy the folder directly to Netlify, Vercel, Cloudflare Pages, or any static host.
+
+**Integrity hashes:** every script in `vendor/` and `qp-crypto.js` is pinned with a SHA-384 hash in `boot-vendor.js` (fail-closed by design over HTTP/HTTPS). If you modify any pinned file, regenerate its hash (`openssl dgst -sha384 -binary <file> | openssl base64 -A`) and update `boot-vendor.js` before deploying.
+
+**Header files:** `_headers` (Netlify, Cloudflare Pages) and `vercel.json` carry the full CSP, `X-Frame-Options`, HSTS and `nosniff`. GitHub Pages and Firebase Hosting ignore both files: the meta CSP still applies there, but framing protection (`X-Frame-Options` / `frame-ancestors`) is not sent, so they are not equivalent hardened hosts.
+
+**Upgrading an existing deployment:** releases from before the QPV3 format (the deployed v119 build) cannot read new-style notes. After deploying, **reload every open QuickPad tab before typing in it**. A tab left running the old code that saves over a new note wraps it in a legacy `U2FsdGVkX1` layer; the new build unwraps that automatically on load, and it refuses to re-seal a body it cannot decrypt, but a reload is what prevents the old tab from ever writing that wrapper. Existing tabs are upgraded one at a time, only when that tab is next saved (normally when it is edited); opening a workspace does not sweep and re-encrypt every tab.
 
 ---
 
@@ -189,4 +215,4 @@ QuickPad is completely free with no paywalls, subscriptions, tracking cookies, o
 ---
 
 ## 🤝 Contributing & License
-Information should be free. Build tools that respect user freedom and privacy. Licensed under the MIT License.
+Information should be free. Build tools that respect user freedom and privacy. Licensed under the [GNU General Public License v3.0 (GPLv3)](license).

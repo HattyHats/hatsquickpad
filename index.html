@@ -2,61 +2,37 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>QuickPad — Zero-Knowledge Real-Time Scratchpad</title>
     <meta name="description" content="A hyper-fast, serverless scratchpad with zero-knowledge AES-256 end-to-end encryption. No logins, no paywalls, instant real-time sync across devices.">
+    <meta name="referrer" content="no-referrer">
     <meta property="og:title" content="QuickPad — Zero-Knowledge Scratchpad">
     <meta property="og:description" content="Ultra-fast, serverless, real-time encrypted note taking. No login required.">
     <meta property="og:type" content="website">
     <meta name="twitter:card" content="summary_large_image">
-    
+
+    <!-- Content Security Policy: no third-party origins, no inline scripts, no object/base/form escapes.
+         Mirrored in _headers so hosts that honour response headers enforce it before parsing begins. -->
+    <!-- `file:` is listed only for pages opened from disk: Chromium matches 'self' by scheme
+         there, while Firefox/Safari treat a file document as an opaque origin and would block
+         every local script. Response headers stay stricter than this meta on real hosts. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' file:; style-src 'self' 'unsafe-inline' file:; img-src 'self' data: blob: https: file:; font-src 'self' file:; connect-src 'self' https://firestore.googleapis.com https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com; frame-src 'self' blob: file:; worker-src 'self' blob: file:; media-src 'self' blob: file:; object-src 'none'; base-uri 'none'; form-action 'none'; manifest-src 'self'">
+
     <!-- PWA Setup -->
     <link rel="manifest" href="manifest.json">
-    <meta name="theme-color" content="#0a0f1d">
-    <link rel="apple-touch-icon" href="icon.png">
-    <link rel="icon" type="image/png" href="icon.png">
-    
-    <!-- Fonts -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Inter:wght@300;400;500;600;700&family=Lora:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=119">
-    
-    <!-- Marked.js for markdown rendering -->
-    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-    <script>
-        if (typeof marked === 'undefined') {
-            document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"><\/script>');
-        }
-    </script>
+    <meta name="theme-color" content="#0b0f19">
+    <link rel="apple-touch-icon" href="icon-192.png">
+    <link rel="icon" type="image/png" href="icon-192.png">
 
-    <!-- KaTeX for Math Equations -->
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
-    <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+    <!-- Self-hosted typography (no third-party font requests) -->
+    <link rel="stylesheet" href="vendor/fonts.css">
+    <link rel="stylesheet" href="vendor/katex/katex.min.css">
+    <link rel="stylesheet" href="vendor/atom-one-dark.min.css">
+    <link rel="stylesheet" href="style.css?v=122">
 
-    <!-- Mermaid.js for Architecture & Flowchart Diagrams -->
-    <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
-
-    <!-- Highlight.js for code syntax highlighting -->
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/atom-one-dark.min.css">
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-    
-    <!-- CryptoJS for client-side encryption -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.1.1/crypto-js.min.js"></script>
-    
-    <!-- DOMPurify to prevent Markdown XSS -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.5/purify.min.js"></script>
-
-    <!-- Mammoth.js for Word (.docx) Document Import -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
-
-    <!-- PDF.js for PDF Document Text Extraction -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-
-    <!-- Firebase Compat SDKs (Ensures 100% functionality on local file:// and HTTPS) -->
-    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+    <!-- Every library is served from this origin; boot-vendor.js pins each one
+         with subresource integrity over http(s) and loads them in order. -->
+    <script src="boot-vendor.js"></script>
 </head>
 <body>
     <!-- Splash Screen -->
@@ -64,7 +40,7 @@
         <div id="splash-bg"></div>
         <div class="splash-content">
             <div class="splash-badge">ZERO-KNOWLEDGE SCRATCHPAD</div>
-            <h1 class="glitch-text" data-text="Quick-Pad">Quick-Pad</h1>
+            <h1 class="glitch-text" data-text="QuickPad">QuickPad</h1>
             <p class="glitch-subtext" data-text="End-to-End Encrypted • Real-Time Sync">End-to-End Encrypted • Real-Time Sync</p>
 
             <div id="splash-spinner-container">
@@ -73,67 +49,7 @@
             </div>
         </div>
     </div>
-    <script>
-        (function() {
-            const splash = document.getElementById('splash-screen');
-            const bg = document.getElementById('splash-bg');
-
-            // Prevent splash screen from running multiple times in the same session
-            try {
-                if (sessionStorage.getItem('quickpad_splash_shown') === '1') {
-                    if (splash) splash.style.display = 'none';
-                    return;
-                }
-                sessionStorage.setItem('quickpad_splash_shown', '1');
-            } catch(e) {}
-            if (bg) {
-                const snippets = [
-                    "🔐 crypto.subtle.encrypt('AES-GCM')",
-                    "⚡ zeroKnowledge: true",
-                    "📝 # QuickPad Security Vault",
-                    "🔒 key = pbkdf2(passphrase)",
-                    "🌐 p2p.wormhole.connect()",
-                    "🎨 canvas.draw({ neonGlow: true })",
-                    "🛡️ 0 bytes sent to central server",
-                    "🍅 pomodoro.start({ focus: 25 })",
-                    "📦 workspace.exportEncryptedHtml()",
-                    "🕶️ panic.camouflage('Alt+P')",
-                    "🗣️ speech.startDictation()",
-                    "✨ sync.push({ e2ee: true })",
-                    "🔑 sha256(fingerprint)",
-                    "⚡ WebRTC.p2p.voiceChannel()"
-                ];
-                const themeColors = ['#00fff9', '#00ff66', '#38bdf8', '#818cf8'];
-                for (let i = 0; i < 15; i++) {
-                    const note = document.createElement('div');
-                    note.className = 'flying-note';
-                    const color = themeColors[i % themeColors.length];
-                    const snip = snippets[Math.floor(Math.random() * snippets.length)];
-                    note.innerHTML = `<span class="note-dot" style="background:${color}; color:${color};"></span><span>${snip}</span>`;
-                    note.style.borderColor = color + '44';
-                    note.style.boxShadow = `0 4px 16px rgba(0,0,0,0.45), 0 0 10px ${color}22`;
-                    note.style.left = (6 + Math.random() * 86) + '%';
-                    note.style.top = (6 + Math.random() * 86) + '%';
-                    note.style.animationDuration = (3.2 + Math.random() * 2.2) + 's';
-                    note.style.animationDelay = (-Math.random() * 4) + 's';
-                    bg.appendChild(note);
-                }
-            }
-            function dismissSplash() {
-                if (!splash || splash.style.display === 'none') return;
-                splash.style.opacity = '0';
-                setTimeout(() => {
-                    splash.style.display = 'none';
-                    const ed = document.getElementById('editor');
-                    if (ed) ed.focus();
-                }, 350);
-            }
-            // Snappy auto dismiss after 800ms
-            setTimeout(dismissSplash, 800);
-            if (splash) splash.addEventListener('click', dismissSplash);
-            window.addEventListener('keydown', dismissSplash, { once: true });
-        })();
-    </script>
+    <script src="boot-splash.js"></script>
 
     <!-- Matrix Screensaver Canvas -->
     <canvas id="matrix-canvas"></canvas>
@@ -153,7 +69,7 @@
             <div id="privacy-inspector-btn" class="brand-badge" role="button" tabindex="0" title="QuickPad Zero-Knowledge Workspace • Click for Privacy Inspector">
                 <span class="brand-icon">⚡</span>
                 <span class="brand-title">QUICKPAD</span>
-                <span class="brand-ver-tag">v4.6</span>
+                <span class="brand-ver-tag">v4.7</span>
                 <span class="brand-shield" title="E2EE AES-256 Active • Zero-Knowledge Privacy Inspector">🛡️</span>
             </div>
 
@@ -235,9 +151,8 @@
             <div class="btn dropdown-group" title="Edit & Formatting Options">
                 <span class="btn-icon">✏️</span><span class="btn-text">Edit</span>
                 <div class="dropdown-menu">
-                    <button id="copy-btn" class="menu-action-btn">
+                    <button type="button" id="copy-btn" class="menu-action-btn">
                         <span>📋 Copy Note to Clipboard</span>
-                        <kbd>⌘C</kbd>
                     </button>
                     <button id="find-toggle-btn" class="menu-action-btn">
                         <span>🔍 Find &amp; Replace in Note</span>
@@ -317,8 +232,8 @@
                     <button id="timer-btn" class="menu-action-btn">⏳ Set Self-Destruct Timer</button>
                     <button id="burn-btn" class="menu-action-btn burn">🔥 Create Burn Note Link</button>
                     <div class="menu-divider"></div>
-                    <button id="duress-btn" class="menu-action-btn">🛡️ Set Duress PIN (Decoy Vault)</button>
-                    <button id="panic-btn" class="menu-action-btn">🕶️ Panic Camouflage (Alt+P)</button>
+                    <button type="button" id="duress-btn" class="menu-action-btn"><span>🛡️ Set Duress PIN (Decoy Vault)</span></button>
+                    <button type="button" id="panic-btn" class="menu-action-btn"><span>🕶️ Panic Camouflage</span><kbd>Alt+P</kbd></button>
                 </div>
             </div>
 
@@ -328,41 +243,50 @@
                 <div id="settings-menu" class="dropdown-menu">
                     <div class="menu-label">Theme Accents</div>
                     <div class="menu-row theme-picker-row">
-                        <div class="theme-btn" style="background:#00fff9" data-theme="" title="Cyber Cyan"></div>
-                        <div class="theme-btn" style="background:#00ff00" data-theme="theme-matrix" title="Matrix Green"></div>
-                        <div class="theme-btn" style="background:#ff003c" data-theme="theme-red" title="Crimson Red"></div>
-                        <div class="theme-btn" style="background:#b026ff" data-theme="theme-purple" title="Neon Purple"></div>
-                        <div class="theme-btn" style="background:#ffb000" data-theme="theme-amber" title="Amber Gold"></div>
-                        <div class="theme-btn" style="background:#3b82f6" data-theme="theme-blue" title="Electric Blue"></div>
+                        <div class="theme-btn" style="background:#00fff9" data-theme="" title="Cyber Cyan" role="button" tabindex="0"></div>
+                        <div class="theme-btn" style="background:#00ff66" data-theme="theme-matrix" title="Matrix Green" role="button" tabindex="0"></div>
+                        <div class="theme-btn" style="background:#ff0055" data-theme="theme-red" title="Crimson Red" role="button" tabindex="0"></div>
+                        <div class="theme-btn" style="background:#b026ff" data-theme="theme-purple" title="Neon Purple" role="button" tabindex="0"></div>
+                        <div class="theme-btn" style="background:#ffb000" data-theme="theme-amber" title="Amber Gold" role="button" tabindex="0"></div>
+                        <div class="theme-btn" style="background:#3b82f6" data-theme="theme-blue" title="Electric Blue" role="button" tabindex="0"></div>
                     </div>
                     <div class="menu-label">Custom Background</div>
-                    <div class="menu-row" style="margin-bottom: 5px; padding: 0 4px;">
+                    <div class="menu-row" style="margin-bottom: 5px; padding: 0 4px; gap: 6px;">
                         <input type="color" id="bg-color-picker" title="Custom Background Color" value="#0b0f19" class="bg-picker-input">
+                        <button type="button" id="bg-color-reset-btn" class="btn" style="padding: 2px 8px; font-size: 0.72rem;" title="Reset Background to Default">Reset</button>
                     </div>
                     <div class="menu-label">Screensaver Timeout</div>
                     <div class="menu-row ss-row">
-                        <div class="ss-btn" data-time="0">Off</div>
-                        <div class="ss-btn" data-time="2">2m</div>
-                        <div class="ss-btn" data-time="5">5m</div>
-                        <div class="ss-btn" data-time="15">15m</div>
+                        <div class="ss-btn" data-time="0" role="button" tabindex="0">Off</div>
+                        <div class="ss-btn" data-time="2" role="button" tabindex="0">2m</div>
+                        <div class="ss-btn" data-time="5" role="button" tabindex="0">5m</div>
+                        <div class="ss-btn" data-time="15" role="button" tabindex="0">15m</div>
                     </div>
                     <div class="menu-divider"></div>
                     <div class="menu-label">Mechanical Switch Audio FX</div>
                     <div class="menu-row sound-picker-row">
-                        <button class="sound-fx-btn active" data-sound="off">Off</button>
-                        <button class="sound-fx-btn" data-sound="thock">Thock</button>
-                        <button class="sound-fx-btn" data-sound="click">Click</button>
-                        <button class="sound-fx-btn" data-sound="modelm">Model M</button>
-                        <button class="sound-fx-btn" data-sound="cyber">Cyber</button>
+                        <button type="button" class="sound-fx-btn active" data-sound="off">Off</button>
+                        <button type="button" class="sound-fx-btn" data-sound="thock">Thock</button>
+                        <button type="button" class="sound-fx-btn" data-sound="click">Click</button>
+                        <button type="button" class="sound-fx-btn" data-sound="modelm">Model M</button>
+                        <button type="button" class="sound-fx-btn" data-sound="cyber">Cyber</button>
                     </div>
-                    <div class="menu-label" style="display:flex; justify-content:space-between; align-items:center; margin-top:6px;">
+                    <label for="glitch-toggle" class="menu-label" style="display:flex; justify-content:space-between; align-items:center; margin-top:6px; cursor:pointer;">
                         <span>Cipher Glitch Decrypt</span>
                         <input type="checkbox" id="glitch-toggle" checked style="cursor:pointer; accent-color:var(--primary-color);">
-                    </div>
+                    </label>
                     <div class="menu-divider"></div>
                     <button id="example-guide-btn" class="menu-action-btn" style="color:var(--primary-color);">📖 View Example Guide</button>
                     <button id="name-btn" class="menu-action-btn">👤 Edit Profile</button>
                     <button id="info-btn" class="menu-action-btn">ℹ️ About QuickPad</button>
+                    <div class="menu-divider"></div>
+                    <div class="menu-label" style="text-align: center; color: var(--primary-color);">Links</div>
+                    <a href="https://earnwithhatty.com/" target="_blank" rel="noopener noreferrer" class="menu-action-btn"><span>🎓 Learn WithHatty</span><span class="ext-link-arrow">↗</span></a>
+                    <a href="http://local-cast.org" target="_blank" rel="noopener noreferrer" class="menu-action-btn"><span>📡 Local-Cast</span><span class="ext-link-arrow">↗</span></a>
+                    <a href="http://hattynews.org" target="_blank" rel="noopener noreferrer" class="menu-action-btn"><span>📰 Hattys News</span><span class="ext-link-arrow">↗</span></a>
+                    <a href="https://hattyfocus.org/" target="_blank" rel="noopener noreferrer" class="menu-action-btn"><span>🎯 Hatty Focus</span><span class="ext-link-arrow">↗</span></a>
+                    <a href="https://hattyuniverse.org/" target="_blank" rel="noopener noreferrer" class="menu-action-btn"><span>🌌 Hattys Universe</span><span class="ext-link-arrow">↗</span></a>
+                    <a href="https://hattygifmaker.org/" target="_blank" rel="noopener noreferrer" class="menu-action-btn"><span>🎞️ Hatty Gif Maker</span><span class="ext-link-arrow">↗</span></a>
                     <div class="menu-divider"></div>
                     <div class="menu-label" style="text-align: center; color: var(--primary-color);">Support the Creator</div>
                     <a href="https://cash.app/$hattyhatss" target="_blank" rel="noopener noreferrer" class="menu-action-btn">💸 Cash App</a>
@@ -398,6 +322,16 @@
     <!-- Workspace Main Editor, Previews & Whiteboard Canvas -->
     <main id="workspace-main">
         <div id="focus-line-indicator" class="focus-line-indicator"></div>
+        <!-- Pane 1 Header Strip (Active when Multi-Note View is active; placed before #editor for clean mobile stacking) -->
+        <div id="multi-pane-1-header" class="multi-pane-header">
+            <span class="multi-pane-title-badge">
+                <span>📝</span>
+                <span id="multi-pane-1-title">Pane 1: main.txt</span>
+            </span>
+            <div class="multi-pane-actions">
+                <button type="button" class="multi-pane-btn" id="multi-pane-1-single-btn" title="Return to Single Note View (Alt+1)">1 Note</button>
+            </div>
+        </div>
         <textarea id="editor" placeholder="Start typing... Everything auto-saves with zero-knowledge AES-256 encryption. (Type / for commands, drag & drop documents, or create .draw for whiteboard)" autofocus></textarea>
         
         <!-- Floating Medium/Notion-Style Text Formatting Toolbar -->
@@ -490,17 +424,6 @@
             </div>
         </div>
 
-        <!-- Pane 1 Header Strip (Active when Multi-Note View is active) -->
-        <div id="multi-pane-1-header" class="multi-pane-header">
-            <span class="multi-pane-title-badge">
-                <span>📝</span>
-                <span id="multi-pane-1-title">Pane 1: main.txt</span>
-            </span>
-            <div class="multi-pane-actions">
-                <button class="multi-pane-btn" id="multi-pane-1-single-btn" title="Return to Single Note View (Alt+1)">1 Note</button>
-            </div>
-        </div>
-
         <!-- Multi-Note Pane 2 (Secondary Note) -->
         <div id="multi-pane-2" class="multi-pane">
             <div class="multi-pane-header">
@@ -510,8 +433,8 @@
                     <select id="multi-pane-2-select" class="multi-pane-tab-select" title="Choose note to display in Pane 2"></select>
                 </span>
                 <div class="multi-pane-actions">
-                    <button class="multi-pane-btn" id="multi-pane-2-md-btn" title="Toggle Markdown Preview">👁️ Preview</button>
-                    <button class="multi-pane-btn close-pane" id="multi-pane-2-close-btn" title="Close Split Pane">✕</button>
+                    <button type="button" class="multi-pane-btn" id="multi-pane-2-md-btn" title="Toggle Markdown Preview">👁️ Preview</button>
+                    <button type="button" class="multi-pane-btn close-pane" id="multi-pane-2-close-btn" title="Close Split Pane">✕</button>
                 </div>
             </div>
             <div class="multi-pane-body">
@@ -530,14 +453,14 @@
                 <span id="runner-mode-badge" class="runner-badge">JS</span>
             </div>
             <div class="code-runner-actions">
-                <button id="run-code-btn" class="btn primary-action run-btn" title="Execute Code (Ctrl+Enter)">▶ Run</button>
-                <button id="clear-console-btn" class="btn" title="Clear Console">🧹 Clear</button>
-                <button id="close-runner-btn" class="close-btn" title="Close Console">&times;</button>
+                <button type="button" id="run-code-btn" class="btn primary-action run-btn" title="Execute Code (Ctrl+Enter)">▶ Run</button>
+                <button type="button" id="clear-console-btn" class="btn" title="Clear Console">🧹 Clear</button>
+                <button type="button" id="close-runner-btn" class="close-btn" title="Close Console" aria-label="Close Console">&times;</button>
             </div>
         </div>
         <div id="console-output" class="console-output"></div>
         <div id="sandbox-iframe-container" class="sandbox-iframe-container hidden">
-            <iframe id="sandbox-iframe" sandbox="allow-scripts allow-modals" class="sandbox-iframe"></iframe>
+            <iframe id="sandbox-iframe" sandbox="allow-scripts" class="sandbox-iframe"></iframe>
         </div>
     </div>
     
@@ -563,7 +486,7 @@
 
             <!-- WebRTC Encrypted Voice Walkie-Talkie & Anonymizer Mask -->
             <div class="hud-voice-pill">
-                <button id="hud-voice-btn" class="hud-voice-btn" title="WebRTC Encrypted Voice (Click to toggle mic • Hold Space to talk)">
+                <button type="button" id="hud-voice-btn" class="hud-voice-btn" title="Voice Changer &amp; Push-to-Talk (Click to activate • Hold Space while active)">
                     <span class="voice-mic-icon">🎙️</span>
                     <span id="hud-voice-status" class="hud-btn-text">Voice</span>
                     <span id="hud-voice-mask-tag" class="hud-voice-mask-tag">🤖 Deep</span>
@@ -668,11 +591,12 @@
     </div>
 
     <!-- Command Palette Modal -->
-    <div id="cmd-palette-modal" class="modal hidden">
+    <div id="cmd-palette-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Command Palette">
         <div class="modal-content cmd-palette-content">
             <div class="cmd-input-wrapper">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
                 <input type="text" id="cmd-input" placeholder="Type a command or search tabs..." autocomplete="off">
+                <button type="button" id="close-cmd-palette" class="close-btn cmd-close-btn" title="Close (Esc)" aria-label="Close Command Palette">&times;</button>
             </div>
             <div id="cmd-results" class="cmd-results-list"></div>
             <div class="cmd-footer">
@@ -684,7 +608,7 @@
     </div>
 
     <!-- Profile Modal -->
-    <div id="profile-modal" class="modal hidden">
+    <div id="profile-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="User Profile">
         <div class="modal-content modal-standard">
             <span id="close-profile" class="close-btn">&times;</span>
             <h2 class="neon-text modal-title">User Profile</h2>
@@ -740,39 +664,39 @@
     </div>
 
     <!-- About / Info Modal -->
-    <div id="info-modal" class="modal hidden">
+    <div id="info-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="About QuickPad">
         <div class="modal-content modal-standard info-modal-content">
-            <span id="close-info" class="close-btn">&times;</span>
+            <span id="close-info" class="close-btn" role="button" tabindex="0" aria-label="Close">&times;</span>
             <div class="text-center" style="margin-bottom: 20px;">
-                <div class="splash-badge" style="display:inline-block;margin-bottom:8px;">VERSION 4.6 PRO</div>
-                <h2 class="neon-text" style="font-size: 1.8rem; margin-bottom: 4px;">Quick-Pad</h2>
-                <p style="color: var(--primary-color); font-family: monospace; font-size: 0.85rem;">Zero-Knowledge Real-Time Scratchpad • v4.6 Pro</p>
+                <div class="splash-badge" style="display:inline-block;margin-bottom:8px;">VERSION 4.7 PRO</div>
+                <h2 class="neon-text" style="font-size: 1.8rem; margin-bottom: 4px;">QuickPad</h2>
+                <p style="color: var(--primary-color); font-family: monospace; font-size: 0.85rem;">Zero-Knowledge Real-Time Scratchpad • v4.7 Pro</p>
             </div>
             
             <p class="info-intro">QuickPad is a hyper-fast, serverless scratchpad that syncs instantly across your devices. Engineered for pure speed and absolute privacy: <strong>no accounts, no trackers, and no server-side plaintext storage</strong>. Open the link, type, and share.</p>
             
             <div class="feature-section-title">✨ Key Features &amp; Capabilities</div>
             <ul class="feature-list">
-                <li>🔒 <strong>Zero-Knowledge Architecture:</strong> AES-256 encryption keys are generated locally and stored exclusively in the URL hash (`#`). They never touch the server.</li>
+                <li>🔒 <strong>Zero-Knowledge Architecture:</strong> AES-256 encryption keys are generated locally and stored exclusively in the URL hash (<code>#</code>). They never touch the server.</li>
                 <li>🛡️ <strong>Zero-Knowledge Privacy Inspector:</strong> Live, split-screen cryptographic audit verifying real-time ciphertext, derivation salt, and zero-byte server leakage.</li>
                 <li>✍️ <strong>Floating Format Mini-Bar:</strong> Highlight any text to instantly format bold, italic, headings, checklists, links, and code without remembering Markdown syntax.</li>
                 <li>🍅 <strong>Pomodoro Focus Timer:</strong> Built-in 25/5 deep work cycles in the HUD with procedural synthesized acoustic chime bells.</li>
                 <li>🎨 <strong>Social Note Card Exporter:</strong> Turn any note or code snippet into a beautiful, high-res social image card with custom cyberpunk gradients.</li>
                 <li>🔒 <strong>Nested Secret Tabs (Vault-in-a-Vault):</strong> Lock individual tabs behind a secondary passphrase for multi-tenant privacy.</li>
-                <li>🗣️ <strong>On-Device Voice Dictation:</strong> Stream speech to text locally into notes with zero third-party audio transmission.</li>
-                <li>🖌️ <strong>Live Collaborative Whiteboard:</strong> Real-time 250ms vector stroke streaming across `.draw` tabs with infinite pens, highlighters, and erasers.</li>
-                <li>⚡ <strong>Real-Time Live Collaboration:</strong> Peer keystrokes, remote cursor positions, collaborator avatars, and live typing indicators update with ultra-low latency.</li>
-                <li>🎙️ <strong>Encrypted P2P Voice Walkie-Talkie:</strong> Push-to-talk WebRTC audio channel directly between active collaborators with audio visualizer ring.</li>
-                <li>🎉 <strong>Live Cursor Emoji Flares:</strong> Send floating reaction particles (`🔥 💡 🚀 🔒 👏` or `Ctrl+1..5`) rising straight from your collaborator cursor in real time.</li>
+                <li>🗣️ <strong>Browser Speech Dictation:</strong> Stream speech to text directly into notes via your browser's built-in Web Speech API.</li>
+                <li>🖌️ <strong>Live Collaborative Whiteboard:</strong> Real-time encrypted vector stroke streaming across <code>.draw</code> tabs with neon pens and erasers.</li>
+                <li>⚡ <strong>Real-Time Live Collaboration:</strong> Peer keystrokes, remote cursor positions, collaborator avatars, and live presence update with ultra-low latency.</li>
+                <li>🎙️ <strong>Voice Changer &amp; Push-to-Talk:</strong> Real-time on-device audio disguise profiles (Deep, Cyborg, Alien, Tactical Radio, Ghost) with live visualizer ring.</li>
+                <li>🎉 <strong>Live Cursor Emoji Flares:</strong> Send floating reaction particles (🔥 💡 🚀 🔒 👏 or <kbd>Ctrl+1..5</kbd>) rising straight from your cursor in real time.</li>
                 <li>🔊 <strong>Synthesized Mechanical Switch Audio:</strong> Pure Web Audio API procedural sound engine with Thock, Click, IBM Model M, and Cyber sound profiles.</li>
-                <li>⚡ <strong>Cipher Glitch &amp; WPM Streak:</strong> Hollywood-style matrix decryption effect on note load, plus real-time typing speed gauge with blazing cyan fire mode at 80+ WPM.</li>
-                <li>🕶️ <strong>Stealth Camouflage &amp; Duress Decoy:</strong> Instant Panic Boss Key (`Alt+P` or double-tap `Esc`) swaps to a realistic office document. Duress PIN unlocks a benign decoy vault under coercion.</li>
+                <li>⚡ <strong>Cipher Glitch &amp; WPM Streak:</strong> Hollywood-style matrix decryption effect on note switch, plus real-time typing speed gauge with blazing fire mode at 80+ WPM.</li>
+                <li>🕶️ <strong>Stealth Camouflage &amp; Duress Decoy:</strong> Instant Panic Boss Key (<kbd>Alt+P</kbd> or double-tap <kbd>Esc</kbd>) swaps to a realistic office document. Duress PIN unlocks a benign decoy vault under coercion.</li>
                 <li>🖼️ <strong>Zero-Knowledge Image Paste &amp; Drop:</strong> Paste screenshots or drag images directly into notes; automatically optimized and encrypted with AES-256.</li>
-                <li>🔐 <strong>Self-Decrypting HTML Exporter:</strong> Export notes as standalone zero-dependency encrypted `.html` files that decrypt locally in any browser with your passphrase.</li>
-                <li>☑️ <strong>Interactive Task Progress:</strong> Live HUD counter detects markdown `- [ ]` checkboxes and displays real-time completion percentages.</li>
-                <li>🔍 <strong>Find &amp; Replace (`⌘F` / `Ctrl+F`):</strong> Fast in-document search with match navigation and single/bulk replace.</li>
-                <li>⌨️ <strong>Command Palette (`⌘K` / `Ctrl+K`):</strong> Instant access to all actions, commands, and tab switching via keyboard.</li>
-                <li>📁 <strong>Import &amp; Export:</strong> Export your notes as `.md`, `.txt`, `.html`, or `.json` workspace backups.</li>
+                <li>🔐 <strong>Self-Decrypting HTML Exporter:</strong> Export notes as standalone zero-dependency encrypted <code>.html</code> files that decrypt locally in any browser with your passphrase.</li>
+                <li>☑️ <strong>Interactive Task Progress:</strong> Live HUD counter detects markdown <code>- [ ]</code> checkboxes and displays real-time completion percentages.</li>
+                <li>🔍 <strong>Find &amp; Replace (<kbd>⌘F</kbd> / <kbd>Ctrl+F</kbd>):</strong> Fast in-document search with match navigation and single/bulk replace.</li>
+                <li>⌨️ <strong>Command Palette (<kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd>):</strong> Instant access to all actions, commands, and tab switching via keyboard.</li>
+                <li>📁 <strong>Import &amp; Export:</strong> Export your notes as <code>.md</code>, <code>.txt</code>, <code>.html</code>, or <code>.json</code> workspace backups.</li>
                 <li>💬 <strong>Secure Peer DMs:</strong> RSA-OAEP 2048-bit encrypted direct messaging. Click any collaborator in the presence bar to chat privately.</li>
                 <li>🔥 <strong>Self-Destruct &amp; Burn Notes:</strong> Set timed auto-destruct workspaces or one-time burn links that wipe from the database the moment they are opened.</li>
             </ul>
@@ -798,9 +722,9 @@
     </div>
 
     <!-- Zero-Knowledge & Privacy Inspector Modal -->
-    <div id="privacy-inspector-modal" class="modal hidden">
+    <div id="privacy-inspector-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Privacy Inspector">
         <div class="modal-content privacy-inspector-content">
-            <span id="close-privacy-inspector" class="close-btn">&times;</span>
+            <span id="close-privacy-inspector" class="close-btn" role="button" tabindex="0" aria-label="Close">&times;</span>
             
             <div class="inspector-header text-center">
                 <div class="splash-badge inspector-badge">
@@ -813,18 +737,18 @@
             <!-- Top Metric Badges -->
             <div class="inspector-metrics-grid">
                 <div class="metric-card">
-                    <div class="metric-label">Central Server Plaintext Sent</div>
-                    <div class="metric-value highlight-green">0 Bytes (Zero-Knowledge)</div>
-                    <div class="metric-sub">RFC 3986 Isolation Active</div>
+                    <div class="metric-label">Note Bodies &amp; Tab Names Sent</div>
+                    <div class="metric-value highlight-green">0 Bytes Plaintext</div>
+                    <div class="metric-sub">Ciphertext Only · RFC 3986 Isolation</div>
                 </div>
                 <div class="metric-card">
                     <div class="metric-label">Client Encryption Cipher</div>
-                    <div class="metric-value highlight-cyan">AES-256 (CBC)</div>
-                    <div class="metric-sub">OpenSSL / Web Crypto Spec</div>
+                    <div class="metric-value highlight-cyan">AES-256 + HMAC</div>
+                    <div class="metric-sub">QPV3 Authenticated Envelope</div>
                 </div>
                 <div class="metric-card">
                     <div class="metric-label">Decryption Key Location</div>
-                    <div class="metric-value highlight-amber">URL Hash (`#`) Fragment</div>
+                    <div class="metric-value highlight-amber">URL Hash (<code>#</code>) Fragment</div>
                     <div class="metric-sub">Physically Never Leaves Browser</div>
                 </div>
             </div>
@@ -861,11 +785,11 @@
             <!-- Cryptographic Parameter Breakdown Grid -->
             <div class="inspector-params-box">
                 <div class="param-row">
-                    <span class="param-name">OpenSSL Header &amp; Magic:</span>
-                    <span class="param-val code-font">U2FsdGVkX1 ("Salted__" header)</span>
+                    <span class="param-name">Active Envelope:</span>
+                    <span id="inspector-format-label" class="param-val code-font">Detecting...</span>
                 </div>
                 <div class="param-row">
-                    <span class="param-name">Random 64-Bit Salt (Hex):</span>
+                    <span class="param-name">Envelope Salt (Hex):</span>
                     <span id="inspector-salt-hex" class="param-val code-font">Extracting salt...</span>
                 </div>
                 <div class="param-row">
@@ -874,7 +798,7 @@
                 </div>
                 <div class="param-row">
                     <span class="param-name">Key Transport Security:</span>
-                    <span class="param-val">Decryption key stays behind browser hash fragment (`#`). Never sent in HTTP/WS packets.</span>
+                    <span class="param-val">Decryption key stays behind browser hash fragment (<code>#</code>). Never sent in HTTP/WS packets.</span>
                 </div>
             </div>
 
@@ -890,13 +814,13 @@
                 <div class="step-card">
                     <div class="step-num">2</div>
                     <div class="step-body">
-                        <strong>In-Memory Client-Side Encryption:</strong> Every keystroke, drawing, and file is encrypted directly inside your browser's RAM using standard AES-256 with an independently randomized cryptographic salt before touching storage or WebSockets.
+                        <strong>In-Memory Client-Side Encryption:</strong> Every keystroke, drawing, file and tab name is sealed inside your browser's RAM with AES-256, a fresh random IV per payload and an HMAC-SHA256 integrity tag before touching storage or the network.
                     </div>
                 </div>
                 <div class="step-card">
                     <div class="step-num">3</div>
                     <div class="step-body">
-                        <strong>Zero-Knowledge Guarantee:</strong> Central database servers and sync relays only ever receive and store the scrambled ciphertext string shown above. Even the database administrator, server host, or a compromised network relay cannot read your plaintext.
+                        <strong>Zero-Knowledge Guarantee:</strong> The relay only receives the authenticated ciphertext shown above — no note bodies, no drawings, no tab names, and no Wormhole file metadata or WebRTC SDP addresses. Presence metadata (display name, avatar, cursor position, tab count) is still visible to the relay, so share links with people you trust.
                     </div>
                 </div>
             </div>
@@ -919,17 +843,17 @@
     </button>
 
     <!-- Share Modal -->
-    <div id="share-modal" class="modal hidden">
+    <div id="share-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Share Workspace">
         <div class="modal-content modal-standard">
-            <span id="close-share" class="close-btn">&times;</span>
+            <span id="close-share" class="close-btn" role="button" tabindex="0" aria-label="Close">&times;</span>
             <h2 class="neon-text modal-title">Share Workspace</h2>
             <p class="modal-subtitle">Collaborate live in real-time or share read-only notes with zero-knowledge privacy.</p>
             
-            <div class="form-group">
+            <div class="form-group" id="share-edit-group">
                 <label for="share-edit-link">✏️ Full Collaboration Link (Read & Write)</label>
                 <div class="copy-input-row">
                     <input type="text" id="share-edit-link" readonly class="share-url-input">
-                    <button id="copy-edit-link" class="btn primary-action" title="Copy Full Access Link">📋 Copy</button>
+                    <button type="button" id="copy-edit-link" class="btn primary-action" title="Copy Full Access Link">📋 Copy</button>
                 </div>
             </div>
 
@@ -937,39 +861,39 @@
                 <label for="share-view-link" style="color: #ffb000;">👁️ Read-Only Link (View Only)</label>
                 <div class="copy-input-row">
                     <input type="text" id="share-view-link" readonly class="share-url-input readonly-accent">
-                    <button id="copy-view-link" class="btn primary-action" title="Copy Read-Only Link">📋 Copy</button>
+                    <button type="button" id="copy-view-link" class="btn primary-action" title="Copy Read-Only Link">📋 Copy</button>
                 </div>
             </div>
 
             <!-- Optional Password Protection for Read-Only Link -->
-            <div class="form-group readonly-pass-box" style="margin-top:12px; padding:10px 12px; background:rgba(0,255,249,0.04); border:1px solid rgba(0,255,249,0.15); border-radius:6px;">
-                <label class="readonly-pass-toggle-label" style="display:flex; align-items:center; justify-content:space-between; cursor:pointer; margin-bottom:0; font-size:0.85rem; color:#00fff9;">
+            <div class="form-group readonly-pass-box" style="margin-top:12px; padding:10px 12px; background:rgba(var(--primary-rgb),0.04); border:1px solid rgba(var(--primary-rgb),0.15); border-radius:6px;">
+                <label class="readonly-pass-toggle-label" style="display:flex; align-items:center; justify-content:space-between; cursor:pointer; margin-bottom:0; font-size:0.85rem; color:var(--primary-color);">
                     <span>🔐 Require Passcode to View</span>
                     <input type="checkbox" id="share-pass-checkbox" style="cursor:pointer; accent-color:var(--primary-color);">
                 </label>
                 <div id="share-pass-container" class="hidden" style="margin-top:10px;">
                     <div class="copy-input-row">
                         <input type="text" id="share-pass-input" placeholder="Enter custom passcode..." class="share-url-input" style="font-family:monospace; letter-spacing:1px;">
-                        <button id="share-pass-gen-btn" class="btn" title="Generate random passcode">🎲 Gen</button>
+                        <button type="button" id="share-pass-gen-btn" class="btn" title="Generate random passcode">🎲 Gen</button>
                     </div>
                     <span class="input-hint" style="margin-top:5px; display:block; font-size:0.75rem; color:#8e9aaf;">Decryption key is protected with this passcode. Readers must enter the passcode to decrypt and view.</span>
                 </div>
             </div>
 
             <div class="share-qr-section">
-                <div class="menu-label" style="margin-bottom: 8px;">Mobile QR Code</div>
+                <div class="menu-label" style="margin-bottom: 8px;">Mobile QR Code (100% On-Device)</div>
                 <div class="qr-wrapper-mini">
-                    <img id="share-qr-img" src="" alt="Workspace QR Code" class="share-qr-img">
+                    <img id="share-qr-img" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="Workspace QR Code" class="share-qr-img">
                 </div>
-                <span class="input-hint">Scan with any phone camera to open on mobile.</span>
+                <span class="input-hint">Generated offline in your browser — scan with any phone camera to open on mobile.</span>
             </div>
         </div>
     </div>
 
     <!-- Burn Note Link Modal -->
-    <div id="burn-link-modal" class="modal hidden">
+    <div id="burn-link-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Burn Note Link Created">
         <div class="modal-content modal-standard" style="max-width: 540px;">
-            <span id="close-burn-modal" class="close-btn">&times;</span>
+            <span id="close-burn-modal" class="close-btn" role="button" tabindex="0" aria-label="Close">&times;</span>
             <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
                 <span style="font-size:1.6rem;">🔥</span>
                 <h2 class="neon-text modal-title" style="margin:0;color:#ff0055;">Burn Note Link Created</h2>
@@ -984,9 +908,9 @@
                 </label>
                 <div class="copy-input-row" style="margin-top:6px;">
                     <input type="text" id="burn-note-url-input" readonly class="share-url-input" style="border-color:rgba(255,0,85,0.4);background:rgba(255,0,85,0.06);color:#ff99bb;font-family:var(--font-mono);font-size:0.82rem;">
-                    <button id="copy-burn-url-btn" class="btn primary-action" style="background:#ff0055;border-color:#ff0055;white-space:nowrap;">📋 Copy Link</button>
+                    <button type="button" id="copy-burn-url-btn" class="btn primary-action" style="background:#ff0055;border-color:#ff0055;white-space:nowrap;">📋 Copy Link</button>
                 </div>
-                <span id="burn-copy-feedback" class="input-hint" style="color:#00fff9;margin-top:6px;display:block;min-height:18px;">🔥 Copied to clipboard!</span>
+                <span id="burn-copy-feedback" class="input-hint" style="color:var(--primary-color);margin-top:6px;display:block;min-height:18px;"></span>
             </div>
 
             <div style="margin-top:16px;padding:12px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:8px;font-size:0.80rem;color:#cbd5e1;line-height:1.5;">
@@ -1006,7 +930,7 @@
     </div>
 
     <!-- Beautiful Note PNG / Code Card Export Modal -->
-    <div id="card-export-modal" class="modal hidden">
+    <div id="card-export-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Export Note Card">
         <div class="modal-content modal-card-export">
             <span id="close-card-modal" class="close-btn">&times;</span>
             <h2 class="neon-text modal-title">🎨 Export Note as Beautiful Card</h2>
@@ -1070,7 +994,7 @@
     </div>
 
     <!-- Merge Conflict Modal -->
-    <div id="merge-modal" class="modal hidden">
+    <div id="merge-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Sync Conflict">
         <div class="modal-content merge-modal-content">
             <span id="close-merge" class="close-btn">&times;</span>
             <h2 class="neon-text" style="font-size: 1.8rem; margin-bottom: 8px; color: #ff003c;">Sync Conflict Detected</h2>
@@ -1094,24 +1018,8 @@
         </div>
     </div>
 
-    <!-- Custom Prompt / Dialog Modal -->
-    <div id="custom-dialog-modal" class="modal hidden">
-        <div class="modal-content modal-standard">
-            <span id="close-custom-dialog" class="close-btn">&times;</span>
-            <h2 id="dialog-title" class="neon-text modal-title">Input Required</h2>
-            <p id="dialog-message" class="modal-subtitle">Please enter a value:</p>
-            <div class="form-group">
-                <input type="text" id="dialog-input" autocomplete="off">
-            </div>
-            <div class="dialog-actions">
-                <button id="dialog-cancel-btn" class="btn">Cancel</button>
-                <button id="dialog-confirm-btn" class="btn primary-action">Confirm</button>
-            </div>
-        </div>
-    </div>
-
     <!-- Active Collaborators Modal -->
-    <div id="collaborators-modal" class="modal hidden">
+    <div id="collaborators-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Active Collaborators">
         <div class="modal-content modal-standard">
             <span id="close-collaborators" class="close-btn">&times;</span>
             <h2 class="neon-text modal-title">Active Collaborators</h2>
@@ -1123,7 +1031,7 @@
     </div>
 
     <!-- Duress PIN / Decoy Vault Modal -->
-    <div id="duress-modal" class="modal hidden">
+    <div id="duress-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Duress PIN">
         <div class="modal-content modal-standard">
             <span id="close-duress" class="close-btn">&times;</span>
             <h2 class="neon-text modal-title">🛡️ Duress PIN (Decoy Vault)</h2>
@@ -1146,7 +1054,7 @@
     </div>
 
     <!-- Ghost Image Steganography Modal -->
-    <div id="steg-modal" class="modal hidden">
+    <div id="steg-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Ghost Image Steganography">
         <div class="modal-content modal-standard steg-modal-content">
             <span id="close-steg" class="close-btn">&times;</span>
             <h2 class="neon-text modal-title">🖼️ Ghost Image Steganography</h2>
@@ -1212,7 +1120,7 @@
     </div>
 
     <!-- WebRTC P2P Wormhole File Beam Modal -->
-    <div id="wormhole-modal" class="modal hidden">
+    <div id="wormhole-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="P2P Wormhole File Beam">
         <div class="modal-content modal-standard">
             <span id="close-wormhole" class="close-btn">&times;</span>
             <h2 class="neon-text modal-title">⚡ P2P Wormhole File Beam</h2>
@@ -1255,7 +1163,7 @@
     </div>
 
     <!-- Biometric Voice Mask & Anonymizer Modal -->
-    <div id="voice-mask-modal" class="modal hidden">
+    <div id="voice-mask-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Anonymous Voice Changer">
         <div class="modal-content modal-standard voice-mask-modal-content">
             <span id="close-voice-mask" class="close-btn">&times;</span>
             
@@ -1356,8 +1264,24 @@
                     <span id="voice-modal-toggle-text">Start Live Voice Broadcast</span>
                 </button>
                 <div class="voice-ptt-shortcut-hint">
-                    Click button to start/stop live broadcast • Hold <b>Spacebar</b> anytime to Push-to-Talk.
+                    Click button to start/stop live broadcast • While voice is active, hold <b>Spacebar</b> outside text fields to Push-to-Talk.
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Custom Prompt / Dialog Modal (Always ordered last among modals to layer above active modals) -->
+    <div id="custom-dialog-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Dialog">
+        <div class="modal-content modal-standard">
+            <span id="close-custom-dialog" class="close-btn" role="button" tabindex="0" aria-label="Close">&times;</span>
+            <h2 id="dialog-title" class="neon-text modal-title">Input Required</h2>
+            <p id="dialog-message" class="modal-subtitle">Please enter a value:</p>
+            <div class="form-group">
+                <input type="text" id="dialog-input" autocomplete="off">
+            </div>
+            <div class="dialog-actions">
+                <button type="button" id="dialog-cancel-btn" class="btn">Cancel</button>
+                <button type="button" id="dialog-confirm-btn" class="btn primary-action">Confirm</button>
             </div>
         </div>
     </div>
@@ -1388,7 +1312,7 @@
                 <p>All action items must be submitted prior to Friday's executive sync session.</p>
             </div>
         </div>
-        <button id="panic-exit-btn" class="panic-exit-btn" title="Click or press Alt+P to return to QuickPad">QuickPad Active (Click to return)</button>
+        <button type="button" id="panic-exit-btn" class="panic-exit-btn" title="Click or press Alt+P to return">Saved to Drive • All changes saved</button>
     </div>
 
     <!-- Tab Custom Context Menu -->
@@ -1408,28 +1332,6 @@
     <div id="toast-container" class="toast-container"></div>
 
     <!-- Application Script (Standard Script for Universal file:// & HTTPS Compatibility) -->
-    <script src="app.js?v=119"></script>
-    <script>
-        // Auto-delete any legacy Service Worker caches immediately
-        if (typeof window !== 'undefined' && 'caches' in window) {
-            caches.keys().then((names) => {
-                names.forEach((name) => {
-                    if (name !== 'quickpad-v119') {
-                        caches.delete(name);
-                    }
-                });
-            });
-        }
-        if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
-            window.addEventListener('load', () => {
-                navigator.serviceWorker.register('./sw.js?v=119')
-                    .then((reg) => {
-                        if (typeof reg.update === 'function') reg.update();
-                        console.log('QuickPad SW active.');
-                    })
-                    .catch(err => console.warn('SW registration warning:', err));
-            });
-        }
-    </script>
+    <script src="boot-sw.js"></script>
 </body>
 </html>

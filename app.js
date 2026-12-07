@@ -1,9 +1,97 @@
-// QuickPad v4.6 - Universal Client Script
+// QuickPad v4.7 - Universal Client Script
 (function() {
     'use strict';
 
+    // --- Safe Storage, CSPRNG & URL Utilities ---
+    const SECURE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    function generateCryptoRandom(length = 24, alphabet = SECURE_ALPHABET) {
+        const len = alphabet.length;
+        let out = '';
+        if (typeof window !== 'undefined' && window.crypto && window.crypto.getRandomValues) {
+            const maxValid = Math.floor(256 / len) * len;
+            const buf = new Uint8Array(length * 2);
+            while (out.length < length) {
+                window.crypto.getRandomValues(buf);
+                for (let i = 0; i < buf.length && out.length < length; i++) {
+                    if (buf[i] < maxValid) out += alphabet[buf[i] % len];
+                }
+            }
+            return out;
+        }
+        // Fallback only if Web Crypto is completely unavailable
+        for (let i = 0; i < length; i++) {
+            out += alphabet[Math.floor(Math.random() * len)];
+        }
+        return out;
+    }
+
+    function safeStorageGet(key, fallback = null) {
+        try {
+            const val = localStorage.getItem(key);
+            return val !== null ? val : fallback;
+        } catch (e) {
+            return fallback;
+        }
+    }
+
+    function safeStorageSet(key, val) {
+        try {
+            localStorage.setItem(key, val);
+            return true;
+        } catch (e) {
+            // On QuotaExceededError, evict cached tab snapshots from other workspaces and retry once
+            try {
+                const cacheKeys = [];
+                for (let i = 0; i < localStorage.length; i++) {
+                    const k = localStorage.key(i);
+                    if (k && k.startsWith('quickpad_cached_tabs_') && k !== key) {
+                        cacheKeys.push(k);
+                    }
+                }
+                cacheKeys.forEach((k) => { try { localStorage.removeItem(k); } catch (_) {} });
+                localStorage.setItem(key, val);
+                return true;
+            } catch (_) {
+                return false;
+            }
+        }
+    }
+
+    function safeStorageRemove(key) {
+        try { localStorage.removeItem(key); } catch (e) {}
+    }
+
+    function safeSessionGet(key, fallback = null) {
+        try {
+            const val = sessionStorage.getItem(key);
+            return val !== null ? val : fallback;
+        } catch (e) {
+            return fallback;
+        }
+    }
+
+    function safeSessionSet(key, val) {
+        try { sessionStorage.setItem(key, val); return true; } catch (e) { return false; }
+    }
+
+    function safeSessionRemove(key) {
+        try { sessionStorage.removeItem(key); } catch (e) {}
+    }
+
+    function getAppBaseUrl() {
+        return window.location.href.split('#')[0].split('?')[0];
+    }
+
+    function cssEscapeAttr(val) {
+        const str = String(val || '');
+        if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+            return CSS.escape(str);
+        }
+        return str.replace(/["\\]/g, '\\$&');
+    }
+
     // --- Cross-Device & Mobile Detection + Stable Device Identity Engine ---
-    const myTabInstanceId = 'tab_' + Date.now().toString(36) + Math.random().toString(36).substring(2);
+    const myTabInstanceId = 'tab_' + Date.now().toString(36) + '_' + generateCryptoRandom(10);
     const joinedWorkspaceAt = Date.now();
 
     const isMobileDevice = (typeof navigator !== 'undefined') && (
@@ -20,22 +108,17 @@
 
     function setCookieValue(name, val) {
         try {
-            document.cookie = `${name}=${encodeURIComponent(val)}; path=/; max-age=31536000; SameSite=Lax`;
+            const sec = (typeof window !== 'undefined' && window.location && window.location.protocol === 'https:') ? '; Secure' : '';
+            document.cookie = `${name}=${encodeURIComponent(val)}; path=/; max-age=31536000; SameSite=Lax${sec}`;
         } catch(e) {}
     }
 
-    let myDeviceInstanceId;
-    try {
-        myDeviceInstanceId = localStorage.getItem('quickpad_device_instance_id') || getCookieValue('qp_dev_inst');
-        if (!myDeviceInstanceId) {
-            myDeviceInstanceId = 'inst_' + Date.now().toString(36) + Math.random().toString(36).substring(2);
-        }
-        localStorage.setItem('quickpad_device_instance_id', myDeviceInstanceId);
-        setCookieValue('qp_dev_inst', myDeviceInstanceId);
-    } catch(e) {
-        myDeviceInstanceId = getCookieValue('qp_dev_inst') || ('inst_' + Date.now().toString(36) + Math.random().toString(36).substring(2));
-        setCookieValue('qp_dev_inst', myDeviceInstanceId);
+    let myDeviceInstanceId = safeStorageGet('quickpad_device_instance_id') || getCookieValue('qp_dev_inst');
+    if (!myDeviceInstanceId) {
+        myDeviceInstanceId = 'inst_' + Date.now().toString(36) + '_' + generateCryptoRandom(12);
     }
+    safeStorageSet('quickpad_device_instance_id', myDeviceInstanceId);
+    setCookieValue('qp_dev_inst', myDeviceInstanceId);
 
     const myDeviceSig = (function() {
         try {
@@ -54,27 +137,27 @@
     // Maintain stable device ID across reloads, QR handoffs, and mobile tabs, preventing ghost duplicate collaborators
     let myDeviceId;
     let isPrimaryDeviceTab = false;
-    try {
-        let primaryDevId = localStorage.getItem('quickpad_device_id') || getCookieValue('qp_dev_id');
-        const sessionDevId = sessionStorage.getItem('quickpad_tab_dev_id');
-        const sessionTabId = sessionStorage.getItem('quickpad_tab_inst_id');
+    {
+        let primaryDevId = safeStorageGet('quickpad_device_id') || getCookieValue('qp_dev_id');
+        const sessionDevId = safeSessionGet('quickpad_tab_dev_id');
+        const sessionTabId = safeSessionGet('quickpad_tab_inst_id');
         if (!primaryDevId) {
-            primaryDevId = sessionDevId || ('dev_' + Date.now().toString(36) + Math.random().toString(36).substring(2));
+            primaryDevId = sessionDevId || ('dev_' + Date.now().toString(36) + '_' + generateCryptoRandom(10));
         }
-        localStorage.setItem('quickpad_device_id', primaryDevId);
+        safeStorageSet('quickpad_device_id', primaryDevId);
         setCookieValue('qp_dev_id', primaryDevId);
 
         if (isMobileDevice) {
             // On mobile & tablet devices, always use the unified device ID so QR scans or new tabs never spawn duplicate users
             myDeviceId = primaryDevId;
             isPrimaryDeviceTab = true;
-            sessionStorage.setItem('quickpad_tab_dev_id', myDeviceId);
-            sessionStorage.setItem('quickpad_tab_inst_id', myTabInstanceId);
+            safeSessionSet('quickpad_tab_dev_id', myDeviceId);
+            safeSessionSet('quickpad_tab_inst_id', myTabInstanceId);
         } else {
             // On desktop, use the primary device ID unless another tab in the same browser is actively holding the primary lock
             let activeLock = null;
             try {
-                const rawLock = localStorage.getItem('quickpad_primary_tab_lock');
+                const rawLock = safeStorageGet('quickpad_primary_tab_lock');
                 if (rawLock) activeLock = JSON.parse(rawLock);
             } catch(e) {}
 
@@ -89,52 +172,78 @@
             if (!lockHeldByOtherLiveTab) {
                 myDeviceId = primaryDevId;
                 isPrimaryDeviceTab = true;
-                sessionStorage.setItem('quickpad_tab_dev_id', myDeviceId);
-                sessionStorage.setItem('quickpad_tab_inst_id', myTabInstanceId);
-                try {
-                    localStorage.setItem('quickpad_primary_tab_lock', JSON.stringify({ tabId: myTabInstanceId, devId: myDeviceId, ts: now }));
-                } catch(e) {}
+                safeSessionSet('quickpad_tab_dev_id', myDeviceId);
+                safeSessionSet('quickpad_tab_inst_id', myTabInstanceId);
+                safeStorageSet('quickpad_primary_tab_lock', JSON.stringify({ tabId: myTabInstanceId, devId: myDeviceId, ts: now }));
+
+                // Detect browser "Duplicate Tab" (which clones sessionStorage) using Web Locks API
+                if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+                    navigator.locks.request('quickpad_primary_tab_web_lock', { ifAvailable: true }, (lock) => {
+                        if (!lock) {
+                            // Another live tab already owns the primary lock — rotate to a unique secondary ID
+                            isPrimaryDeviceTab = false;
+                            myDeviceId = 'dev_' + Date.now().toString(36) + '_' + generateCryptoRandom(10);
+                            safeSessionSet('quickpad_tab_dev_id', myDeviceId);
+                            safeSessionSet('quickpad_tab_inst_id', myTabInstanceId);
+                            return;
+                        }
+                        // Hold lock for the lifetime of this tab
+                        return new Promise(() => {});
+                    }).catch(() => {});
+                }
             } else {
                 if (sessionDevId && sessionDevId !== primaryDevId) {
                     myDeviceId = sessionDevId;
                 } else {
-                    myDeviceId = 'dev_' + now.toString(36) + Math.random().toString(36).substring(2);
-                    sessionStorage.setItem('quickpad_tab_dev_id', myDeviceId);
+                    myDeviceId = 'dev_' + now.toString(36) + '_' + generateCryptoRandom(10);
+                    safeSessionSet('quickpad_tab_dev_id', myDeviceId);
                 }
-                sessionStorage.setItem('quickpad_tab_inst_id', myTabInstanceId);
+                safeSessionSet('quickpad_tab_inst_id', myTabInstanceId);
             }
         }
-    } catch(e) {
-        myDeviceId = getCookieValue('qp_dev_id') || ('dev_' + Date.now().toString(36) + Math.random().toString(36).substring(2));
-        setCookieValue('qp_dev_id', myDeviceId);
     }
 
-    // iOS Keyboard Dismiss Fix
+    // iOS Keyboard Dismiss Fix (skip scroll jump when moving focus directly between two inputs)
     if (isMobileDevice) {
-        window.addEventListener('focusout', () => window.scrollTo(0, 0));
+        window.addEventListener('focusout', (e) => {
+            const next = e.relatedTarget;
+            if (next && (next.tagName === 'INPUT' || next.tagName === 'TEXTAREA' || next.tagName === 'SELECT')) return;
+            window.scrollTo(0, 0);
+        });
     }
 
-    // macOS Platform Detection & Dynamic Keyboard Label Adapter
-    const isMacPlatform = (typeof navigator !== 'undefined') && (
+    // macOS Platform Detection & Dynamic Keyboard Label Adapter (Desktop Mac vs Windows/Linux)
+    const isMacPlatform = !isMobileDevice && (typeof navigator !== 'undefined') && (
         (navigator.platform && navigator.platform.toUpperCase().indexOf('MAC') >= 0) ||
         (navigator.userAgent && navigator.userAgent.toUpperCase().indexOf('MAC') >= 0)
     );
 
     function adaptMacKeyboardBadges() {
-        if (!isMacPlatform) return;
-        document.querySelectorAll('kbd').forEach(el => {
-            if (el.textContent.includes('Alt+')) {
-                el.textContent = el.textContent.replace('Alt+', '⌥');
-            }
-        });
-        document.querySelectorAll('[title*="Alt+"]').forEach(el => {
-            el.title = el.title.replace(/Alt\+/g, '⌥');
-        });
-        document.querySelectorAll('.menu-action-btn, .header-icon-btn').forEach(el => {
-            if (el.title && el.title.includes('Ctrl+T')) {
-                el.title = el.title.replace('Ctrl+T', '⌥N');
-            }
-        });
+        if (isMacPlatform) {
+            document.querySelectorAll('kbd').forEach(el => {
+                if (el.textContent.includes('Alt+')) {
+                    el.textContent = el.textContent.replace(/Alt\+/g, '⌥');
+                }
+            });
+            document.querySelectorAll('[title*="Alt+"], [title*="Ctrl+"]').forEach(el => {
+                if (el.title) {
+                    el.title = el.title
+                        .replace(/Alt\+/g, '⌥')
+                        .replace(/Ctrl\+(B|I|Enter|F|K)/g, '⌘$1');
+                }
+            });
+        } else {
+            document.querySelectorAll('kbd').forEach(el => {
+                if (el.textContent.includes('⌘')) {
+                    el.textContent = el.textContent.replace(/⌘/g, 'Ctrl+');
+                }
+            });
+            document.querySelectorAll('[title*="⌘"]').forEach(el => {
+                if (el.title) {
+                    el.title = el.title.replace(/⌘/g, 'Ctrl+');
+                }
+            });
+        }
     }
 
     let isAppInitialized = false;
@@ -143,6 +252,9 @@
         if (!isAppInitialized) return;
         if (window.location.hash !== lastKnownHash) {
             lastKnownHash = window.location.hash;
+            if (typeof saveWorkspace === 'function' && !isReadOnly && !isBurnMode && !isDuressUnlocked) {
+                try { saveWorkspace(); } catch(e) {}
+            }
             if (typeof removeMyCloudPresence === 'function') {
                 removeMyCloudPresence();
             }
@@ -227,6 +339,8 @@
     const inspectorCipherLength = document.getElementById('inspector-cipher-length');
     const inspectorSaltHex = document.getElementById('inspector-salt-hex');
     const inspectorCipherHex = document.getElementById('inspector-cipher-hex');
+    const inspectorFormatLabel = document.getElementById('inspector-format-label');
+    let lastCipherFormat = 'None';
 
     // --- Nested Secret Tab Vault Elements ---
     const lockedTabOverlay = document.getElementById('locked-tab-overlay');
@@ -628,7 +742,7 @@
 
     function applyTabGlowUI(tid, isGlowing, color, peerName) {
         if (!tabsContainer || !tid) return;
-        const tabEl = tabsContainer.querySelector(`.tab[data-tid="${tid}"]`);
+        const tabEl = tabsContainer.querySelector(`.tab[data-tid="${cssEscapeAttr(tid)}"]`);
         if (tabEl) {
             if (isGlowing) {
                 tabEl.classList.add('remote-active');
@@ -675,28 +789,70 @@
     let slashCaretPos = 0;
     let slashStartIndex = -1;
 
+    let lastFocusedPane = 1;
+    let isPanicActive = false;
+    let originalDocumentTitle = document.title;
+    const deletedTabIds = new Set();
+    const lastWireCiphertext = {};
+    const processedWormholeSignalIds = new Set();
+    let isWormholeTransferring = false;
+
     // Mechanical Audio & Sensory State
-    let audioFxProfile = localStorage.getItem('quickpad_audio_fx') || 'off';
-    let isGlitchDecryptEnabled = localStorage.getItem('quickpad_glitch_decrypt') !== 'false';
+    let audioFxProfile = safeStorageGet('quickpad_audio_fx', 'off');
+    let isGlitchDecryptEnabled = safeStorageGet('quickpad_glitch_decrypt', 'true') !== 'false';
     let keystrokeHistory = [];
     let currentWpm = 0;
     let latestFlare = null;
     let lastEscapeTime = 0;
 
-    // Duress Decoy State
-    let duressPin = localStorage.getItem('quickpad_duress_pin') || '';
-    let duressContent = localStorage.getItem('quickpad_duress_content') || '';
+    // Duress Decoy State (Hashed PIN storage — never repopulated in cleartext)
+    let duressPinHash = safeStorageGet('quickpad_duress_pin_hash', '');
+    let legacyDuressPin = safeStorageGet('quickpad_duress_pin', '');
+    if (legacyDuressPin && !duressPinHash) {
+        // Migrate legacy plaintext PIN to hashed form immediately
+        duressPinHash = (typeof CryptoJS !== 'undefined')
+            ? ('qp_dh1:' + CryptoJS.SHA256('qp_duress_salt_v1:' + legacyDuressPin).toString())
+            : ('qp_dp0:' + legacyDuressPin);
+        safeStorageSet('quickpad_duress_pin_hash', duressPinHash);
+        safeStorageRemove('quickpad_duress_pin');
+        legacyDuressPin = '';
+    }
+    let duressContent = safeStorageGet('quickpad_duress_content', '');
     let isDuressUnlocked = false;
+
+    function hashDuressPinValue(pin) {
+        if (!pin) return '';
+        if (typeof CryptoJS !== 'undefined') {
+            return 'qp_dh1:' + CryptoJS.SHA256('qp_duress_salt_v1:' + pin).toString();
+        }
+        return 'qp_dp0:' + pin;
+    }
+
+    function verifyDuressPin(entered) {
+        if (!entered || !duressPinHash) return false;
+        const trimmed = entered.trim();
+        if (duressPinHash.startsWith('qp_dh1:') && typeof CryptoJS !== 'undefined') {
+            return duressPinHash === ('qp_dh1:' + CryptoJS.SHA256('qp_duress_salt_v1:' + trimmed).toString());
+        }
+        if (duressPinHash.startsWith('qp_dp0:')) {
+            return duressPinHash === ('qp_dp0:' + trimmed);
+        }
+        return duressPinHash === trimmed;
+    }
 
     // Whiteboard Canvas State
     let wbCtx = null;
     let wbIsDrawing = false;
+    let wbLastX = 0;
+    let wbLastY = 0;
+    let wbStrokeMeta = null;
     let wbColor = '#00fff9';
     let wbSize = 4;
     let wbTool = 'pen';
     let wbHistory = [];
     let strokeBatch = [];
     let strokeBatchTimeout = null;
+    let wbSaveDebounceTimer = null;
     let strokesUnsubscribe = null;
 
     // WebRTC Voice Walkie-Talkie State
@@ -708,11 +864,11 @@
     let voicePeerConnections = {};
 
     // User Profile
-    let myUsername = localStorage.getItem('quickpad_username') || 'Anon';
-    let myAvatarUrl = localStorage.getItem('quickpad_avatar') || '';
+    let myUsername = safeStorageGet('quickpad_username', 'Anon');
+    let myAvatarUrl = safeStorageGet('quickpad_avatar', '');
 
-    // v4.6 Pro Welcome Template
-    const WELCOME_CHECKLIST_TEMPLATE = `# ⚡ Welcome to QuickPad v4.6 Pro
+    // v4.7 Pro Welcome Template
+    const WELCOME_CHECKLIST_TEMPLATE = `# ⚡ Welcome to QuickPad v4.7 Pro
 
 Your hyper-fast, serverless scratchpad with **zero-knowledge end-to-end encryption**.
 Everything you type is encrypted directly in your browser with AES-256 before leaving your device. No signups, no trackers, 100% private.
@@ -744,27 +900,181 @@ Everything you type is encrypted directly in your browser with AES-256 before le
             if (cls.startsWith('theme-')) toRemove.push(cls);
         });
         toRemove.forEach(cls => document.body.classList.remove(cls));
-        if (themeName && typeof themeName === 'string') {
-            themeName.split(/\s+/).forEach(cls => {
+        const normalized = (themeName && typeof themeName === 'string') ? themeName.trim() : '';
+        if (normalized) {
+            normalized.split(/\s+/).forEach(cls => {
                 if (cls) document.body.classList.add(cls);
             });
         }
+        document.querySelectorAll('.theme-btn').forEach(btn => {
+            btn.classList.toggle('active', (btn.getAttribute('data-theme') || '') === normalized);
+        });
     }
 
-    function serializeTabsForLocalCache(tabsObj) {
-        if (!tabsObj || typeof tabsObj !== 'object') return '{}';
+    function applyCustomBgColor(hexColor) {
+        if (!hexColor || !/^#[0-9a-fA-F]{6}$/.test(hexColor)) {
+            document.documentElement.style.removeProperty('--bg-color');
+            document.body.style.backgroundColor = '';
+            document.body.classList.remove('light-bg');
+            const metaTheme = document.querySelector('meta[name="theme-color"]');
+            if (metaTheme) metaTheme.setAttribute('content', '#0b0f19');
+            return;
+        }
+        document.documentElement.style.setProperty('--bg-color', hexColor);
+        document.body.style.backgroundColor = hexColor;
+        const r = parseInt(hexColor.slice(1, 3), 16);
+        const g = parseInt(hexColor.slice(3, 5), 16);
+        const b = parseInt(hexColor.slice(5, 7), 16);
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        document.body.classList.toggle('light-bg', lum > 0.55);
+        const metaTheme = document.querySelector('meta[name="theme-color"]');
+        if (metaTheme) metaTheme.setAttribute('content', hexColor);
+    }
+
+    // --- Authenticated QPV3 envelopes (see qp-crypto.js) ---
+    // Legacy QPSEC1/U2FsdGVkX1 payloads remain readable so existing vaults keep working.
+    const SECRET_ENVELOPE_PREFIX = 'QPSEC1:';
+    const SECRET_ENVELOPE_V2_PREFIX = 'QPSEC2:';
+    const TAB_NAME_ENVELOPE_PREFIX = 'QPN3:';
+    const QP = (typeof window !== 'undefined' && window.QPCrypto) ? window.QPCrypto : null;
+
+    function qpScope(kind) { return kind + '|' + (currentToken || 'local'); }
+    // Shape rules live in qp-crypto.js so tools/compat-test.mjs exercises the
+    // exact policy the app uses rather than a copy of it.
+    function isEnvelopeContent(value) { return QP ? QP.isSealedValue(value) : false; }
+    function isSecretEnvelope(value) {
+        return QP ? QP.isSecretPayload(value, SECRET_ENVELOPE_PREFIX, SECRET_ENVELOPE_V2_PREFIX) : false;
+    }
+
+    // A v119 client can wrap an already-sealed (QPV3S) note in a legacy AES
+    // layer. Peel at most a few nested layers; anything deeper is corruption.
+    const MAX_ENVELOPE_UNWRAP = 4;
+    const SKIP_UNREADABLE_TAB = Symbol('skipUnreadableTab');
+    let hasWarnedUnreadableTab = false;
+
+    // Never re-seal a body that is still ciphertext: that would wrap the note
+    // twice and leave it unreadable. Leaving the cloud copy untouched is safe.
+    function noteSkippedUnreadableTab() {
+        if (hasWarnedUnreadableTab) return;
+        hasWarnedUnreadableTab = true;
+        try {
+            if (typeof showToast === 'function') {
+                showToast('A note could not be decrypted, so it was left unchanged in the cloud. Reload this page on the updated version.', 'warning', 9000);
+            }
+        } catch (e) {}
+    }
+
+    // Workspace payloads are keyed by the high-entropy URL-fragment key, so the
+    // key schedule is a fast SHA-512 derivation rather than a slow PBKDF2.
+    function sealWorkspaceContent(plaintext) {
+        if (!vaultPassword || !QP) return null;
+        try { return QP.sealFast(plaintext, vaultPassword, qpScope('vault')); } catch (e) { return null; }
+    }
+
+    function openWorkspaceContent(ciphertext) {
+        if (typeof ciphertext !== 'string' || !ciphertext || !vaultPassword || !QP) return null;
+        // Legacy clients (the deployed v119 build) re-encrypt whatever they read,
+        // so a note can arrive as legacy AES around a QPV3S envelope. The shared
+        // opener handles both formats and the bounded nesting limit.
+        return QP.openWorkspaceLayers(ciphertext, vaultPassword, qpScope('vault'), MAX_ENVELOPE_UNWRAP);
+    }
+
+    // File names are content too: keep them out of the relay's metadata view.
+    function sealTabName(name) {
+        if (!name) return name;
+        // Fail closed: a name is never uploaded in the clear.
+        if (!vaultPassword || !QP) throw new Error('Encryption engine unavailable');
+        try {
+            return QP.sealTabName(String(name), vaultPassword, qpScope('tabname'));
+        } catch (e) {
+            throw new Error('Tab name sealing failed');
+        }
+    }
+
+    function openTabName(name) {
+        if (typeof name !== 'string' || !name) return 'note.txt';
+        if (!name.startsWith(TAB_NAME_ENVELOPE_PREFIX)) return name;
+        if (!vaultPassword || !QP) return 'note.txt';
+        // A plaintext name that merely starts with the label is not ciphertext.
+        if (!QP.isEnvelopeShape(name.slice(TAB_NAME_ENVELOPE_PREFIX.length))) return name;
+        const dec = QP.openTabName(name, vaultPassword, qpScope('tabname'));
+        return dec || 'note.txt';
+    }
+
+    function secretTabSalt() {
+        return QP ? QP.stableSalt('secrettab|' + (currentToken || 'local')) : null;
+    }
+
+    async function warmSecretTabPass(pass) {
+        if (!QP || !pass) return false;
+        try { return await QP.warmPass(pass, secretTabSalt()); } catch (e) { return false; }
+    }
+
+    // Synchronous path: only valid once warmSecretTabPass() has run for this pass.
+    function encryptSecretTabContent(plaintext, pass) {
+        if (!pass || typeof CryptoJS === 'undefined' || !QP) return '';
+        try {
+            const sealed = QP.sealPassCached(SECRET_ENVELOPE_PREFIX + (plaintext || ''), pass, secretTabSalt());
+            return sealed ? SECRET_ENVELOPE_V2_PREFIX + sealed : '';
+        } catch (e) { return ''; }
+    }
+
+    async function encryptSecretTabContentAsync(plaintext, pass) {
+        if (!pass || !QP) return '';
+        try {
+            const sealed = await QP.sealPass(SECRET_ENVELOPE_PREFIX + (plaintext || ''), pass, secretTabSalt());
+            return sealed ? SECRET_ENVELOPE_V2_PREFIX + sealed : '';
+        } catch (e) { return ''; }
+    }
+
+    function decryptSecretTabContent(ciphertext, pass) {
+        if (!ciphertext || !pass || typeof CryptoJS === 'undefined' || !QP) return { ok: false, text: '' };
+        // Same nested-layer problem as workspace notes: an old client can wrap a
+        // QPSEC2 blob in legacy AES(pass). qp-crypto owns the shared unwrapping.
+        const res = QP.openSecretLayers(ciphertext, pass, SECRET_ENVELOPE_PREFIX, SECRET_ENVELOPE_V2_PREFIX, MAX_ENVELOPE_UNWRAP);
+        if (res.needKeyEnvelope) return { ok: false, text: '', needKey: true, envelope: res.needKeyEnvelope };
+        if (res.opened === null) return { ok: false, text: '' };
+        if (res.opened.startsWith(SECRET_ENVELOPE_PREFIX)) {
+            return { ok: true, text: res.opened.slice(SECRET_ENVELOPE_PREFIX.length) };
+        }
+        // Legacy secret tab encrypted without envelope
+        if (res.opened) return { ok: true, text: res.opened };
+        if (res.sawAuthenticated) return { ok: true, text: '' };
+        return { ok: false, text: '' };
+    }
+
+    async function decryptSecretTabContentAsync(ciphertext, pass) {
+        const syncRes = decryptSecretTabContent(ciphertext, pass);
+        if (syncRes.ok || !syncRes.needKey || !QP) return syncRes;
+        try {
+            const inner = await QP.openPass(syncRes.envelope, pass);
+            if (inner === null) return { ok: false, text: '' };
+            const text = inner.startsWith(SECRET_ENVELOPE_PREFIX)
+                ? inner.slice(SECRET_ENVELOPE_PREFIX.length)
+                : inner;
+            return { ok: true, text };
+        } catch (e) {
+            return { ok: false, text: '' };
+        }
+    }
+
+    // One mapper for both callers. When the caller can wait for a fresh PBKDF2
+    // derive, stored blobs are skipped so a stale sealed payload can never win
+    // over the tab's current plaintext.
+    function buildTabsSnapshotCore(tabsObj, allowStoredBlob) {
         const safeTabs = {};
+        if (!tabsObj || typeof tabsObj !== 'object') return safeTabs;
         for (let tid in tabsObj) {
             const t = tabsObj[tid];
             if (!t) continue;
             if (t.is_secret) {
                 let encBlob = '';
-                if (t.secret_pass && typeof t.content === 'string' && t.content.length > 0 && !t.content.startsWith('U2FsdGVkX1') && typeof CryptoJS !== 'undefined') {
-                    try { encBlob = CryptoJS.AES.encrypt(t.content, t.secret_pass).toString(); } catch(e) {}
-                } else if (t.encrypted_blob) {
-                    encBlob = t.encrypted_blob;
-                } else if (t.content && t.content.startsWith('U2FsdGVkX1')) {
-                    encBlob = t.content;
+                if (t.secret_pass) {
+                    try { encBlob = encryptSecretTabContent(t.content || '', t.secret_pass); } catch(e) {}
+                }
+                if (!encBlob && allowStoredBlob) {
+                    if (t.encrypted_blob) encBlob = t.encrypted_blob;
+                    else if (t.content && isSecretEnvelope(t.content)) encBlob = t.content;
                 }
                 safeTabs[tid] = {
                     name: t.name,
@@ -775,25 +1085,128 @@ Everything you type is encrypted directly in your browser with AES-256 before le
                     secret_pass: null
                 };
             } else {
-                safeTabs[tid] = { ...t };
+                safeTabs[tid] = {
+                    name: t.name,
+                    content: t.content || '',
+                    is_encrypted: !!t.is_encrypted,
+                    is_secret: false
+                };
             }
         }
-        return JSON.stringify(safeTabs);
+        return safeTabs;
     }
 
-    let customBgColor = localStorage.getItem('quickpad_bg');
-    if (customBgColor) document.body.style.backgroundColor = customBgColor;
-    const savedTheme = localStorage.getItem('quickpad_theme');
-    if (savedTheme) applyThemeClass(savedTheme);
+    // Synchronous variant for BroadcastChannel: keeps message order deterministic
+    // and never posts a Promise. Secret tabs use the cached key, their last
+    // sealed blob, or nothing at all (plaintext never crosses the channel).
+    function sanitizeTabsSnapshotSync(tabsObj) {
+        return buildTabsSnapshotCore(tabsObj, true);
+    }
+
+    async function buildSanitizedTabsSnapshot(tabsObj) {
+        const safeTabs = buildTabsSnapshotCore(tabsObj, false);
+        if (!tabsObj || typeof tabsObj !== 'object') return safeTabs;
+        // Key-cache miss: derive once so a backup or recovery cache is never blank
+        // and never silently stale.
+        for (let tid in tabsObj) {
+            const t = tabsObj[tid];
+            if (!t || !t.is_secret) continue;
+            const safe = safeTabs[tid];
+            let encBlob = safe.encrypted_blob;
+            if (!encBlob && t.secret_pass) {
+                encBlob = await encryptSecretTabContentAsync(t.content || '', t.secret_pass);
+            }
+            if (!encBlob) {
+                if (t.encrypted_blob) encBlob = t.encrypted_blob;
+                else if (t.content && isSecretEnvelope(t.content)) encBlob = t.content;
+            }
+            if (encBlob) safe.encrypted_blob = encBlob;
+        }
+        return safeTabs;
+    }
+
+    async function serializeTabsForLocalCache(tabsObj) {
+        const json = JSON.stringify(await buildSanitizedTabsSnapshot(tabsObj));
+        // Fail closed: never persist note bodies to localStorage in the clear.
+        if (!vaultPassword || !QP) return null;
+        try {
+            const sealed = sealWorkspaceContent(json);
+            if (sealed) return 'QP_LC_ENC1:' + sealed;
+        } catch (e) {}
+        return null;
+    }
+
+    async function persistTabsCache(token) {
+        if (!token) return;
+        const cache = await serializeTabsForLocalCache(tabsData);
+        if (cache) safeStorageSet('quickpad_cached_tabs_' + token, cache);
+    }
+
+    function deserializeTabsFromLocalCache(raw, storageKey) {
+        if (!raw || typeof raw !== 'string') return null;
+        try {
+            if (raw.startsWith('QP_LC_ENC1:')) {
+                if (!vaultPassword || typeof CryptoJS === 'undefined') return null;
+                const body = raw.slice('QP_LC_ENC1:'.length);
+                const dec = isEnvelopeContent(body)
+                    ? openWorkspaceContent(body)
+                    : CryptoJS.AES.decrypt(body, vaultPassword).toString(CryptoJS.enc.Utf8);
+                return dec ? JSON.parse(dec) : null;
+            }
+            const legacy = JSON.parse(raw);
+            // A cache written before sidecar encryption holds plaintext tab names.
+            // Migrate it in place (or drop it) so it never stays readable at rest.
+            if (storageKey) {
+                try {
+                    const resealed = sealWorkspaceContent(JSON.stringify(legacy));
+                    if (!resealed || !safeStorageSet(storageKey, 'QP_LC_ENC1:' + resealed)) {
+                        // Never leave the readable copy behind when re-sealing cannot be stored.
+                        safeStorageRemove(storageKey);
+                    }
+                } catch (e) { safeStorageRemove(storageKey); }
+            }
+            return legacy;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    let customBgColor = safeStorageGet('quickpad_bg', '');
+    if (customBgColor) applyCustomBgColor(customBgColor);
+    const savedTheme = safeStorageGet('quickpad_theme', '');
+    applyThemeClass(savedTheme);
 
     // Screensaver Timeout State
-    let storedTime = localStorage.getItem('quickpad_screensaver_time');
-    let screensaverTimeoutMins = storedTime !== null && !isNaN(parseInt(storedTime)) ? parseInt(storedTime) : 2;
+    let storedTime = safeStorageGet('quickpad_screensaver_time', null);
+    let screensaverTimeoutMins = storedTime !== null && !isNaN(parseInt(storedTime, 10)) ? parseInt(storedTime, 10) : 2;
     if (storedTime === "0") screensaverTimeoutMins = 0;
 
     // Editor Font & Size Preferences
-    let currentFontFamily = localStorage.getItem('quickpad_font_family') || 'mono';
-    let currentFontSize = parseInt(localStorage.getItem('quickpad_font_size')) || 16;
+    let currentFontFamily = safeStorageGet('quickpad_font_family', 'mono');
+    let currentFontSize = parseInt(safeStorageGet('quickpad_font_size', '16'), 10) || 16;
+
+    // Preserve native browser Undo/Redo stack when modifying textarea selections
+    function insertTextPreservingUndo(targetEditor, start, end, text) {
+        if (!targetEditor) return;
+        const wasFocused = document.activeElement === targetEditor;
+        if (!wasFocused) targetEditor.focus();
+        targetEditor.setSelectionRange(start, end);
+        let inserted = false;
+        try {
+            inserted = document.execCommand('insertText', false, text);
+        } catch (e) {
+            inserted = false;
+        }
+        if (!inserted) {
+            if (typeof targetEditor.setRangeText === 'function') {
+                targetEditor.setRangeText(text, start, end, 'end');
+            } else {
+                const v = targetEditor.value;
+                targetEditor.value = v.substring(0, start) + text + v.substring(end);
+                targetEditor.setSelectionRange(start + text.length, start + text.length);
+            }
+        }
+    }
 
     // --- Helper Functions ---
     function escapeHtml(unsafe) { 
@@ -818,34 +1231,50 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     // --- Toast Notification Manager ---
     function showToast(message, type = 'info', duration = 3000) {
         if (!toastContainer) return;
+        const safeDuration = Math.max(800, Number(duration) || 3000);
+        const fadeStart = Math.max(0, safeDuration - 250);
         const toast = document.createElement('div');
         toast.className = `toast toast-${type}`;
+        toast.style.setProperty('--toast-delay', `${fadeStart}ms`);
         let icon = 'ℹ️';
         if (type === 'success') icon = '✅';
         if (type === 'error') icon = '⚠️';
         toast.innerHTML = `<span>${icon}</span> <span>${escapeHtml(message)}</span>`;
         toastContainer.appendChild(toast);
+        setTimeout(() => toast.classList.add('toast-exiting'), fadeStart);
         setTimeout(() => {
             if (toast.parentNode) toast.remove();
-        }, duration);
+        }, safeDuration);
     }
     window.showToast = showToast;
 
     // --- Resilient Clipboard Helper ---
     async function copyToClipboard(text, successMessage = "Copied to clipboard!") {
-        try {
-            if (navigator.clipboard && window.isSecureContext) {
-                await navigator.clipboard.writeText(text);
-            } else {
-                const textarea = document.createElement('textarea');
-                textarea.value = text;
-                textarea.style.position = 'fixed';
-                textarea.style.opacity = '0';
-                document.body.appendChild(textarea);
-                textarea.select();
-                document.execCommand('copy');
-                textarea.remove();
+        const str = String(text ?? '');
+        if (navigator.clipboard && window.isSecureContext) {
+            try {
+                await navigator.clipboard.writeText(str);
+                showToast(successMessage, 'success');
+                return true;
+            } catch (e) {
+                // Fall through to execCommand fallback (e.g., iOS Safari after async prompt)
             }
+        }
+        try {
+            const textarea = document.createElement('textarea');
+            textarea.value = str;
+            textarea.readOnly = true;
+            textarea.style.position = 'fixed';
+            textarea.style.top = '0';
+            textarea.style.left = '0';
+            textarea.style.opacity = '0';
+            document.body.appendChild(textarea);
+            textarea.focus();
+            textarea.select();
+            try { textarea.setSelectionRange(0, str.length); } catch (_) {}
+            const ok = document.execCommand('copy');
+            textarea.remove();
+            if (!ok) throw new Error('execCommand copy failed');
             showToast(successMessage, 'success');
             return true;
         } catch (err) {
@@ -857,7 +1286,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     // --- Custom Dialog Engine (Prompt / Confirm) ---
     let customDialogResolve = null;
 
-    function showCustomPrompt(title, message, defaultValue = "") {
+    function showCustomPrompt(title, message, defaultValue = "", options = {}) {
         if (customDialogResolve) {
             const prevResolve = customDialogResolve;
             customDialogResolve = null;
@@ -871,6 +1300,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
             if (msgEl) msgEl.innerText = message;
             const input = document.getElementById('dialog-input');
             if (input) {
+                input.type = (options && options.password) ? 'password' : 'text';
                 input.style.display = 'block';
                 input.value = defaultValue;
             }
@@ -926,8 +1356,16 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 
     if (dialogInput) {
         dialogInput.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') dialogConfirmBtn && dialogConfirmBtn.click();
-            if (e.key === 'Escape') dialogCancelBtn && dialogCancelBtn.click();
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                e.stopPropagation();
+                dialogConfirmBtn && dialogConfirmBtn.click();
+            }
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                dialogCancelBtn && dialogCancelBtn.click();
+            }
         });
     }
 
@@ -939,19 +1377,20 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 
     // 1. --- Synthesized Mechanical Keystroke Audio Engine (Web Audio API) ---
     let audioCtx = null;
+    let cachedThockNoiseBuffer = null;
     function getAudioContext() {
         if (!audioCtx) {
             const AudioContextClass = window.AudioContext || window.webkitAudioContext;
             if (AudioContextClass) audioCtx = new AudioContextClass();
         }
         if (audioCtx && audioCtx.state === 'suspended') {
-            audioCtx.resume();
+            audioCtx.resume().catch(() => {});
         }
         return audioCtx;
     }
 
     function playMechanicalSound(keyType = 'key') {
-        if (audioFxProfile === 'off') return;
+        if (audioFxProfile === 'off' || isPanicActive) return;
         try {
             const ctx = getAudioContext();
             if (!ctx) return;
@@ -972,12 +1411,18 @@ Everything you type is encrypted directly in your browser with AES-256 before le
                 osc.start(now);
                 osc.stop(now + 0.05);
 
-                const bufferSize = ctx.sampleRate * 0.02;
-                const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-                const data = buffer.getChannelData(0);
-                for (let i = 0; i < bufferSize; i++) data[i] = (Math.random() * 2 - 1) * 0.15;
+                if (!cachedThockNoiseBuffer || cachedThockNoiseBuffer.sampleRate !== ctx.sampleRate) {
+                    const bufferSize = Math.max(1, Math.floor(ctx.sampleRate * 0.02));
+                    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+                    const data = buffer.getChannelData(0);
+                    for (let i = 0; i < bufferSize; i++) {
+                        const env = 1 - (i / bufferSize);
+                        data[i] = (Math.random() * 2 - 1) * 0.15 * env;
+                    }
+                    cachedThockNoiseBuffer = buffer;
+                }
                 const noise = ctx.createBufferSource();
-                noise.buffer = buffer;
+                noise.buffer = cachedThockNoiseBuffer;
                 const filter = ctx.createBiquadFilter();
                 filter.type = 'lowpass';
                 filter.frequency.setValueAtTime(600, now);
@@ -1034,7 +1479,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         btn.addEventListener('click', (e) => {
             e.stopPropagation();
             audioFxProfile = sound;
-            localStorage.setItem('quickpad_audio_fx', audioFxProfile);
+            safeStorageSet('quickpad_audio_fx', audioFxProfile);
             soundFxBtns.forEach(b => b.classList.toggle('active', b === btn));
             playMechanicalSound('key');
             showToast(`Audio FX: ${sound.toUpperCase()}`, 'info');
@@ -1045,7 +1490,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         glitchToggle.checked = isGlitchDecryptEnabled;
         glitchToggle.addEventListener('change', (e) => {
             isGlitchDecryptEnabled = e.target.checked;
-            localStorage.setItem('quickpad_glitch_decrypt', isGlitchDecryptEnabled);
+            safeStorageSet('quickpad_glitch_decrypt', String(isGlitchDecryptEnabled));
             showToast(`Cipher Decryption: ${isGlitchDecryptEnabled ? 'Enabled' : 'Disabled'}`, 'info');
         });
     }
@@ -1113,8 +1558,12 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         currentGlitchOriginal = targetText;
         const glyphs = '01λ§0x#*¢∆µØ9876543210ABCDEF';
         const original = targetText;
-        // Scramble up to 1500 characters so all visible viewport content is deciphered
-        const len = Math.min(original.length, 1500);
+        // Scramble up to 1500 characters without splitting a UTF-16 surrogate pair
+        let len = Math.min(original.length, 1500);
+        if (len > 0 && len < original.length) {
+            const code = original.charCodeAt(len - 1);
+            if (code >= 0xD800 && code <= 0xDBFF) len--;
+        }
         let iteration = 0;
         // 20 frames @ 38ms ≈ 0.76 seconds for a crisp, unmistakable decryption wave
         const maxIter = 20;
@@ -1149,7 +1598,11 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         currentGlitchOriginalPane2 = targetText;
         const glyphs = '01λ§0x#*¢∆µØ9876543210ABCDEF';
         const original = targetText;
-        const len = Math.min(original.length, 1500);
+        let len = Math.min(original.length, 1500);
+        if (len > 0 && len < original.length) {
+            const code = original.charCodeAt(len - 1);
+            if (code >= 0xD800 && code <= 0xDBFF) len--;
+        }
         let iteration = 0;
         const maxIter = 20;
 
@@ -1194,6 +1647,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     }
 
     setInterval(() => {
+        if (keystrokeHistory.length === 0 && currentWpm === 0) return;
         const now = Date.now();
         keystrokeHistory = keystrokeHistory.filter(t => now - t <= 5000);
         const wpm = Math.round(keystrokeHistory.length * 2.4);
@@ -1207,21 +1661,36 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     }, 1000);
 
     // 4. --- Interactive Markdown Task Progress Meter ---
-    function updateTaskProgress() {
-        if (!editor || !hudTasks || !hudTasksContainer) return;
-        const text = (glitchInterval ? currentGlitchOriginal : editor.value) || '';
+    function updateTaskProgress(targetEditor = null) {
+        const activeEd = targetEditor || (multiNoteMode === 2 && lastFocusedPane === 2 && multiPane2Editor ? multiPane2Editor : editor);
+        if (!activeEd || !hudTasks || !hudTasksContainer) return;
+        const text = (activeEd === editor && glitchInterval)
+            ? currentGlitchOriginal
+            : (activeEd === multiPane2Editor && glitchIntervalPane2 ? currentGlitchOriginalPane2 : activeEd.value) || '';
         const lines = text.split('\n');
         let total = 0;
         let done = 0;
-        let inCodeBlock = false;
+        let fenceMarker = null;
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
-            if (/^\s*```/.test(line)) {
-                inCodeBlock = !inCodeBlock;
+            const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+            if (fenceMatch) {
+                const markerChar = fenceMatch[1][0];
+                const markerLen = fenceMatch[1].length;
+                // Ignore single-line inline triple-backtick spans (e.g. ```code```)
+                const rest = line.slice(fenceMatch[0].length);
+                if (!fenceMarker && markerChar === '`' && rest.includes(fenceMatch[1])) {
+                    continue;
+                }
+                if (!fenceMarker) {
+                    fenceMarker = { char: markerChar, len: markerLen };
+                } else if (fenceMarker.char === markerChar && markerLen >= fenceMarker.len && /^\s*$/.test(rest)) {
+                    fenceMarker = null;
+                }
                 continue;
             }
-            if (inCodeBlock) continue;
-            const m = line.match(/^\s*(?:>\s*)*(?:[-*+]|\d+\.)\s+\[([ xX])\]/);
+            if (fenceMarker) continue;
+            const m = line.match(/^\s*(?:>\s*)*(?:[-*+]|\d+\.)\s+\[([ xX])\](?:\s|$)/);
             if (m) {
                 total++;
                 if (m[1].toLowerCase() === 'x') done++;
@@ -1241,10 +1710,18 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         if (!panicOverlay) return;
         const shouldShow = force !== undefined ? force : panicOverlay.classList.contains('hidden');
         if (shouldShow) {
+            isPanicActive = true;
+            if (document.activeElement && typeof document.activeElement.blur === 'function') {
+                document.activeElement.blur();
+            }
+            originalDocumentTitle = document.title;
+            document.title = 'Project Status & Client Sync - Q3 Review';
             panicOverlay.classList.remove('hidden');
         } else {
+            isPanicActive = false;
+            document.title = originalDocumentTitle || 'QuickPad — Zero-Knowledge Real-Time Scratchpad';
             panicOverlay.classList.add('hidden');
-            if (editor) editor.focus();
+            if (editor && editor.style.display !== 'none' && !editor.readOnly) editor.focus();
         }
     }
 
@@ -1254,7 +1731,10 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     // 6. --- Duress PIN / Decoy Vault ---
     if (duressBtn) {
         duressBtn.addEventListener('click', () => {
-            if (duressPinInput) duressPinInput.value = duressPin;
+            if (duressPinInput) {
+                duressPinInput.value = '';
+                duressPinInput.placeholder = duressPinHash ? 'Duress PIN active (enter new PIN to change)' : 'e.g. 9999 or decoypass';
+            }
             if (duressContentInput) duressContentInput.value = duressContent;
             if (duressModal) duressModal.classList.remove('hidden');
         });
@@ -1264,21 +1744,27 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 
     if (duressSaveBtn) {
         duressSaveBtn.addEventListener('click', () => {
-            duressPin = duressPinInput ? duressPinInput.value.trim() : '';
+            const enteredPin = duressPinInput ? duressPinInput.value.trim() : '';
+            if (enteredPin) {
+                duressPinHash = hashDuressPinValue(enteredPin);
+                safeStorageSet('quickpad_duress_pin_hash', duressPinHash);
+                safeStorageRemove('quickpad_duress_pin');
+            }
             duressContent = duressContentInput ? duressContentInput.value : '';
-            localStorage.setItem('quickpad_duress_pin', duressPin);
-            localStorage.setItem('quickpad_duress_content', duressContent);
+            safeStorageSet('quickpad_duress_content', duressContent);
+            if (duressPinInput) duressPinInput.value = '';
             if (duressModal) duressModal.classList.add('hidden');
-            showToast(duressPin ? "🛡️ Duress PIN Active" : "Duress PIN disabled", 'success');
+            showToast(duressPinHash ? "🛡️ Duress PIN Active" : "Duress PIN not set (enter a PIN)", duressPinHash ? 'success' : 'info');
         });
     }
 
     if (duressClearBtn) {
         duressClearBtn.addEventListener('click', () => {
-            duressPin = '';
+            duressPinHash = '';
             duressContent = '';
-            localStorage.removeItem('quickpad_duress_pin');
-            localStorage.removeItem('quickpad_duress_content');
+            safeStorageRemove('quickpad_duress_pin_hash');
+            safeStorageRemove('quickpad_duress_pin');
+            safeStorageRemove('quickpad_duress_content');
             if (duressPinInput) duressPinInput.value = '';
             if (duressContentInput) duressContentInput.value = '';
             if (duressModal) duressModal.classList.add('hidden');
@@ -1287,60 +1773,94 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     }
 
     // 7. --- Zero-Knowledge Encrypted Image Attachments ---
-    function handleImageFile(file) {
-        if (!file || !file.type.startsWith('image/') || !editor) return;
-        if (isReadOnly || isBurnMode || editor.readOnly) return;
-        if (tabsData[activeTabId] && tabsData[activeTabId].is_secret && !tabsData[activeTabId].secret_pass) return;
-        if (tabsData[activeTabId] && tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw')) {
+    function handleImageFile(file, targetPaneEditor = null) {
+        const destEditor = targetPaneEditor || editor;
+        const targetTid = (destEditor === multiPane2Editor && multiNoteMode === 2) ? multiPaneTabs.pane2 : activeTabId;
+        if (!file || !file.type.startsWith('image/') || !destEditor || !targetTid || !tabsData[targetTid]) return;
+        if (isReadOnly || isBurnMode || isDuressUnlocked || destEditor.readOnly) return;
+        if (tabsData[targetTid].is_secret && !tabsData[targetTid].secret_pass) return;
+        if (tabsData[targetTid].name && tabsData[targetTid].name.endsWith('.draw')) {
             showToast("Switch to a text/markdown tab to embed an image.", 'info');
             return;
         }
         const reader = new FileReader();
+        reader.onerror = () => showToast("Failed to read image file.", 'error');
         reader.onload = (e) => {
             const img = new Image();
+            img.onerror = () => showToast("Unsupported or corrupted image format.", 'error');
             img.onload = () => {
-                if (glitchInterval) stopCipherGlitchAnimation();
-                const maxDim = 1280;
-                let w = img.width;
-                let h = img.height;
-                if (w > maxDim || h > maxDim) {
-                    if (w > h) {
-                        h = Math.round((h * maxDim) / w);
-                        w = maxDim;
-                    } else {
-                        w = Math.round((w * maxDim) / h);
-                        h = maxDim;
-                    }
-                }
-                const canvas = document.createElement('canvas');
-                canvas.width = w;
-                canvas.height = h;
-                const ctx = canvas.getContext('2d');
-                ctx.drawImage(img, 0, 0, w, h);
-                const compressedUrl = canvas.toDataURL('image/jpeg', 0.82);
+                // Re-verify target tab & guards after async image decode
+                const currentExpectedTid = (destEditor === multiPane2Editor && multiNoteMode === 2) ? multiPaneTabs.pane2 : activeTabId;
+                if (isReadOnly || isBurnMode || isDuressUnlocked || destEditor.readOnly || currentExpectedTid !== targetTid || !tabsData[targetTid]) return;
+                if (tabsData[targetTid].is_secret && !tabsData[targetTid].secret_pass) return;
+                if (tabsData[targetTid].name && tabsData[targetTid].name.endsWith('.draw')) return;
 
-                const start = editor.selectionStart;
-                const end = editor.selectionEnd;
+                if (destEditor === editor && glitchInterval) stopCipherGlitchAnimation();
+                if (destEditor === multiPane2Editor && glitchIntervalPane2) stopCipherGlitchAnimationPane2();
+
+                // Adaptively downscale/compress so embedded images stay safe for Firestore's 1 MiB document limit
+                let maxDim = 1024;
+                let quality = 0.78;
+                let compressedUrl = '';
+                const canvas = document.createElement('canvas');
+                const ctx = canvas.getContext('2d');
+                for (let attempt = 0; attempt < 4; attempt++) {
+                    let w = img.width;
+                    let h = img.height;
+                    if (w > maxDim || h > maxDim) {
+                        if (w > h) { h = Math.max(1, Math.round((h * maxDim) / w)); w = maxDim; }
+                        else { w = Math.max(1, Math.round((w * maxDim) / h)); h = maxDim; }
+                    }
+                    canvas.width = w;
+                    canvas.height = h;
+                    ctx.fillStyle = '#0b0f19';
+                    ctx.fillRect(0, 0, w, h);
+                    ctx.drawImage(img, 0, 0, w, h);
+                    compressedUrl = canvas.toDataURL('image/jpeg', quality);
+                    if (compressedUrl.length <= 160000) break;
+                    maxDim = Math.round(maxDim * 0.72);
+                    quality = Math.max(0.45, quality - 0.12);
+                }
+
+                // Guard against exceeding Firestore's ~1 MiB workspace document cap
+                let approxTotalSize = compressedUrl.length;
+                for (const k in tabsData) {
+                    if (tabsData[k] && typeof tabsData[k].content === 'string') approxTotalSize += tabsData[k].content.length;
+                }
+                if (approxTotalSize > 720000) {
+                    showToast("Workspace is near cloud sync limit (~720 KB). Use P2P Wormhole for large images.", 'error');
+                    return;
+                }
+
+                const start = destEditor.selectionStart || 0;
+                const end = destEditor.selectionEnd || 0;
                 const tag = `\n![Image ${new Date().toLocaleTimeString()}](${compressedUrl})\n\n`;
-                editor.value = editor.value.substring(0, start) + tag + editor.value.substring(end);
-                editor.selectionStart = editor.selectionEnd = start + tag.length;
-                if (tabsData[activeTabId]) {
-                    tabsData[activeTabId].content = editor.value;
-                    tabsContentDirty = true;
-                    dirtyTabIds.add(activeTabId);
+                insertTextPreservingUndo(destEditor, start, end, tag);
+
+                tabsData[targetTid].content = destEditor.value;
+                tabsContentDirty = true;
+                dirtyTabIds.add(targetTid);
+
+                if (destEditor === editor && multiNoteMode === 2 && multiPaneTabs.pane2 === targetTid && multiPane2Editor) {
+                    if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
+                    if (multiPane2Editor.value !== destEditor.value) {
+                        multiPane2Editor.value = destEditor.value;
+                        if (multiPanePreviews.pane2) updateMultiPanePreview(2);
+                    }
+                } else if (destEditor === multiPane2Editor && activeTabId === targetTid && editor) {
+                    if (glitchInterval) stopCipherGlitchAnimation();
+                    if (editor.value !== destEditor.value) editor.value = destEditor.value;
                 }
-                if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId && multiPane2Editor && multiPane2Editor.value !== editor.value) {
-                    multiPane2Editor.value = editor.value;
-                    if (multiPanePreviews.pane2) updateMultiPanePreview(2);
-                }
+
                 broadcastLocalSync({
                     type: 'tab_content',
-                    tid: activeTabId,
-                    content: editor.value,
+                    tid: targetTid,
+                    content: destEditor.value,
                     senderId: myDeviceId
                 });
+                if (destEditor === multiPane2Editor && multiPanePreviews.pane2) updateMultiPanePreview(2);
                 updatePreview();
-                updateHUD();
+                updateHUD(destEditor);
                 saveWorkspace();
                 showToast("Image encrypted & attached!", 'success');
             };
@@ -1351,13 +1871,16 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 
     // 8. --- Real-Time Cursor Emoji Flares ---
     function triggerEmojiFlare(emoji) {
+        if (isBurnMode || isDuressUnlocked) return;
+        const targetEd = (multiNoteMode === 2 && lastFocusedPane === 2 && multiPane2Editor) ? multiPane2Editor : editor;
         latestFlare = { emoji: emoji, timestamp: Date.now() };
-        spawnFlareParticle(editor ? editor.selectionStart || 0 : 0, emoji, true);
-        syncMyCursor();
+        spawnFlareParticle(targetEd ? targetEd.selectionStart || 0 : 0, emoji, true, null, targetEd);
+        syncMyCursor(true);
     }
 
-    function spawnFlareParticle(pos, emoji, isLocal = false, remoteCoords = null) {
-        const coords = remoteCoords || (editor ? getCaretCoordinates(pos) : { top: 60, left: 60 });
+    function spawnFlareParticle(pos, emoji, isLocal = false, remoteCoords = null, targetEd = null) {
+        const ta = targetEd || editor;
+        const coords = remoteCoords || (ta && ta.offsetParent !== null ? getCaretCoordinates(pos, ta) : { top: 60, left: 60 });
         const particle = document.createElement('div');
         particle.className = 'cursor-flare-particle';
         particle.innerText = emoji;
@@ -1379,6 +1902,10 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     });
 
     window.addEventListener('keydown', (e) => {
+        if (isPanicActive || isBurnMode || isReadOnly || isDuressUnlocked) return;
+        const activeEl = document.activeElement;
+        const inModal = activeEl && (activeEl.closest('.modal:not(.hidden)') || activeEl.closest('#dm-window:not(.hidden)'));
+        if (inModal) return;
         if (e.ctrlKey && !e.altKey && !e.metaKey) {
             const keyToEmoji = { '1': '🔥', '2': '💡', '3': '🚀', '4': '🔒', '5': '👏' };
             if (keyToEmoji[e.key]) {
@@ -1396,43 +1923,73 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         function resizeWbCanvas() {
             if (!canvasContainer || canvasContainer.classList.contains('hidden')) return;
             const rect = canvasContainer.getBoundingClientRect();
+            const toolbarEl = canvasContainer.querySelector('.whiteboard-toolbar');
+            const tbH = toolbarEl ? toolbarEl.offsetHeight : 42;
+            const newW = Math.floor(rect.width);
+            const newH = Math.floor(rect.height - tbH);
+            if (newW < 50 || newH < 50) return;
+            if (whiteboardCanvas.width === newW && whiteboardCanvas.height === newH) return;
             const hasDims = whiteboardCanvas.width > 0 && whiteboardCanvas.height > 0;
             const temp = hasDims ? wbCtx.getImageData(0, 0, whiteboardCanvas.width, whiteboardCanvas.height) : null;
-            whiteboardCanvas.width = Math.max(1, rect.width);
-            whiteboardCanvas.height = Math.max(1, rect.height - 42);
+            whiteboardCanvas.width = newW;
+            whiteboardCanvas.height = newH;
             if (temp) wbCtx.putImageData(temp, 0, 0);
         }
         window.addEventListener('resize', resizeWbCanvas);
 
+        function getWbPoint(e) {
+            const rect = whiteboardCanvas.getBoundingClientRect();
+            const clientX = e.clientX !== undefined ? e.clientX : (e.touches && e.touches[0] ? e.touches[0].clientX : 0);
+            const clientY = e.clientY !== undefined ? e.clientY : (e.touches && e.touches[0] ? e.touches[0].clientY : 0);
+            const scaleX = rect.width > 0 ? (whiteboardCanvas.width / rect.width) : 1;
+            const scaleY = rect.height > 0 ? (whiteboardCanvas.height / rect.height) : 1;
+            return {
+                x: (clientX - rect.left) * scaleX,
+                y: (clientY - rect.top) * scaleY
+            };
+        }
+
         function startDraw(e) {
-            if (isReadOnly || isBurnMode) return;
+            if (isReadOnly || isBurnMode || isDuressUnlocked || wbIsLoading) return;
+            if (activeTabId && tabsData[activeTabId] && tabsData[activeTabId].is_secret && !tabsData[activeTabId].secret_pass) return;
+            const pt = getWbPoint(e);
             wbIsDrawing = true;
+            wbLastX = pt.x;
+            wbLastY = pt.y;
             saveWbHistory();
-            strokeBatch = []; // reset batch on new stroke
+            wbStrokeMeta = { tabId: activeTabId, color: wbColor, size: wbSize, eraser: wbTool === 'eraser' };
+            strokeBatch = [{
+                x: whiteboardCanvas.width > 0 ? +(pt.x / whiteboardCanvas.width).toFixed(4) : 0,
+                y: whiteboardCanvas.height > 0 ? +(pt.y / whiteboardCanvas.height).toFixed(4) : 0
+            }];
+
+            // Draw initial dot immediately so single taps/clicks render visibly
+            wbCtx.save();
+            wbCtx.globalCompositeOperation = wbTool === 'eraser' ? 'destination-out' : 'source-over';
+            wbCtx.fillStyle = wbTool === 'eraser' ? 'rgba(0,0,0,1)' : wbColor;
+            if (wbTool !== 'eraser') { wbCtx.shadowColor = wbColor; wbCtx.shadowBlur = 6; }
             wbCtx.beginPath();
-            draw(e);
+            wbCtx.arc(pt.x, pt.y, Math.max(1, wbSize / 2), 0, Math.PI * 2);
+            wbCtx.fill();
+            wbCtx.restore();
         }
 
         function stopDraw() {
             if (!wbIsDrawing) return;
             wbIsDrawing = false;
-            wbCtx.beginPath();
-            saveWhiteboardToTab();
             if (strokeBatchTimeout) {
                 clearTimeout(strokeBatchTimeout);
                 strokeBatchTimeout = null;
             }
-            broadcastStrokes();
+            broadcastStrokes(false);
+            saveWhiteboardToTab();
         }
 
         function draw(e) {
-            if (!wbIsDrawing || isReadOnly || isBurnMode) return;
-            const rect = whiteboardCanvas.getBoundingClientRect();
-            const clientX = e.clientX !== undefined ? e.clientX : (e.touches && e.touches[0] ? e.touches[0].clientX : 0);
-            const clientY = e.clientY !== undefined ? e.clientY : (e.touches && e.touches[0] ? e.touches[0].clientY : 0);
-            const x = clientX - rect.left;
-            const y = clientY - rect.top;
+            if (!wbIsDrawing || isReadOnly || isBurnMode || isDuressUnlocked) return;
+            const pt = getWbPoint(e);
 
+            wbCtx.save();
             wbCtx.lineWidth = wbSize;
             wbCtx.lineCap = 'round';
             wbCtx.lineJoin = 'round';
@@ -1448,19 +2005,24 @@ Everything you type is encrypted directly in your browser with AES-256 before le
                 wbCtx.shadowBlur = 6;
             }
 
-            wbCtx.lineTo(x, y);
-            wbCtx.stroke();
             wbCtx.beginPath();
-            wbCtx.moveTo(x, y);
+            wbCtx.moveTo(wbLastX, wbLastY);
+            wbCtx.lineTo(pt.x, pt.y);
+            wbCtx.stroke();
+            wbCtx.restore();
 
-            if (typeof strokeBatch !== 'undefined') {
-                strokeBatch.push({ x: Math.round(x), y: Math.round(y) });
-                if (!strokeBatchTimeout) {
-                    strokeBatchTimeout = setTimeout(() => {
-                        broadcastStrokes();
-                        strokeBatchTimeout = null;
-                    }, 250);
-                }
+            wbLastX = pt.x;
+            wbLastY = pt.y;
+
+            strokeBatch.push({
+                x: whiteboardCanvas.width > 0 ? +(pt.x / whiteboardCanvas.width).toFixed(4) : 0,
+                y: whiteboardCanvas.height > 0 ? +(pt.y / whiteboardCanvas.height).toFixed(4) : 0
+            });
+            if (!strokeBatchTimeout) {
+                strokeBatchTimeout = setTimeout(() => {
+                    strokeBatchTimeout = null;
+                    broadcastStrokes(true);
+                }, 250);
             }
         }
 
@@ -1471,10 +2033,12 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 
         whiteboardCanvas.addEventListener('touchstart', (e) => { e.preventDefault(); startDraw(e); }, { passive: false });
         whiteboardCanvas.addEventListener('touchend', (e) => { e.preventDefault(); stopDraw(); }, { passive: false });
+        whiteboardCanvas.addEventListener('touchcancel', () => stopDraw());
         whiteboardCanvas.addEventListener('touchmove', (e) => { e.preventDefault(); draw(e); }, { passive: false });
 
         if (wbPenBtn) {
             wbPenBtn.addEventListener('click', () => {
+                if (strokeBatch.length) broadcastStrokes(false);
                 wbTool = 'pen';
                 wbPenBtn.classList.add('active');
                 if (wbEraserBtn) wbEraserBtn.classList.remove('active');
@@ -1483,6 +2047,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 
         if (wbEraserBtn) {
             wbEraserBtn.addEventListener('click', () => {
+                if (strokeBatch.length) broadcastStrokes(false);
                 wbTool = 'eraser';
                 wbEraserBtn.classList.add('active');
                 if (wbPenBtn) wbPenBtn.classList.remove('active');
@@ -1491,6 +2056,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 
         wbColorBtns.forEach(btn => {
             btn.addEventListener('click', () => {
+                if (strokeBatch.length) broadcastStrokes(false);
                 wbColor = btn.getAttribute('data-color');
                 wbColorBtns.forEach(b => b.classList.toggle('active', b === btn));
                 if (wbTool === 'eraser' && wbPenBtn) wbPenBtn.click();
@@ -1499,34 +2065,35 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 
         if (wbSizeSlider) {
             wbSizeSlider.addEventListener('input', (e) => {
-                wbSize = parseInt(e.target.value) || 4;
+                wbSize = parseInt(e.target.value, 10) || 4;
             });
         }
 
         if (wbUndoBtn) {
             wbUndoBtn.addEventListener('click', () => {
-                if (isReadOnly || isBurnMode) return;
+                if (isReadOnly || isBurnMode || isDuressUnlocked) return;
                 if (wbHistory.length > 0) {
                     const prev = wbHistory.pop();
+                    wbCtx.clearRect(0, 0, whiteboardCanvas.width, whiteboardCanvas.height);
                     wbCtx.putImageData(prev, 0, 0);
-                    saveWhiteboardToTab();
+                    saveWhiteboardToTab(true);
                 }
             });
         }
 
         if (wbClearBtn) {
             wbClearBtn.addEventListener('click', () => {
-                if (isReadOnly || isBurnMode) return;
+                if (isReadOnly || isBurnMode || isDuressUnlocked) return;
                 saveWbHistory();
                 wbCtx.clearRect(0, 0, whiteboardCanvas.width, whiteboardCanvas.height);
-                saveWhiteboardToTab();
+                saveWhiteboardToTab(true);
                 showToast("Whiteboard cleared", 'info');
             });
         }
     }
 
     let wbIsLoading = false;
-    let wbLoadTimeout = null;
+    let wbLoadSeq = 0;
 
     function saveWbHistory() {
         if (!whiteboardCanvas || !wbCtx) return;
@@ -1536,33 +2103,56 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         }
     }
 
-    function saveWhiteboardToTab() {
-        if (!whiteboardCanvas || !activeTabId || !tabsData[activeTabId] || wbIsLoading || isReadOnly || isBurnMode) return;
-        const isDraw = tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw');
+    function saveWhiteboardToTab(immediate = false) {
+        if (!whiteboardCanvas || !activeTabId || !tabsData[activeTabId] || wbIsLoading || isReadOnly || isBurnMode || isDuressUnlocked) return;
+        const tab = tabsData[activeTabId];
+        if (tab.is_secret && !tab.secret_pass) return;
+        const isDraw = tab.name && tab.name.endsWith('.draw');
         if (!isDraw) return;
         if (whiteboardCanvas.width <= 0 || whiteboardCanvas.height <= 0) return;
-        const dataUrl = whiteboardCanvas.toDataURL('image/png');
-        tabsData[activeTabId].content = dataUrl;
-        tabsContentDirty = true;
-        dirtyTabIds.add(activeTabId);
-        broadcastLocalSync({
-            type: 'tab_content',
-            tid: activeTabId,
-            content: dataUrl,
-            senderId: myDeviceId
-        });
-        saveWorkspace();
+
+        const targetTid = activeTabId;
+        const doSave = () => {
+            if (!tabsData[targetTid] || targetTid !== activeTabId || wbIsLoading || isReadOnly || isBurnMode || isDuressUnlocked) return;
+            // Use WebP when supported for compact size (stays well inside Firestore 1 MiB limit), fallback to PNG
+            let dataUrl = whiteboardCanvas.toDataURL('image/webp', 0.85);
+            if (!dataUrl || !dataUrl.startsWith('data:image/webp') || dataUrl.length > 500000) {
+                dataUrl = whiteboardCanvas.toDataURL('image/png');
+            }
+            tabsData[targetTid].content = dataUrl;
+            tabsContentDirty = true;
+            dirtyTabIds.add(targetTid);
+            broadcastLocalSync({
+                type: 'tab_content',
+                tid: targetTid,
+                content: dataUrl,
+                senderId: myDeviceId
+            });
+            saveWorkspace();
+        };
+
+        if (wbSaveDebounceTimer) {
+            clearTimeout(wbSaveDebounceTimer);
+            wbSaveDebounceTimer = null;
+        }
+        if (immediate) {
+            doSave();
+        } else {
+            wbSaveDebounceTimer = setTimeout(() => {
+                wbSaveDebounceTimer = null;
+                doSave();
+            }, 350);
+        }
     }
 
     function loadWhiteboardFromTab(dataUrl) {
         if (!whiteboardCanvas || !wbCtx) return;
-        if (wbLoadTimeout) {
-            clearTimeout(wbLoadTimeout);
-            wbLoadTimeout = null;
-        }
+        const mySeq = ++wbLoadSeq;
         const rect = canvasContainer ? canvasContainer.getBoundingClientRect() : null;
-        const targetW = (rect && rect.width > 50) ? rect.width : (window.innerWidth || 800);
-        const targetH = (rect && rect.height > 90) ? (rect.height - 42) : Math.max(300, window.innerHeight - 100);
+        const toolbarEl = canvasContainer ? canvasContainer.querySelector('.whiteboard-toolbar') : null;
+        const tbH = toolbarEl ? toolbarEl.offsetHeight : 42;
+        const targetW = (rect && rect.width > 50) ? Math.floor(rect.width) : (window.innerWidth || 800);
+        const targetH = (rect && rect.height > 90) ? Math.floor(rect.height - tbH) : Math.max(300, window.innerHeight - 100);
 
         whiteboardCanvas.width = targetW;
         whiteboardCanvas.height = targetH;
@@ -1573,14 +2163,13 @@ Everything you type is encrypted directly in your browser with AES-256 before le
             wbIsLoading = true;
             const img = new Image();
             img.onload = () => {
-                wbLoadTimeout = setTimeout(() => {
-                    wbLoadTimeout = null;
-                    wbCtx.drawImage(img, 0, 0);
-                    saveWbHistory();
-                    wbIsLoading = false;
-                }, 50);
+                if (mySeq !== wbLoadSeq) return;
+                wbCtx.drawImage(img, 0, 0);
+                saveWbHistory();
+                wbIsLoading = false;
             };
             img.onerror = () => {
+                if (mySeq !== wbLoadSeq) return;
                 wbIsLoading = false;
             };
             img.src = dataUrl;
@@ -1602,26 +2191,28 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         normal: { name: "Natural (Unmasked)", icon: "🎙️", tag: "🎙️ Natural", desc: "Clean original voice with standard echo cancellation." }
     };
 
-    let activeVoiceMask = localStorage.getItem('quickpad_voice_mask') || 'deep';
+    let activeVoiceMask = safeStorageGet('quickpad_voice_mask', 'deep');
     if (!VOICE_PRESETS[activeVoiceMask]) activeVoiceMask = 'deep';
 
     // Headphone sidetone monitor: hear your disguised voice in your headphones while broadcasting
-    let hearMyVoice = localStorage.getItem('quickpad_voice_hear_self') !== 'false'; // default TRUE
+    let hearMyVoice = safeStorageGet('quickpad_voice_hear_self', 'true') !== 'false'; // default TRUE
     let isPushToTalkActive = false;
 
-    // Global remote voice audio context for multi-tab streaming playback
+    // Global remote voice audio context for multi-tab streaming playback (per-sender jitter buffer)
     let remoteVoiceAudioCtx = null;
-    let remoteVoiceNextTime = 0;
+    const remoteVoiceNextTimes = {};
 
     function playRemoteVoiceChunk(chunkData) {
-        if (!chunkData || !chunkData.samples || chunkData.senderId === myDeviceId) return;
+        if (!chunkData || !chunkData.samples || !chunkData.samples.length || chunkData.senderId === myDeviceId || isPanicActive) return;
         try {
             const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return;
             if (!remoteVoiceAudioCtx) {
                 remoteVoiceAudioCtx = new AudioCtx();
             }
-            if (remoteVoiceAudioCtx.state === 'suspended') {
-                remoteVoiceAudioCtx.resume();
+            if (remoteVoiceAudioCtx.state !== 'running') {
+                remoteVoiceAudioCtx.resume().catch(() => {});
+                return; // Drop audio while AudioContext is suspended to prevent burst backlog on later gesture
             }
             const samples = chunkData.samples;
             const sampleRate = chunkData.sampleRate || remoteVoiceAudioCtx.sampleRate || 44100;
@@ -1635,14 +2226,15 @@ Everything you type is encrypted directly in your browser with AES-256 before le
             src.connect(remoteVoiceAudioCtx.destination);
 
             const now = remoteVoiceAudioCtx.currentTime;
-            if (remoteVoiceNextTime < now) {
-                remoteVoiceNextTime = now + 0.02; // 20ms jitter buffer
+            let nextT = remoteVoiceNextTimes[chunkData.senderId] || 0;
+            if (nextT < now || nextT > now + 0.35) {
+                nextT = now + 0.02; // 20ms jitter buffer with upper drift clamp
             }
-            src.start(remoteVoiceNextTime);
-            remoteVoiceNextTime += buffer.duration;
+            src.start(nextT);
+            remoteVoiceNextTimes[chunkData.senderId] = nextT + buffer.duration;
 
             // Illuminate remote speaker avatar
-            const remoteBubble = document.querySelector(`.peer-avatar-wrapper[data-cid="${chunkData.senderId}"] .peer-avatar-bubble`);
+            const remoteBubble = document.querySelector(`.peer-avatar-wrapper[data-cid="${cssEscapeAttr(chunkData.senderId)}"] .peer-avatar-bubble`);
             if (remoteBubble) {
                 remoteBubble.classList.add('speaking');
                 clearTimeout(remoteBubble.__speakTimeout);
@@ -1655,13 +2247,14 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 
     function handleRemoteVoiceStop(data) {
         if (!data || data.senderId === myDeviceId) return;
-        const remoteBubble = document.querySelector(`.peer-avatar-wrapper[data-cid="${data.senderId}"] .peer-avatar-bubble`);
+        const remoteBubble = document.querySelector(`.peer-avatar-wrapper[data-cid="${cssEscapeAttr(data.senderId)}"] .peer-avatar-bubble`);
         if (remoteBubble) remoteBubble.classList.remove('speaking');
     }
 
     const VoiceMaskEngine = {
         audioCtx: null,
         micStream: null,
+        _startMicPromise: null,
         micSource: null,
         currentDsp: null,
         masterCompressor: null,
@@ -1942,6 +2535,8 @@ Everything you type is encrypted directly in your browser with AES-256 before le
                 tremoloLfo.start();
                 cleanups.push(() => {
                     try { tremoloLfo.stop(); tremoloLfo.disconnect(); } catch(e) {}
+                    try { lfoDepth.disconnect(); } catch(e) {}
+                    try { tremoloGain.disconnect(); } catch(e) {}
                 });
 
                 const delay = ctx.createDelay(1.0);
@@ -1955,6 +2550,11 @@ Everything you type is encrypted directly in your browser with AES-256 before le
                 delay.connect(damp);
                 damp.connect(feedback);
                 feedback.connect(delay);
+                cleanups.push(() => {
+                    try { feedback.disconnect(); } catch(e) {}
+                    try { damp.disconnect(); } catch(e) {}
+                    try { delay.disconnect(); } catch(e) {}
+                });
 
                 input.connect(ps.input);
                 ps.output.connect(makeup);
@@ -1976,114 +2576,157 @@ Everything you type is encrypted directly in your browser with AES-256 before le
             return {
                 input,
                 output,
-                cleanup: () => cleanups.forEach(fn => { try { fn(); } catch(e) {} })
+                cleanup: () => {
+                    cleanups.forEach(fn => { try { fn(); } catch(e) {} });
+                    try { input.disconnect(); } catch(e) {}
+                    try { output.disconnect(); } catch(e) {}
+                }
             };
         },
 
+        teardownMic() {
+            if (this.currentDsp) {
+                try { if (this.micSource) this.micSource.disconnect(this.currentDsp.input); } catch(e) {}
+                try { this.currentDsp.output.disconnect(); } catch(e) {}
+                try { if (this.currentDsp.cleanup) this.currentDsp.cleanup(); } catch(e) {}
+                this.currentDsp = null;
+            }
+            if (this.processorNode) {
+                try { this.processorNode.onaudioprocess = null; this.processorNode.disconnect(); } catch(e) {}
+                this.processorNode = null;
+            }
+            ['micSource', 'masterCompressor', 'masterGain', 'txGain', 'monitorGain', 'analyser', 'processedDest'].forEach(k => {
+                if (this[k]) {
+                    try { this[k].disconnect(); } catch(e) {}
+                    this[k] = null;
+                }
+            });
+            if (this.micStream) {
+                try { this.micStream.getTracks().forEach(t => t.stop()); } catch(e) {}
+                this.micStream = null;
+                localAudioStream = null;
+            }
+        },
+
         async startMic() {
-            // If mic stream is already warm and alive in memory, simply re-use it! Zero browser permission prompts!
-            if (this.micStream && this.micStream.active && this.micStream.getAudioTracks().some(t => t.readyState === 'live')) {
-                this.micStream.getAudioTracks().forEach(t => t.enabled = true);
-                if (this.audioCtx && this.audioCtx.state === 'suspended') {
-                    await this.audioCtx.resume();
-                }
-                this.startVisualizer();
-                return true;
-            }
-
-            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-                showToast("Microphone access requires HTTPS or localhost.", 'error');
-                return false;
-            }
-
-            try {
-                const stream = await navigator.mediaDevices.getUserMedia({
-                    audio: {
-                        echoCancellation: true,
-                        noiseSuppression: true,
-                        autoGainControl: false
+            if (this._startMicPromise) return this._startMicPromise;
+            this._startMicPromise = (async () => {
+                // If mic stream is already warm and alive in memory, re-use it
+                if (this.micStream && this.micStream.active && this.micStream.getAudioTracks().some(t => t.readyState === 'live')) {
+                    this.micStream.getAudioTracks().forEach(t => t.enabled = true);
+                    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+                        await this.audioCtx.resume().catch(() => {});
                     }
-                });
-                this.micStream = stream;
-                localAudioStream = stream;
-
-                const ctx = await this.initContext();
-                this.micSource = ctx.createMediaStreamSource(stream);
-
-                // Master Dynamics Compressor for studio-level speech presence
-                this.masterCompressor = ctx.createDynamicsCompressor();
-                this.masterCompressor.threshold.value = -20;
-                this.masterCompressor.knee.value = 10;
-                this.masterCompressor.ratio.value = 5;
-                this.masterCompressor.attack.value = 0.003;
-                this.masterCompressor.release.value = 0.15;
-
-                // Master Makeup Gain
-                this.masterGain = ctx.createGain();
-                this.masterGain.gain.value = 1.4;
-                this.masterCompressor.connect(this.masterGain);
-
-                // Transmission Gain Node (0 when muted, 1.0 when transmitting)
-                this.txGain = ctx.createGain();
-                this.txGain.gain.value = 0;
-                this.masterGain.connect(this.txGain);
-
-                // WebRTC Destination for outgoing audio tracks
-                this.processedDest = ctx.createMediaStreamDestination();
-                this.txGain.connect(this.processedDest);
-
-                // ScriptProcessor for multi-tab BroadcastChannel audio streaming
-                if (ctx.createScriptProcessor) {
-                    this.processorNode = ctx.createScriptProcessor(2048, 1, 1);
-                    this.processorNode.onaudioprocess = (e) => {
-                        if (!this.isTransmitting) return;
-                        const inputData = e.inputBuffer.getChannelData(0);
-                        let sumSquares = 0;
-                        const int16 = new Int16Array(inputData.length);
-                        for (let i = 0; i < inputData.length; i++) {
-                            const s = Math.max(-1, Math.min(1, inputData[i]));
-                            int16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
-                            sumSquares += s * s;
-                        }
-                        const rms = Math.sqrt(sumSquares / inputData.length);
-                        if (rms > 0.003) {
-                            broadcastLocalSync({
-                                type: 'voice_audio_chunk',
-                                senderId: myDeviceId,
-                                senderName: myUsername,
-                                avatar: myAvatarUrl,
-                                sampleRate: ctx.sampleRate,
-                                samples: Array.from(int16)
-                            });
-                        }
-                    };
-                    this.txGain.connect(this.processorNode);
-                    this.processorNode.connect(ctx.destination);
+                    if (voiceMaskModal && !voiceMaskModal.classList.contains('hidden')) {
+                        this.startVisualizer();
+                    }
+                    return true;
                 }
 
-                // AnalyserNode for Visualizer Oscilloscope and Signal LED
-                this.analyser = ctx.createAnalyser();
-                this.analyser.fftSize = 256;
-                this.analyser.smoothingTimeConstant = 0.75;
-                this.masterGain.connect(this.analyser);
+                // Clean up any stale/ended audio graph before creating a new one
+                this.teardownMic();
 
-                // Monitor Gain for Headphone Sidetone (hear your disguised voice)
-                this.monitorGain = ctx.createGain();
-                this.monitorGain.gain.value = 0;
-                this.monitorGain.connect(ctx.destination);
-                this.masterGain.connect(this.monitorGain);
+                if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                    showToast("Microphone access requires HTTPS or localhost.", 'error');
+                    return false;
+                }
 
-                // Build initial DSP graph
-                this.currentDsp = this.buildDsp(ctx, activeVoiceMask);
-                this.micSource.connect(this.currentDsp.input);
-                this.currentDsp.output.connect(this.masterCompressor);
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia({
+                        audio: {
+                            echoCancellation: true,
+                            noiseSuppression: true,
+                            autoGainControl: false
+                        }
+                    });
+                    this.micStream = stream;
+                    localAudioStream = stream;
 
-                this.startVisualizer();
-                return true;
-            } catch(err) {
-                console.error("Mic access error:", err);
-                showToast("Microphone permission denied. Check browser site permissions.", 'error');
-                return false;
+                    const ctx = await this.initContext();
+                    this.micSource = ctx.createMediaStreamSource(stream);
+
+                    // Master Dynamics Compressor for studio-level speech presence
+                    this.masterCompressor = ctx.createDynamicsCompressor();
+                    this.masterCompressor.threshold.value = -20;
+                    this.masterCompressor.knee.value = 10;
+                    this.masterCompressor.ratio.value = 5;
+                    this.masterCompressor.attack.value = 0.003;
+                    this.masterCompressor.release.value = 0.15;
+
+                    // Master Makeup Gain
+                    this.masterGain = ctx.createGain();
+                    this.masterGain.gain.value = 1.4;
+                    this.masterCompressor.connect(this.masterGain);
+
+                    // Transmission Gain Node (0 when muted, 1.0 when transmitting)
+                    this.txGain = ctx.createGain();
+                    this.txGain.gain.value = 0;
+                    this.masterGain.connect(this.txGain);
+
+                    // Destination stream for outgoing audio tracks
+                    this.processedDest = ctx.createMediaStreamDestination();
+                    this.txGain.connect(this.processedDest);
+
+                    // ScriptProcessor for multi-tab BroadcastChannel audio streaming
+                    if (ctx.createScriptProcessor) {
+                        this.processorNode = ctx.createScriptProcessor(2048, 1, 1);
+                        this.processorNode.onaudioprocess = (e) => {
+                            if (!this.isTransmitting) return;
+                            const inputData = e.inputBuffer.getChannelData(0);
+                            let sumSquares = 0;
+                            const int16 = new Int16Array(inputData.length);
+                            for (let i = 0; i < inputData.length; i++) {
+                                const s = Math.max(-1, Math.min(1, inputData[i]));
+                                int16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+                                sumSquares += s * s;
+                            }
+                            const rms = Math.sqrt(sumSquares / inputData.length);
+                            if (rms > 0.003) {
+                                broadcastLocalSync({
+                                    type: 'voice_audio_chunk',
+                                    senderId: myDeviceId,
+                                    senderName: myUsername,
+                                    avatar: myAvatarUrl,
+                                    sampleRate: ctx.sampleRate,
+                                    samples: Array.from(int16)
+                                });
+                            }
+                        };
+                        this.txGain.connect(this.processorNode);
+                        this.processorNode.connect(ctx.destination);
+                    }
+
+                    // AnalyserNode for Visualizer Oscilloscope and Signal LED
+                    this.analyser = ctx.createAnalyser();
+                    this.analyser.fftSize = 256;
+                    this.analyser.smoothingTimeConstant = 0.75;
+                    this.masterGain.connect(this.analyser);
+
+                    // Monitor Gain for Headphone Sidetone (hear your disguised voice)
+                    this.monitorGain = ctx.createGain();
+                    this.monitorGain.gain.value = 0;
+                    this.monitorGain.connect(ctx.destination);
+                    this.masterGain.connect(this.monitorGain);
+
+                    // Build initial DSP graph
+                    this.currentDsp = this.buildDsp(ctx, activeVoiceMask);
+                    this.micSource.connect(this.currentDsp.input);
+                    this.currentDsp.output.connect(this.masterCompressor);
+
+                    if (voiceMaskModal && !voiceMaskModal.classList.contains('hidden')) {
+                        this.startVisualizer();
+                    }
+                    return true;
+                } catch(err) {
+                    console.error("Mic access error:", err);
+                    showToast("Microphone permission denied. Check browser site permissions.", 'error');
+                    return false;
+                }
+            })();
+            try {
+                return await this._startMicPromise;
+            } finally {
+                this._startMicPromise = null;
             }
         },
 
@@ -2132,7 +2775,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         setMask(newMode) {
             if (!VOICE_PRESETS[newMode]) return;
             activeVoiceMask = newMode;
-            localStorage.setItem('quickpad_voice_mask', newMode);
+            safeStorageSet('quickpad_voice_mask', newMode);
             this.updateUiPresetCards();
 
             if (hudVoiceMaskTag) {
@@ -2169,7 +2812,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 
         toggleHearMyVoice() {
             hearMyVoice = !hearMyVoice;
-            localStorage.setItem('quickpad_voice_hear_self', hearMyVoice ? 'true' : 'false');
+            safeStorageSet('quickpad_voice_hear_self', hearMyVoice ? 'true' : 'false');
             this.updateSidetoneUi();
 
             // Immediately apply to audio graph if actively broadcasting or testing
@@ -2214,11 +2857,17 @@ Everything you type is encrypted directly in your browser with AES-256 before le
             const dataArray = new Uint8Array(this.analyser ? this.analyser.frequencyBinCount : 128);
 
             const render = () => {
-                if (!this.visualizerRunning) return;
+                if (!this.visualizerRunning || !voiceMaskModal || voiceMaskModal.classList.contains('hidden')) {
+                    this.stopVisualizer();
+                    return;
+                }
                 this.visualizerAnimId = requestAnimationFrame(render);
 
-                const width = canvas.width = canvas.parentElement ? canvas.parentElement.clientWidth : 300;
-                const height = canvas.height = 50;
+                const targetW = (canvas.parentElement && canvas.parentElement.clientWidth) ? canvas.parentElement.clientWidth : 300;
+                if (canvas.width !== targetW) canvas.width = targetW;
+                if (canvas.height !== 50) canvas.height = 50;
+                const width = canvas.width;
+                const height = canvas.height;
 
                 ctx.fillStyle = 'rgba(5, 8, 16, 0.4)';
                 ctx.fillRect(0, 0, width, height);
@@ -2287,10 +2936,14 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     }
 
     async function startVoice() {
-        // Resume AudioContext on user gesture
+        if (isReadOnly || isBurnMode || isDuressUnlocked) {
+            showToast("Voice broadcast is disabled in Read-Only mode.", 'info');
+            return;
+        }
+        if (isDictating && typeof stopDictation === 'function') {
+            stopDictation();
+        }
         await VoiceMaskEngine.initContext();
-
-        // Warm up persistent mic stream (only requests browser permission once!)
         const ok = await VoiceMaskEngine.startMic();
         if (!ok) return;
 
@@ -2314,6 +2967,8 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     function stopVoice() {
         isVoiceActive = false;
         VoiceMaskEngine.setTransmitting(false);
+        VoiceMaskEngine.stopVisualizer();
+        VoiceMaskEngine.teardownMic();
 
         if (hudVoiceBtn) {
             hudVoiceBtn.classList.remove('active', 'transmitting');
@@ -2328,16 +2983,12 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 
         const myBubble = document.querySelector('#profile-avatar-display');
         if (myBubble) myBubble.classList.remove('speaking');
-        showToast("Voice broadcast stopped (Muted)", 'info');
+        showToast("Voice broadcast stopped (Mic released)", 'info');
     }
 
     function openVoiceMaskModal() {
         if (!voiceMaskModal) return;
-        document.querySelectorAll('.dropdown-menu').forEach(m => {
-            m.classList.remove('show');
-            m.classList.remove('hidden');
-        });
-        document.querySelectorAll('.dropdown-group').forEach(g => g.classList.remove('active'));
+        closeAllDropdowns();
         voiceMaskModal.classList.remove('hidden');
         VoiceMaskEngine.updateUiPresetCards();
         VoiceMaskEngine.updateSidetoneUi();
@@ -2349,14 +3000,10 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     function closeVoiceMaskModal() {
         if (!voiceMaskModal) return;
         voiceMaskModal.classList.add('hidden');
-        document.querySelectorAll('.dropdown-menu').forEach(m => m.classList.remove('hidden'));
-        // If not actively broadcasting, stop visualizer loop to save battery
-        if (!isVoiceActive) {
-            VoiceMaskEngine.stopVisualizer();
-        }
+        VoiceMaskEngine.stopVisualizer();
     }
 
-    // Single unified click handler for HUD voice button (no mousedown/mouseup collision!)
+    // Single unified click handler for HUD voice button
     if (hudVoiceBtn) {
         hudVoiceBtn.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -2378,23 +3025,13 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     if (hudVoiceMaskToolBtn) {
         hudVoiceMaskToolBtn.addEventListener('click', (e) => {
             e.stopPropagation();
-            document.querySelectorAll('.dropdown-menu').forEach(m => {
-                m.classList.remove('show');
-                m.classList.remove('hidden');
-            });
-            document.querySelectorAll('.dropdown-group').forEach(g => g.classList.remove('active'));
             openVoiceMaskModal();
         });
     }
 
     if (voiceTestMonitorBtn) {
-        voiceTestMonitorBtn.addEventListener('click', async (e) => {
+        voiceTestMonitorBtn.addEventListener('click', (e) => {
             e.stopPropagation();
-            // If mic not active yet, initialize it and update voice state so user can test immediately
-            if (!isVoiceActive) {
-                await startVoice();
-                if (!isVoiceActive) return;
-            }
             VoiceMaskEngine.toggleHearMyVoice();
         });
     }
@@ -2418,13 +3055,14 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         });
     }
 
-    // Push-to-Talk via Spacebar (active when in Muted mode)
+    // Push-to-Talk via Spacebar (strictly gated to Voice Mask modal so normal page/Markdown/modal scrolling is NEVER hijacked)
     let isSpacebarDown = false;
     function releasePushToTalk() {
         isSpacebarDown = false;
         if (isPushToTalkActive) {
             isPushToTalkActive = false;
             VoiceMaskEngine.setTransmitting(false);
+            if (!isVoiceActive) VoiceMaskEngine.teardownMic();
             if (hudVoiceBtn) {
                 hudVoiceBtn.classList.remove('active', 'transmitting');
                 if (hudVoiceStatus) hudVoiceStatus.innerText = "Voice";
@@ -2433,24 +3071,30 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     }
 
     window.addEventListener('keydown', async (e) => {
-        if (e.code === 'Space' && !e.repeat && !isVoiceActive && !isPushToTalkActive) {
-            const tag = document.activeElement ? document.activeElement.tagName : '';
-            const isInteractiveField = ['INPUT', 'TEXTAREA', 'BUTTON', 'SELECT'].includes(tag) || (document.activeElement && document.activeElement.isContentEditable);
-            if (!isInteractiveField) {
-                e.preventDefault();
-                isSpacebarDown = true;
-                await VoiceMaskEngine.initContext();
-                if (!isSpacebarDown) return;
-                const ok = await VoiceMaskEngine.startMic();
-                if (ok && isSpacebarDown && !isVoiceActive) {
-                    isPushToTalkActive = true;
-                    VoiceMaskEngine.setTransmitting(true);
-                    if (hudVoiceBtn) {
-                        hudVoiceBtn.classList.add('active', 'transmitting');
-                        if (hudVoiceStatus) hudVoiceStatus.innerText = "Transmitting...";
-                    }
-                }
-            }
+        if (e.code !== 'Space' || e.repeat || isVoiceActive || isPushToTalkActive) return;
+        if (isReadOnly || isBurnMode || isDuressUnlocked || isPanicActive) return;
+        // Only engage Push-to-Talk while Voice Mask modal is explicitly open (never hijack Markdown/page scrolling)
+        if (!voiceMaskModal || voiceMaskModal.classList.contains('hidden')) return;
+        const tag = document.activeElement ? document.activeElement.tagName : '';
+        const isInteractiveField = ['INPUT', 'TEXTAREA', 'BUTTON', 'SELECT'].includes(tag) || (document.activeElement && document.activeElement.isContentEditable);
+        if (isInteractiveField) return;
+
+        e.preventDefault();
+        isSpacebarDown = true;
+        await VoiceMaskEngine.initContext();
+        if (!isSpacebarDown) return;
+        const ok = await VoiceMaskEngine.startMic();
+        if (!ok) return;
+        if (!isSpacebarDown || isVoiceActive) {
+            VoiceMaskEngine.setTransmitting(false);
+            if (!isVoiceActive) VoiceMaskEngine.teardownMic();
+            return;
+        }
+        isPushToTalkActive = true;
+        VoiceMaskEngine.setTransmitting(true);
+        if (hudVoiceBtn) {
+            hudVoiceBtn.classList.add('active', 'transmitting');
+            if (hudVoiceStatus) hudVoiceStatus.innerText = "Transmitting...";
         }
     });
 
@@ -2465,18 +3109,30 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     // Resume AudioContexts on any pointer click anywhere on the page
     document.addEventListener('pointerdown', () => {
         if (VoiceMaskEngine.audioCtx && VoiceMaskEngine.audioCtx.state === 'suspended') {
-            VoiceMaskEngine.audioCtx.resume();
+            VoiceMaskEngine.audioCtx.resume().catch(() => {});
         }
         if (remoteVoiceAudioCtx && remoteVoiceAudioCtx.state === 'suspended') {
-            remoteVoiceAudioCtx.resume();
+            remoteVoiceAudioCtx.resume().catch(() => {});
         }
     }, { passive: true });
 
     if (hudVoiceMaskTag && VOICE_PRESETS[activeVoiceMask]) {
         hudVoiceMaskTag.textContent = VOICE_PRESETS[activeVoiceMask].tag;
     }
+    VoiceMaskEngine.updateSidetoneUi();
 
-    // 10.5 --- Private On-Device Speech Dictation ---
+    // 10.5 --- Browser Web Speech Dictation ---
+    let hasShownDictationToast = false;
+    function stopDictation() {
+        isDictating = false;
+        hasShownDictationToast = false;
+        if (recognition) {
+            try { recognition.stop(); } catch(e) {}
+        }
+        if (hudDictateBtn) hudDictateBtn.classList.remove('active');
+        if (hudDictateStatus) hudDictateStatus.innerText = "Dictate";
+    }
+
     if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
         const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
         recognition = new SpeechRecognition();
@@ -2488,12 +3144,16 @@ Everything you type is encrypted directly in your browser with AES-256 before le
             isDictating = true;
             if (hudDictateBtn) hudDictateBtn.classList.add('active');
             if (hudDictateStatus) hudDictateStatus.innerText = "Listening...";
-            showToast("🗣️ Speech Dictation Active", 'success');
+            if (!hasShownDictationToast) {
+                hasShownDictationToast = true;
+                showToast("🗣️ Speech Dictation Active", 'success');
+            }
         };
 
         recognition.onresult = (event) => {
-            if (!editor || isReadOnly || isBurnMode || editor.readOnly) return;
-            if (tabsData[activeTabId] && (tabsData[activeTabId].name.endsWith('.draw') || (tabsData[activeTabId].is_secret && !tabsData[activeTabId].secret_pass))) return;
+            if (!editor || isReadOnly || isBurnMode || isDuressUnlocked || editor.readOnly) return;
+            const activeT = tabsData[activeTabId];
+            if (activeT && ((activeT.name && activeT.name.endsWith('.draw')) || (activeT.is_secret && !activeT.secret_pass))) return;
             if (glitchInterval) stopCipherGlitchAnimation();
             
             let interimTranscript = '';
@@ -2501,14 +3161,17 @@ Everything you type is encrypted directly in your browser with AES-256 before le
                 if (event.results[i].isFinal) {
                     const text = event.results[i][0].transcript;
                     const cursor = editor.selectionStart || 0;
-                    editor.value = editor.value.substring(0, cursor) + text + ' ' + editor.value.substring(editor.selectionEnd || cursor);
-                    editor.selectionStart = editor.selectionEnd = cursor + text.length + 1;
+                    const end = editor.selectionEnd || cursor;
+                    insertTextPreservingUndo(editor, cursor, end, text + ' ');
                     if (tabsData[activeTabId]) tabsData[activeTabId].content = editor.value;
                     tabsContentDirty = true;
                     dirtyTabIds.add(activeTabId);
-                    if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId && multiPane2Editor && multiPane2Editor.value !== editor.value) {
-                        multiPane2Editor.value = editor.value;
-                        if (multiPanePreviews.pane2) updateMultiPanePreview(2);
+                    if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId && multiPane2Editor) {
+                        if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
+                        if (multiPane2Editor.value !== editor.value) {
+                            multiPane2Editor.value = editor.value;
+                            if (multiPanePreviews.pane2) updateMultiPanePreview(2);
+                        }
                     }
                     broadcastLocalSync({
                         type: 'tab_content',
@@ -2542,29 +3205,33 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         };
 
         recognition.onend = () => {
-            if (isDictating) {
-                try { recognition.start(); } catch(e) {}
+            if (isDictating && !isReadOnly && !isBurnMode && !isDuressUnlocked) {
+                try {
+                    recognition.start();
+                } catch(e) {
+                    stopDictation();
+                }
             } else {
                 stopDictation();
             }
         };
 
-        function stopDictation() {
-            isDictating = false;
-            try { recognition.stop(); } catch(e) {}
-            if (hudDictateBtn) hudDictateBtn.classList.remove('active');
-            if (hudDictateStatus) hudDictateStatus.innerText = "Dictate";
-        }
-
         if (hudDictateBtn) {
             hudDictateBtn.addEventListener('click', () => {
+                if (isReadOnly || isBurnMode || isDuressUnlocked) {
+                    showToast("Dictation disabled in Read-Only mode.", 'error');
+                    return;
+                }
                 if (isDictating) {
                     stopDictation();
                     showToast("Speech Dictation Stopped", 'info');
                 } else {
+                    if (isVoiceActive) stopVoice();
+                    hasShownDictationToast = false;
                     try {
                         recognition.start();
                     } catch(e) {
+                        stopDictation();
                         showToast("Could not start dictation. Ensure mic permissions are granted.", 'error');
                     }
                 }
@@ -2580,7 +3247,12 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 
     // 11. --- Standalone Encrypted Self-Decrypting HTML Exporter ---
     async function exportStandaloneEncryptedHtml() {
-        const passphrase = await showCustomPrompt("Export Encrypted HTML", "Enter a passphrase to protect this standalone vault:");
+        if (glitchInterval) stopCipherGlitchAnimation();
+        if (!window.crypto || !window.crypto.subtle) {
+            showToast("Encrypted HTML export requires a secure context (HTTPS or localhost).", 'error');
+            return;
+        }
+        const passphrase = await showCustomPrompt("Export Encrypted HTML", "Enter a passphrase to protect this standalone vault:", "", { password: true });
         if (!passphrase || !passphrase.trim()) return;
 
         try {
@@ -2593,7 +3265,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
                 "raw", enc.encode(passphrase), "PBKDF2", false, ["deriveKey"]
             );
             const key = await window.crypto.subtle.deriveKey(
-                { name: "PBKDF2", salt: salt, iterations: 100000, hash: "SHA-256" },
+                { name: "PBKDF2", salt: salt, iterations: 600000, hash: "SHA-256" },
                 keyMaterial,
                 { name: "AES-GCM", length: 256 },
                 false,
@@ -2610,7 +3282,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
                     is_secret: !!t.is_secret
                 };
             }
-            const payload = JSON.stringify({ tabs: safeExportTabs, title: "QuickPad Vault Export", exportedAt: new Date().toISOString() });
+            const payload = JSON.stringify({ tabs: safeExportTabs, tab_order: [...tabOrder], title: "QuickPad Vault Export", exportedAt: new Date().toISOString() });
             const ciphertext = await window.crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, key, enc.encode(payload));
 
             const saltB64 = arrayBufferToBase64(salt);
@@ -2623,7 +3295,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>QuickPad Vault (Encrypted)</title>
 <style>
-body{margin:0;padding:0;background:#0b0f19;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,monospace;display:flex;align-items:center;justify-content:center;height:100vh}
+body{margin:0;padding:0;background:#0b0f19;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,monospace;display:flex;align-items:center;justify-content:center;min-height:100vh}
 .card{background:#111827;border:1px solid #00fff9;border-radius:14px;padding:32px;width:90%;max-width:540px;box-shadow:0 0 24px rgba(0,255,249,0.25);text-align:center}
 h1{color:#00fff9;font-size:1.4rem;letter-spacing:1px;margin-bottom:12px}
 input{width:100%;box-sizing:border-box;padding:12px;background:#1e293b;border:1px solid #334155;border-radius:8px;color:#fff;font-size:1rem;margin:16px 0;outline:none}
@@ -2631,7 +3303,7 @@ input:focus{border-color:#00fff9;box-shadow:0 0 10px rgba(0,255,249,0.3)}
 button{width:100%;padding:12px;background:rgba(0,255,249,0.2);border:1px solid #00fff9;border-radius:8px;color:#00fff9;font-weight:700;cursor:pointer;font-size:1rem}
 button:hover{background:#00fff9;color:#000}
 .vault-content{display:none;width:90%;max-width:900px;background:#111827;border:1px solid #334155;border-radius:12px;padding:24px;margin:auto;max-height:85vh;overflow-y:auto}
-.tab-btn{background:#1e293b;border:1px solid #334155;color:#94a3b8;padding:6px 12px;border-radius:6px;cursor:pointer;margin-right:6px}
+.tab-btn{background:#1e293b;border:1px solid #334155;color:#94a3b8;padding:6px 12px;border-radius:6px;cursor:pointer;margin:0 6px 6px 0;width:auto}
 .tab-btn.active{border-color:#00fff9;color:#00fff9;font-weight:700}
 pre{background:#0b0f19;padding:16px;border-radius:8px;white-space:pre-wrap;word-break:break-word;font-size:0.9rem;border:1px solid #1e293b}
 </style>
@@ -2639,9 +3311,9 @@ pre{background:#0b0f19;padding:16px;border-radius:8px;white-space:pre-wrap;word-
 <body>
 <div id="unlock-card" class="card">
 <h1>🔒 QUICKPAD ZERO-KNOWLEDGE VAULT</h1>
-<p style="color:#94a3b8;font-size:0.85rem;">This file is standalone and AES-256 encrypted. Enter your passphrase to decrypt:</p>
+<p style="color:#94a3b8;font-size:0.85rem;">This file is standalone and AES-256-GCM encrypted. Enter your passphrase to decrypt:</p>
 <input type="password" id="pass" placeholder="Enter vault passphrase..." autofocus>
-<button id="btn">Unlock & Decrypt</button>
+<button id="btn">Unlock &amp; Decrypt</button>
 <p id="err" style="color:#ff0055;display:none;margin-top:12px;font-size:0.85rem;">❌ Incorrect passphrase</p>
 </div>
 <div id="vault" class="vault-content">
@@ -2656,16 +3328,18 @@ pre{background:#0b0f19;padding:16px;border-radius:8px;white-space:pre-wrap;word-
 const S="${saltB64}",I="${ivB64}",C="${cipherB64}";
 function b2b(b){const s=atob(b),l=s.length,a=new Uint8Array(l);for(let i=0;i<l;i++)a[i]=s.charCodeAt(i);return a.buffer;}
 async function unlock(){
+const errEl=document.getElementById("err");errEl.style.display="none";
+if(!window.crypto||!window.crypto.subtle){errEl.textContent="⚠️ Your browser blocked Web Crypto on file://. Open in Chrome/Firefox or via localhost/HTTPS.";errEl.style.display="block";return;}
 const p=document.getElementById("pass").value;if(!p)return;
 try{
 const e=new TextEncoder(),km=await crypto.subtle.importKey("raw",e.encode(p),"PBKDF2",false,["deriveKey"]);
-const k=await crypto.subtle.deriveKey({name:"PBKDF2",salt:b2b(S),iterations:100000,hash:"SHA-256"},km,{name:"AES-GCM",length:256},false,["decrypt"]);
+const k=await crypto.subtle.deriveKey({name:"PBKDF2",salt:b2b(S),iterations:600000,hash:"SHA-256"},km,{name:"AES-GCM",length:256},false,["decrypt"]);
 const d=await crypto.subtle.decrypt({name:"AES-GCM",iv:b2b(I)},k,b2b(C));
 const payload=JSON.parse(new TextDecoder().decode(d));
 document.getElementById("unlock-card").style.display="none";
 document.getElementById("vault").style.display="block";
-renderTabs(payload.tabs);
-}catch(err){document.getElementById("err").style.display="block";}
+renderTabs(payload.tabs,payload.tab_order);
+}catch(err){errEl.textContent="❌ Incorrect passphrase";errEl.style.display="block";}
 }
 function showTabContent(disp,tab){
 const c=(tab&&tab.content)||"";
@@ -2673,9 +3347,10 @@ if(tab&&tab.name&&tab.name.endsWith(".draw")&&c.startsWith("data:image/")){
 disp.innerHTML="";const img=document.createElement("img");img.src=c;img.style.maxWidth="100%";disp.appendChild(img);
 }else{disp.textContent=c;}
 }
-function renderTabs(tabs){
+function renderTabs(tabs,order){
 const tb=document.getElementById("tabs-bar"),disp=document.getElementById("display");tb.innerHTML="";
-const keys=Object.keys(tabs);
+const allKeys=Object.keys(tabs);
+const keys=(Array.isArray(order)?order.filter(k=>tabs[k]):[]).concat(allKeys.filter(k=>!Array.isArray(order)||!order.includes(k)));
 keys.forEach((k,idx)=>{
 const b=document.createElement("button");b.className="tab-btn"+(idx===0?" active":"");b.innerText=tabs[k].name||"note.txt";
 b.onclick=()=>{document.querySelectorAll(".tab-btn").forEach(x=>x.classList.remove("active"));b.classList.add("active");showTabContent(disp,tabs[k]);};
@@ -2685,7 +3360,7 @@ if(keys.length>0)showTabContent(disp,tabs[keys[0]]);
 }
 document.getElementById("btn").onclick=unlock;
 document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
-</script>
+<\/script>
 </body>
 </html>`;
 
@@ -2747,7 +3422,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 }
 
                 menu.style.position = 'fixed';
-                menu.style.zIndex = '2500';
+                menu.style.zIndex = '500';
+                menu.style.maxHeight = '';
 
                 const menuWidth = menu.offsetWidth || 230;
                 const menuHeight = menu.offsetHeight || 240;
@@ -2756,10 +3432,16 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 let top = rect.bottom + 6;
                 // If button is in bottom half of viewport (like bottom HUD) or overflowing bottom
                 if (rect.top > window.innerHeight / 2 || top + menuHeight > window.innerHeight - 8) {
-                    if (rect.top - menuHeight - 6 > 0) {
+                    if (rect.top - menuHeight - 6 > 8) {
                         top = rect.top - menuHeight - 6;
+                    } else if (rect.top > window.innerHeight / 2) {
+                        top = 8;
+                        menu.style.maxHeight = `${Math.max(120, rect.top - 14)}px`;
+                    } else {
+                        menu.style.maxHeight = `${Math.max(120, window.innerHeight - top - 12)}px`;
                     }
                 }
+                top = Math.max(8, Math.min(top, window.innerHeight - 80));
 
                 // Horizontal positioning: align left for left-side buttons, right for right-side buttons
                 let left;
@@ -2783,8 +3465,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
             function openThisDropdown() {
                 clearTimeout(closeTimeout);
-                if (group.id === 'tabs-all-dropdown-group' && typeof renderTabsAllMenu === 'function') {
-                    renderTabsAllMenu();
+                if (group.id === 'all-tabs-dropdown-group' && typeof renderAllTabsDropdownList === 'function') {
+                    renderAllTabsDropdownList();
                 }
                 menu.classList.remove('hidden');
                 if (activeMenu && activeMenu !== menu) {
@@ -2849,10 +3531,11 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             // Handle clicks inside dropdown menu
             menu.addEventListener('click', (e) => {
                 e.stopPropagation();
-                // Close menu if an action item was clicked, but NOT on inputs, sliders, or font adjustments
+                // Immediately close menu if an action item was clicked, but NOT on inputs, sliders, or font adjustments
                 const actionBtn = e.target.closest('.menu-action-btn, .sound-fx-btn, .theme-btn');
                 if (actionBtn && !e.target.closest('input, .ss-btn, .font-size-btn, .font-btn')) {
-                    setTimeout(closeAllDropdowns, 120);
+                    clearTimeout(closeTimeout);
+                    closeAllDropdowns();
                 }
             });
         });
@@ -2888,7 +3571,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             e.stopPropagation();
             const theme = btn.getAttribute('data-theme') || '';
             applyThemeClass(theme);
-            localStorage.setItem('quickpad_theme', theme);
+            safeStorageSet('quickpad_theme', theme);
             showToast("Theme updated", 'info');
         });
     });
@@ -2896,8 +3579,18 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     if (bgColorPicker) {
         if (customBgColor) bgColorPicker.value = customBgColor;
         bgColorPicker.addEventListener('input', (e) => {
-            document.body.style.backgroundColor = e.target.value;
-            localStorage.setItem('quickpad_bg', e.target.value);
+            applyCustomBgColor(e.target.value);
+            safeStorageSet('quickpad_bg', e.target.value);
+        });
+    }
+    const bgColorResetBtn = document.getElementById('bg-color-reset-btn');
+    if (bgColorResetBtn) {
+        bgColorResetBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            safeStorageRemove('quickpad_bg');
+            if (bgColorPicker) bgColorPicker.value = '#0b0f19';
+            applyCustomBgColor('');
+            showToast("Background reset to default", 'info');
         });
     }
 
@@ -2917,11 +3610,17 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (fontSansBtn) fontSansBtn.classList.toggle('active', family === 'sans');
         if (fontSerifBtn) fontSerifBtn.classList.toggle('active', family === 'serif');
 
-        localStorage.setItem('quickpad_font_family', family);
-        localStorage.setItem('quickpad_font_size', size);
+        safeStorageSet('quickpad_font_family', family);
+        safeStorageSet('quickpad_font_size', String(size));
 
         if (typeof updateAllVisiblePeerCursors === 'function') {
             updateAllVisiblePeerCursors();
+        }
+        if (typeof scheduleFocusDimmingUpdate === 'function') {
+            scheduleFocusDimmingUpdate();
+        }
+        if (typeof isTypewriterMode !== 'undefined' && isTypewriterMode && typeof centerCurrentEditorLine === 'function') {
+            centerCurrentEditorLine();
         }
     }
 
@@ -2933,15 +3632,159 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     if (fontIncBtn) fontIncBtn.addEventListener('click', () => { if (currentFontSize < 32) applyTypography(currentFontFamily, currentFontSize + 2); });
     if (fontDecBtn) fontDecBtn.addEventListener('click', () => { if (currentFontSize > 12) applyTypography(currentFontFamily, currentFontSize - 2); });
 
-    // --- Markdown Setup & Syntax Highlighting ---
+    // --- Markdown Setup, Strict DOMPurify CSS Hook & Mermaid Security Init ---
     if (typeof marked !== 'undefined') {
         marked.setOptions({ breaks: true, gfm: true });
     }
 
+    let mermaidInitialized = false;
+    let mermaidRenderSeq = 0;
+    let mermaidLoading = null;
+
+    // Heavy, rarely used libraries stay off the critical path and are fetched on demand.
+    const lazyScripts = Object.create(null);
+    function loadScriptOnce(src) {
+        if (lazyScripts[src]) return lazyScripts[src];
+        lazyScripts[src] = new Promise((resolve, reject) => {
+            const el = document.createElement('script');
+            el.src = src;
+            el.async = true;
+            // Pin the same hashes as boot-vendor.js (empty map on file://, where Chromium cannot verify).
+            const sri = window.QP_VENDOR_SRI && window.QP_VENDOR_SRI[src];
+            if (sri) el.integrity = sri;
+            el.onload = () => resolve(true);
+            el.onerror = () => { delete lazyScripts[src]; reject(new Error('Failed to load ' + src)); };
+            document.head.appendChild(el);
+        });
+        return lazyScripts[src];
+    }
+    function ensureMermaidInitialized() {
+        if (!mermaidInitialized && typeof mermaid !== 'undefined') {
+            try {
+                mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'strict', suppressErrorRendering: true });
+                mermaidInitialized = true;
+            } catch (e) {}
+        }
+    }
+
+    // Restrict inline `style` attributes in Markdown preview strictly to safe highlight & poll bar properties
+    if (typeof DOMPurify !== 'undefined' && typeof DOMPurify.addHook === 'function') {
+        DOMPurify.addHook('uponSanitizeAttribute', (node, data) => {
+            if (data.attrName !== 'style') return;
+            const rawStyle = data.attrValue || '';
+            const safeDecls = [];
+            rawStyle.split(';').forEach((decl) => {
+                const idx = decl.indexOf(':');
+                if (idx === -1) return;
+                const prop = decl.slice(0, idx).trim().toLowerCase();
+                const val = decl.slice(idx + 1).trim();
+                if (!val || /url\s*\(|expression|javascript|import|@|behavior/i.test(val)) return;
+                if ((prop === 'background-color' || prop === 'color') && /^(#[0-9a-fA-F]{3,8}|rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+(?:\s*,\s*[\d.]+)?\s*\))$/.test(val)) {
+                    safeDecls.push(`${prop}: ${val}`);
+                } else if ((prop === 'padding' || prop === 'border-radius') && /^[\d.\spxrem%]+$/i.test(val)) {
+                    safeDecls.push(`${prop}: ${val}`);
+                } else if (prop === 'width' && /^\d{1,3}(?:\.\d+)?%$/.test(val) && node.classList && node.classList.contains('poll-bar-fill')) {
+                    safeDecls.push(`width: ${val}`);
+                }
+            });
+            if (safeDecls.length > 0) {
+                data.attrValue = safeDecls.join('; ');
+            } else {
+                data.keepAttr = false;
+            }
+        });
+    }
+
+    function sanitizeRenderedMarkdown(parsedHtml, rawFallbackText) {
+        if (typeof DOMPurify === 'undefined') {
+            // Fail closed: never inject unsanitized HTML when DOMPurify is unavailable
+            return `<div style="white-space: pre-wrap; font-family: var(--editor-font); color: var(--text-color);">${escapeHtml(rawFallbackText || '')}</div>`;
+        }
+        return DOMPurify.sanitize(parsedHtml, {
+            ADD_TAGS: ['mark', 'input'],
+            ADD_ATTR: ['style', 'class', 'type', 'checked', 'disabled', 'data-poll-id', 'data-opt-idx']
+        });
+    }
+
+    function renderMermaidAndKatex(targetContainer) {
+        if (!targetContainer) return;
+        const myRenderSeq = ++mermaidRenderSeq;
+        targetContainer.dataset.mermaidRenderSeq = String(myRenderSeq);
+
+        // Mermaid is ~3 MB; load it only when a diagram is actually present.
+        if (typeof mermaid === 'undefined' && targetContainer.querySelector('pre code.language-mermaid') && !mermaidLoading) {
+            mermaidLoading = loadScriptOnce('vendor/mermaid.min.js')
+                .then(() => { ensureMermaidInitialized(); mermaidLoading = null; renderMermaidAndKatex(targetContainer); })
+                .catch(() => { mermaidLoading = null; });
+        }
+
+        if (typeof hljs !== 'undefined') {
+            try {
+                targetContainer.querySelectorAll('pre code').forEach((block) => {
+                    if (!block.classList.contains('language-mermaid')) {
+                        try { hljs.highlightElement(block); } catch (e) {}
+                    }
+                });
+            } catch (e) {}
+        }
+
+        if (typeof mermaid !== 'undefined') {
+            ensureMermaidInitialized();
+            try {
+                targetContainer.querySelectorAll('pre code.language-mermaid').forEach((block, idx) => {
+                    const pre = block.parentElement;
+                    const code = block.textContent;
+                    const container = document.createElement('div');
+                    container.className = 'mermaid';
+                    const renderSvgId = `mermaid-svg-${myRenderSeq}-${idx}`;
+                    try {
+                        mermaid.render(renderSvgId, code).then(res => {
+                            if (targetContainer.dataset.mermaidRenderSeq !== String(myRenderSeq) || !container.isConnected) return;
+                            const cleanSvg = (typeof DOMPurify !== 'undefined')
+                                ? DOMPurify.sanitize(res.svg, { USE_PROFILES: { svg: true, svgFilters: true } })
+                                : '';
+                            if (cleanSvg) {
+                                container.innerHTML = cleanSvg;
+                            } else {
+                                container.textContent = code;
+                            }
+                        }).catch(err => {
+                            if (container.isConnected) {
+                                container.innerHTML = `<span style="color:#ff0055;font-size:0.8rem;font-family:monospace;">[Mermaid Diagram Error: ${escapeHtml(err.message || 'Syntax Error')}]</span>`;
+                            }
+                            const errEl = document.getElementById('d' + renderSvgId);
+                            if (errEl) errEl.remove();
+                        });
+                    } catch(err) {
+                        container.innerText = code;
+                        const errEl = document.getElementById('d' + renderSvgId);
+                        if (errEl) errEl.remove();
+                    }
+                    if (pre && pre.parentNode) pre.parentNode.replaceChild(container, pre);
+                });
+            } catch(e) {}
+        }
+
+        if (typeof renderMathInElement !== 'undefined') {
+            try {
+                renderMathInElement(targetContainer, {
+                    delimiters: [
+                        { left: '$$', right: '$$', display: true },
+                        { left: '$', right: '$', display: false },
+                        { left: '\\(', right: '\\)', display: false },
+                        { left: '\\[', right: '\\]', display: true }
+                    ],
+                    throwOnError: false
+                });
+            } catch(e) {}
+        }
+    }
+
     // --- Interactive Markdown Polls Engine ---
-    function generatePollId(question) {
+    function generatePollId(question, tabId = '') {
         let hash = 0;
-        const str = question.trim().toLowerCase();
+        const scope = tabId ? `${tabId}::` : '';
+        const str = scope + question.trim().toLowerCase();
         for (let i = 0; i < str.length; i++) {
             hash = ((hash << 5) - hash) + str.charCodeAt(i);
             hash |= 0;
@@ -2951,6 +3794,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     function replaceOutsideCodeBlocks(text, replacerFn) {
         if (!text) return '';
+        if (typeof replacerFn !== 'function') return text;
         const parts = text.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
         for (let i = 0; i < parts.length; i += 2) {
             parts[i] = replacerFn(parts[i]);
@@ -2958,16 +3802,19 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         return parts.join('');
     }
 
-    function processPollMarkup(text) {
+    function processPollMarkup(text, tabId = activeTabId) {
         if (!text) return '';
         return replaceOutsideCodeBlocks(text, (segment) => {
             return segment.replace(/\[poll:\s*([^\|\]]+)((?:\|[^\|\]]+)+)\]/g, (match, q, rawOptions) => {
                 const question = q.trim();
-                const pollId = generatePollId(question);
+                const pollId = generatePollId(question, tabId || '');
+                // Also fall back to legacy unscoped poll ID if votes already exist there
+                const legacyId = generatePollId(question, '');
+                const resolvedId = workspacePolls[pollId] ? pollId : (workspacePolls[legacyId] ? legacyId : pollId);
                 const options = rawOptions.split('|').map(o => o.trim()).filter(Boolean);
                 if (options.length === 0) return match;
 
-                const pollData = workspacePolls[pollId] || { options: {} };
+                const pollData = workspacePolls[resolvedId] || { options: {} };
                 let totalVotes = 0;
                 const optionCounts = options.map((opt, idx) => {
                     const voters = (pollData.options && pollData.options[idx]) ? pollData.options[idx] : [];
@@ -2982,10 +3829,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     const voters = (pollData.options && pollData.options[idx]) ? pollData.options[idx] : [];
                     const hasVoted = voters.includes(myDeviceId);
 
-                    optionsHtml += `<div class="poll-option-row ${hasVoted ? 'voted' : ''}" data-poll-id="${pollId}" data-opt-idx="${idx}"><div class="poll-bar-fill" style="width: ${pct}%"></div><div class="poll-option-content"><span class="poll-option-text"><span class="poll-check-icon">✓</span><span>${escapeHtml(opt)}</span></span><span class="poll-stats">${count} (${pct}%)</span></div></div>`;
+                    optionsHtml += `<div class="poll-option-row ${hasVoted ? 'voted' : ''}" data-poll-id="${resolvedId}" data-opt-idx="${idx}"><div class="poll-bar-fill" style="width: ${pct}%"></div><div class="poll-option-content"><span class="poll-option-text"><span class="poll-check-icon">✓</span><span>${escapeHtml(opt)}</span></span><span class="poll-stats">${count} (${pct}%)</span></div></div>`;
                 });
 
-                return `<div class="cyber-poll-card" data-poll-id="${pollId}"><div class="cyber-poll-header"><span class="cyber-poll-title">📊 ${escapeHtml(question)}</span><span class="cyber-poll-badge">LIVE POLL</span></div><div class="cyber-poll-options">${optionsHtml}</div><div class="cyber-poll-footer"><span>Total: ${totalVotes} ${totalVotes === 1 ? 'vote' : 'votes'}</span><span>Click option to vote / unvote</span></div></div>`;
+                return `\n\n<div class="cyber-poll-card" data-poll-id="${resolvedId}"><div class="cyber-poll-header"><span class="cyber-poll-title">📊 ${escapeHtml(question)}</span><span class="cyber-poll-badge">LIVE POLL</span></div><div class="cyber-poll-options">${optionsHtml}</div><div class="cyber-poll-footer"><span>Total: ${totalVotes} ${totalVotes === 1 ? 'vote' : 'votes'}</span><span>Click option to vote / unvote</span></div></div>\n\n`;
             });
         });
     }
@@ -2995,27 +3842,24 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         targetContainer.querySelectorAll('.poll-option-row').forEach(row => {
             row.addEventListener('click', (e) => {
                 e.stopPropagation();
-                if (isReadOnly || isBurnMode) {
+                if (isReadOnly || isBurnMode || isDuressUnlocked) {
                     showToast("Read-only mode: voting disabled", 'info');
                     return;
                 }
                 const pollId = row.getAttribute('data-poll-id');
-                const optIdx = parseInt(row.getAttribute('data-opt-idx'));
+                const optIdx = parseInt(row.getAttribute('data-opt-idx'), 10);
                 if (!pollId || isNaN(optIdx)) return;
 
                 if (!workspacePolls[pollId]) workspacePolls[pollId] = { options: {} };
                 if (!workspacePolls[pollId].options) workspacePolls[pollId].options = {};
 
-                // Check if user already voted for this option
                 const currentVoters = workspacePolls[pollId].options[optIdx] || [];
                 const alreadyVotedThis = currentVoters.includes(myDeviceId);
 
-                // Clear my vote from all options in this poll
                 for (let o in workspacePolls[pollId].options) {
                     workspacePolls[pollId].options[o] = (workspacePolls[pollId].options[o] || []).filter(id => id !== myDeviceId);
                 }
 
-                // If not already voted this option, add vote
                 if (!alreadyVotedThis) {
                     if (!workspacePolls[pollId].options[optIdx]) workspacePolls[pollId].options[optIdx] = [];
                     workspacePolls[pollId].options[optIdx].push(myDeviceId);
@@ -3025,6 +3869,11 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 }
 
                 isPollsDirty = true;
+                broadcastLocalSync({
+                    type: 'polls_update',
+                    polls: workspacePolls,
+                    senderId: myDeviceId
+                });
                 updatePreview();
                 if (multiNoteMode === 2 && multiPanePreviews.pane2) {
                     updateMultiPanePreview(2);
@@ -3036,7 +3885,24 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     function updateViewVisibility() {
         if (!editor || !preview) return;
-        const isDrawTab = activeTabId && tabsData[activeTabId] && tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw');
+        const activeTab = activeTabId ? tabsData[activeTabId] : null;
+        const isLockedSecret = !!(activeTab && activeTab.is_secret && !activeTab.secret_pass);
+        const isDrawTab = !!(activeTab && activeTab.name && activeTab.name.endsWith('.draw'));
+
+        if (isLockedSecret) {
+            editor.classList.add('hidden');
+            editor.style.display = 'none';
+            preview.classList.add('hidden');
+            preview.style.display = 'none';
+            if (canvasContainer) canvasContainer.classList.add('hidden');
+            if (editorMirror) editorMirror.style.display = 'none';
+            if (typeof scheduleFocusDimmingUpdate === 'function') scheduleFocusDimmingUpdate();
+            return;
+        }
+
+        if (canvasContainer) {
+            canvasContainer.classList.toggle('hidden', !isDrawTab);
+        }
 
         if (isDrawTab) {
             editor.classList.add('hidden');
@@ -3044,6 +3910,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             preview.classList.add('hidden');
             preview.style.display = 'none';
             if (editorMirror) editorMirror.style.display = 'none';
+            if (typeof scheduleFocusDimmingUpdate === 'function') scheduleFocusDimmingUpdate();
             return;
         }
 
@@ -3071,29 +3938,30 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             preview.style.display = 'none';
             if (editorMirror) editorMirror.style.display = '';
         }
+        if (typeof scheduleFocusDimmingUpdate === 'function') scheduleFocusDimmingUpdate();
     }
 
     function updatePreview() {
         if (!isMarkdown && !isSplitMode) return;
         if (!preview || !editor) return;
+        const activeTab = activeTabId ? tabsData[activeTabId] : null;
+        if (activeTab && activeTab.is_secret && !activeTab.secret_pass) return;
         
         const rawContent = (glitchInterval ? currentGlitchOriginal : editor.value) || '';
 
-        // Fallback if marked library failed to load or is unavailable
         if (typeof marked === 'undefined') {
-            console.warn("Marked.js is not loaded. Displaying formatted text fallback.");
             preview.innerHTML = `<div style="white-space: pre-wrap; font-family: var(--editor-font); color: var(--text-color);">${escapeHtml(rawContent)}</div>`;
             return;
         }
 
         try {
-            // 1. Pre-process poll syntax into cyber poll cards & markdown highlights (skipping code blocks)
-            let processedContent = typeof processPollMarkup === 'function' ? processPollMarkup(rawContent) : rawContent;
-            processedContent = replaceOutsideCodeBlocks(processedContent, (segment) => {
+            // 1. Apply ==highlight== BEFORE poll HTML injection so `==` inside poll options never corrupts poll DOM
+            let processedContent = replaceOutsideCodeBlocks(rawContent, (segment) => {
                 return segment.replace(/==(\S(?:[^=\n\r]*?\S)?)==/g, '<mark class="hl-yellow">$1</mark>');
             });
+            processedContent = typeof processPollMarkup === 'function' ? processPollMarkup(processedContent, activeTabId) : processedContent;
 
-            // 2. Render Markdown & sanitize (preserving mark and style attributes)
+            // 2. Render Markdown & sanitize strictly (fail closed if DOMPurify unavailable)
             let parsed = '';
             if (typeof marked.parse === 'function') {
                 parsed = marked.parse(processedContent);
@@ -3101,74 +3969,20 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 parsed = marked(processedContent);
             }
 
-            const html = typeof DOMPurify !== 'undefined' 
-                ? DOMPurify.sanitize(parsed, { ADD_TAGS: ['mark', 'svg', 'path', 'line', 'polygon', 'rect', 'circle'], ADD_ATTR: ['style', 'class', 'viewBox', 'xmlns', 'fill', 'stroke', 'stroke-width', 'data-poll-id', 'data-opt-idx'] }) 
-                : parsed;
-
+            const html = sanitizeRenderedMarkdown(parsed, rawContent);
             preview.innerHTML = html || '<p style="color: var(--text-muted); font-style: italic;">(Empty note)</p>';
         } catch (err) {
             console.error("Markdown rendering error:", err);
             preview.innerHTML = `<div style="white-space: pre-wrap; font-family: var(--editor-font); color: var(--text-color);">${escapeHtml(rawContent)}</div>`;
         }
         
-        // 3. Apply syntax highlighting to code blocks in preview
-        if (typeof hljs !== 'undefined') {
-            try {
-                preview.querySelectorAll('pre code').forEach((block) => {
-                    if (!block.classList.contains('language-mermaid')) {
-                        try { hljs.highlightElement(block); } catch (e) {}
-                    }
-                });
-            } catch (e) {}
-        }
+        // 3, 4, 5. Apply Highlight.js, Mermaid (strict + sanitized), and KaTeX
+        renderMermaidAndKatex(preview);
 
-        // 4. Render Mermaid Diagrams
-        if (typeof mermaid !== 'undefined') {
-            try {
-                mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'loose', suppressErrorRendering: true });
-                preview.querySelectorAll('pre code.language-mermaid').forEach((block, idx) => {
-                    const pre = block.parentElement;
-                    const code = block.textContent;
-                    const container = document.createElement('div');
-                    container.className = 'mermaid';
-                    const renderSvgId = 'mermaid-svg-' + Date.now() + '-' + idx;
-                    try {
-                        mermaid.render(renderSvgId, code).then(res => {
-                            container.innerHTML = res.svg;
-                        }).catch(err => {
-                            container.innerHTML = `<span style="color:#ff0055;font-size:0.8rem;font-family:monospace;">[Mermaid Diagram Error: ${escapeHtml(err.message || 'Syntax Error')}]</span>`;
-                            const errEl = document.getElementById('d' + renderSvgId);
-                            if (errEl) errEl.remove();
-                        });
-                    } catch(err) {
-                        container.innerText = code;
-                        const errEl = document.getElementById('d' + renderSvgId);
-                        if (errEl) errEl.remove();
-                    }
-                    if (pre && pre.parentNode) pre.parentNode.replaceChild(container, pre);
-                });
-            } catch(e) {}
-        }
-
-        // 5. Render KaTeX Math Equations
-        if (typeof renderMathInElement !== 'undefined') {
-            try {
-                renderMathInElement(preview, {
-                    delimiters: [
-                        { left: '$$', right: '$$', display: true },
-                        { left: '$', right: '$', display: false },
-                        { left: '\\(', right: '\\)', display: false },
-                        { left: '\\[', right: '\\]', display: true }
-                    ],
-                    throwOnError: false
-                });
-            } catch(e) {}
-        }
-
-        // 6. Wire interactive task list checkboxes
+        // 6. Wire interactive task list checkboxes (scoped strictly to list item checkboxes rendered by GFM)
         try {
-            preview.querySelectorAll('input[type="checkbox"]').forEach((checkbox, idx) => {
-                if (!isReadOnly && !isBurnMode) {
+            preview.querySelectorAll('li input[type="checkbox"]').forEach((checkbox, idx) => {
+                if (!isReadOnly && !isBurnMode && !isDuressUnlocked) {
                     checkbox.removeAttribute('disabled');
                     checkbox.addEventListener('change', (e) => {
                         toggleTaskInEditor(idx, e.target.checked);
@@ -3184,18 +3998,24 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     }
 
     function toggleTaskInEditor(taskIndex, isChecked) {
-        if (!editor || isReadOnly || isBurnMode || editor.readOnly) return;
+        if (!editor || isReadOnly || isBurnMode || isDuressUnlocked || editor.readOnly) return;
         if (glitchInterval) stopCipherGlitchAnimation();
         const lines = editor.value.split('\n');
         let currentTask = 0;
-        let inCodeBlock = false;
-        const taskRegex = /^(\s*(?:>\s*)*(?:[-*+]|\d+\.)\s+\[)[ xX](\])/;
+        let fenceMarker = null;
+        const taskRegex = /^(\s*(?:>\s*)*(?:[-*+]|\d+\.)\s+\[)[ xX](\](?:\s|$))/;
         for (let i = 0; i < lines.length; i++) {
-            if (/^\s*```/.test(lines[i])) {
-                inCodeBlock = !inCodeBlock;
+            const fenceMatch = lines[i].match(/^\s*(`{3,}|~{3,})/);
+            if (fenceMatch) {
+                const markerChar = fenceMatch[1][0];
+                const markerLen = fenceMatch[1].length;
+                const rest = lines[i].slice(fenceMatch[0].length);
+                if (!fenceMarker && markerChar === '`' && rest.includes(fenceMatch[1])) continue;
+                if (!fenceMarker) fenceMarker = { char: markerChar, len: markerLen };
+                else if (fenceMarker.char === markerChar && markerLen >= fenceMarker.len && /^\s*$/.test(rest)) fenceMarker = null;
                 continue;
             }
-            if (inCodeBlock) continue;
+            if (fenceMarker) continue;
             if (taskRegex.test(lines[i])) {
                 if (currentTask === taskIndex) {
                     lines[i] = lines[i].replace(taskRegex, `$1${isChecked ? 'x' : ' '}$2`);
@@ -3208,9 +4028,12 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (tabsData[activeTabId]) tabsData[activeTabId].content = editor.value;
         tabsContentDirty = true;
         dirtyTabIds.add(activeTabId);
-        if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId && multiPane2Editor && multiPane2Editor.value !== editor.value) {
-            multiPane2Editor.value = editor.value;
-            if (multiPanePreviews.pane2) updateMultiPanePreview(2);
+        if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId && multiPane2Editor) {
+            if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
+            if (multiPane2Editor.value !== editor.value) {
+                multiPane2Editor.value = editor.value;
+                if (multiPanePreviews.pane2) updateMultiPanePreview(2);
+            }
         }
         broadcastLocalSync({
             type: 'tab_content',
@@ -3224,27 +4047,44 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     }
 
     // --- Profile & Presence Header Helpers ---
-    function updateProfileUI() {
-        if (profileNameDisplay) profileNameDisplay.innerText = `${myUsername} (You)`;
-        if (profileAvatarDisplay) {
-            if (myAvatarUrl && (myAvatarUrl.startsWith('http://') || myAvatarUrl.startsWith('https://') || myAvatarUrl.startsWith('data:'))) {
-                profileAvatarDisplay.innerHTML = `<img src="${escapeHtml(myAvatarUrl)}" alt="Avatar" style="width:100%;height:100%;object-fit:cover;border-radius:50%;" onerror="this.parentNode.innerText='👤'">`;
-            } else if (myAvatarUrl) {
-                profileAvatarDisplay.innerText = myAvatarUrl;
-            } else {
-                profileAvatarDisplay.innerText = '👤';
-            }
+    let pendingAvatarUrl = myAvatarUrl;
+
+    function isSafeImageAvatar(val) {
+        if (!val || typeof val !== 'string') return false;
+        if (/^data:image\/(png|jpeg|webp|gif);base64,/i.test(val) && val.length <= 68000) return true;
+        if (/^https?:\/\//i.test(val) && val.length <= 512) return true;
+        return false;
+    }
+
+    function renderAvatarIntoElement(el, avatarVal) {
+        if (!el) return;
+        el.textContent = '';
+        if (isSafeImageAvatar(avatarVal)) {
+            const img = document.createElement('img');
+            img.src = avatarVal;
+            img.alt = 'Avatar';
+            img.referrerPolicy = 'no-referrer';
+            img.style.cssText = 'width:100%;height:100%;object-fit:cover;border-radius:50%;display:block;';
+            img.addEventListener('error', () => {
+                if (img.parentNode) img.parentNode.textContent = '👤';
+            });
+            el.appendChild(img);
+        } else if (avatarVal && typeof avatarVal === 'string' && avatarVal.length <= 8 && !/^javascript:/i.test(avatarVal)) {
+            el.textContent = avatarVal;
+        } else {
+            el.textContent = '👤';
         }
-        if (profilePreviewName) profilePreviewName.innerText = myUsername;
-        if (profilePreviewAvatar) {
-            if (myAvatarUrl && (myAvatarUrl.startsWith('http://') || myAvatarUrl.startsWith('https://') || myAvatarUrl.startsWith('data:'))) {
-                profilePreviewAvatar.innerHTML = `<img src="${escapeHtml(myAvatarUrl)}" alt="Avatar" style="width:100%;height:100%;object-fit:cover;border-radius:50%;" onerror="this.parentNode.innerText='👤'">`;
-            } else if (myAvatarUrl) {
-                profilePreviewAvatar.innerText = myAvatarUrl;
-            } else {
-                profilePreviewAvatar.innerText = '👤';
-            }
+    }
+
+    function updateProfileUI(previewOnly = false) {
+        if (!previewOnly) {
+            if (profileNameDisplay) profileNameDisplay.innerText = `${myUsername} (You)`;
+            renderAvatarIntoElement(profileAvatarDisplay, myAvatarUrl);
         }
+        const previewAvatar = previewOnly ? pendingAvatarUrl : myAvatarUrl;
+        const previewName = previewOnly && profileNameInput ? (profileNameInput.value.trim() || myUsername) : myUsername;
+        if (profilePreviewName) profilePreviewName.innerText = previewName;
+        renderAvatarIntoElement(profilePreviewAvatar, previewAvatar);
     }
 
     // --- Avatar Photo Upload & Processing ---
@@ -3254,6 +4094,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             return;
         }
         const reader = new FileReader();
+        reader.onerror = () => showToast("Failed to read image file", 'error');
         reader.onload = (e) => {
             const img = new Image();
             img.onload = () => {
@@ -3263,16 +4104,17 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 canvas.width = size;
                 canvas.height = size;
                 const ctx = canvas.getContext('2d');
+                ctx.fillStyle = '#0b0f19';
+                ctx.fillRect(0, 0, size, size);
                 
                 const minDim = Math.min(img.width, img.height);
                 const sx = (img.width - minDim) / 2;
                 const sy = (img.height - minDim) / 2;
                 ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, size, size);
                 
-                const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
-                myAvatarUrl = dataUrl;
+                pendingAvatarUrl = canvas.toDataURL('image/jpeg', 0.85);
                 if (profileAvatarInput) profileAvatarInput.value = '';
-                updateProfileUI();
+                updateProfileUI(true);
                 if (profileAvatarClearBtn) profileAvatarClearBtn.classList.remove('hidden');
                 showToast("Photo selected! Click 'Save Profile' to apply.", 'success');
             };
@@ -3301,12 +4143,12 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     if (profileAvatarClearBtn) {
         profileAvatarClearBtn.addEventListener('click', () => {
-            myAvatarUrl = '';
+            pendingAvatarUrl = '';
             if (profileAvatarInput) profileAvatarInput.value = '';
             if (profileAvatarFileInput) profileAvatarFileInput.value = '';
-            updateProfileUI();
+            updateProfileUI(true);
             profileAvatarClearBtn.classList.add('hidden');
-            showToast("Avatar reset to default", 'info');
+            showToast("Avatar cleared — click 'Save Profile' to apply.", 'info');
         });
     }
 
@@ -3343,22 +4185,22 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         btn.addEventListener('click', () => {
             const emoji = btn.getAttribute('data-avatar');
             if (profileAvatarInput) profileAvatarInput.value = '';
-            myAvatarUrl = emoji;
-            updateProfileUI();
+            pendingAvatarUrl = emoji;
+            updateProfileUI(true);
             if (profileAvatarClearBtn) profileAvatarClearBtn.classList.remove('hidden');
         });
     });
 
     if (profilePillBtn) {
         profilePillBtn.addEventListener('click', () => {
+            pendingAvatarUrl = myAvatarUrl;
             if (profileNameInput) profileNameInput.value = myUsername !== 'Anon' ? myUsername : '';
             if (profileAvatarInput) {
-                // If it's a web URL, show it; don't dump huge data URLs or emojis in url input
-                profileAvatarInput.value = (myAvatarUrl && (myAvatarUrl.startsWith('http://') || myAvatarUrl.startsWith('https://'))) ? myAvatarUrl : '';
+                profileAvatarInput.value = (myAvatarUrl && /^https?:\/\//i.test(myAvatarUrl)) ? myAvatarUrl : '';
             }
-            updateProfileUI();
+            updateProfileUI(true);
             if (profileAvatarClearBtn) {
-                profileAvatarClearBtn.classList.toggle('hidden', !myAvatarUrl);
+                profileAvatarClearBtn.classList.toggle('hidden', !pendingAvatarUrl);
             }
             if (profileModal) profileModal.classList.remove('hidden');
             if (profileNameInput) profileNameInput.focus();
@@ -3378,20 +4220,74 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             
             const inputVal = profileAvatarInput ? profileAvatarInput.value.trim() : '';
             if (inputVal) {
+                if (!/^https:\/\//i.test(inputVal)) {
+                    showToast("Avatar link must start with https://", 'error');
+                    return;
+                }
                 myAvatarUrl = inputVal;
-            } else if (myAvatarUrl && (myAvatarUrl.startsWith('http://') || myAvatarUrl.startsWith('https://'))) {
-                myAvatarUrl = '';
+            } else {
+                myAvatarUrl = pendingAvatarUrl || '';
             }
+            pendingAvatarUrl = myAvatarUrl;
             
-            localStorage.setItem('quickpad_username', myUsername);
-            localStorage.setItem('quickpad_avatar', myAvatarUrl);
+            safeStorageSet('quickpad_username', myUsername);
+            safeStorageSet('quickpad_avatar', myAvatarUrl);
             
-            updateProfileUI();
+            updateProfileUI(false);
             if (profileModal) profileModal.classList.add('hidden');
             if (!myPrivateKey) await initCrypto();
-            saveWorkspace();
+            if (typeof syncMyCursor === 'function') syncMyCursor(true);
+            if (typeof updatePresenceUI === 'function') updatePresenceUI();
             showToast("Profile updated successfully", 'success');
         });
+    }
+
+    function applyReadOnlyUI() {
+        if (editor) {
+            editor.readOnly = true;
+            editor.placeholder = "This document is in Read-Only mode.";
+        }
+        if (multiPane2Editor) multiPane2Editor.readOnly = true;
+        if (newBtn) newBtn.style.display = 'none';
+        if (timerBtn) timerBtn.style.display = 'none';
+        if (burnBtn) burnBtn.style.display = 'none';
+        if (instantBurnBtn) instantBurnBtn.style.display = 'none';
+        if (addTabBtn) addTabBtn.style.display = 'none';
+        if (deleteTabMenuBtn) deleteTabMenuBtn.style.display = 'none';
+        if (typeof setSaveStatus === 'function') setSaveStatus('readonly');
+    }
+
+    function enterDuressMode() {
+        isDuressUnlocked = true;
+        isReadOnly = true;
+        if (QP && typeof QP.clearCache === 'function') QP.clearCache();
+        for (const k of Object.keys(lastWireCiphertext)) delete lastWireCiphertext[k];
+        if (localSyncChannel) {
+            try { localSyncChannel.close(); } catch(e) {}
+            localSyncChannel = null;
+        }
+        if (unsubscribeWorkspace) {
+            try { unsubscribeWorkspace(); } catch(e) {}
+            unsubscribeWorkspace = null;
+        }
+        globalDms = {};
+        if (dmWindow) dmWindow.classList.add('hidden');
+        activeChatId = null;
+        applyReadOnlyUI();
+        if (tabsBar) tabsBar.classList.remove('hidden');
+        if (liveHud) liveHud.classList.remove('hidden');
+        tabsData = { 'main': { name: 'notes.txt', content: duressContent || 'Biology 101 Lecture Notes - Cell Mitosis\n\n1. Interphase\n2. Prophase\n3. Metaphase\n4. Anaphase\n5. Telophase', is_encrypted: false } };
+        tabOrder = ['main'];
+        activeTabId = 'main';
+        renderTabs();
+        if (editor) {
+            editor.value = tabsData['main'].content;
+            editor.readOnly = true;
+        }
+        updatePreview();
+        updateHUD();
+        isAppInitialized = true;
+        lastKnownHash = window.location.hash;
     }
 
     // --- App Initialization ---
@@ -3411,71 +4307,91 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             if (liveHud) liveHud.style.display = 'none';
             if (editor) editor.readOnly = true;
             await fetchBurnNote(burnToken);
+            adaptMacKeyboardBadges();
+            isAppInitialized = true;
+            lastKnownHash = window.location.hash;
+            return;
         } else {
             let rawToken = '';
             let viewParam = urlParams.get('view');
             let padParam = urlParams.get('pad');
+            const hashPart = (window.location.hash && window.location.hash.length > 1)
+                ? window.location.hash.substring(1).trim()
+                : '';
+            const isProtectedReadOnly = !!(viewParam && (urlParams.get('protected') === '1' || urlParams.get('pin') === '1'));
 
             if (viewParam) {
                 isReadOnly = true;
-                rawToken = viewParam;
-                if (!rawToken.includes('_') && window.location.hash && window.location.hash.length > 1) {
-                    rawToken = `${viewParam}_${window.location.hash.substring(1)}`;
-                }
-                if (editor) {
-                    editor.readOnly = true;
-                    editor.placeholder = "This document is in Read-Only mode.";
-                }
-                if (newBtn) newBtn.style.display = 'none';
-                if (timerBtn) timerBtn.style.display = 'none';
-                if (burnBtn) burnBtn.style.display = 'none';
-                if (instantBurnBtn) instantBurnBtn.style.display = 'none';
+                applyReadOnlyUI();
             } else if (padParam) {
                 rawToken = padParam.trim();
                 window.history.replaceState({}, '', `#${rawToken}`);
-                try { localStorage.setItem('quickpad_last_active_hash', rawToken); } catch(e){}
-            } else if (window.location.hash && window.location.hash.length > 1) {
+                safeStorageSet('quickpad_last_active_hash', rawToken);
+            } else if (hashPart) {
                 try {
-                    rawToken = decodeURIComponent(window.location.hash.substring(1)).trim();
+                    rawToken = decodeURIComponent(hashPart).trim();
                 } catch(e) {
-                    rawToken = window.location.hash.substring(1).trim();
+                    rawToken = hashPart;
                 }
-                try { localStorage.setItem('quickpad_last_active_hash', rawToken); } catch(e){}
+                safeStorageSet('quickpad_last_active_hash', rawToken);
             } else {
-                // When opened without a hash (e.g. Chrome App / PWA launch from dock or desktop),
-                // resume the user's active note from their previous session
-                let lastSavedHash = null;
-                try { lastSavedHash = localStorage.getItem('quickpad_last_active_hash'); } catch(e){}
+                // Resume the user's active note from their previous session
+                const lastSavedHash = safeStorageGet('quickpad_last_active_hash', '');
                 if (lastSavedHash && lastSavedHash.trim().length > 3) {
                     rawToken = lastSavedHash.trim();
                     window.history.replaceState({}, '', `#${rawToken}`);
                 } else {
                     rawToken = generateToken();
                     window.history.replaceState({}, '', `#${rawToken}`);
-                    try { localStorage.setItem('quickpad_last_active_hash', rawToken); } catch(e){}
+                    safeStorageSet('quickpad_last_active_hash', rawToken);
                 }
             }
 
-            const isProtectedReadOnly = viewParam && (urlParams.get('protected') === '1' || urlParams.get('pin') === '1');
-            if (isProtectedReadOnly && rawToken.includes('_')) {
-                let parts = rawToken.split('_');
-                currentToken = parts[0];
-                const encKey = parts.slice(1).join('_');
+            if (isProtectedReadOnly) {
+                // Always parse token and encrypted key cleanly (no `_` collision when hash is present)
+                let encKey = hashPart;
+                if (encKey) {
+                    currentToken = viewParam.trim();
+                } else if (viewParam.includes('_')) {
+                    const parts = viewParam.split('_');
+                    currentToken = parts[0];
+                    encKey = parts.slice(1).join('_');
+                } else {
+                    currentToken = viewParam.trim();
+                    encKey = '';
+                }
+
+                if (!encKey || typeof CryptoJS === 'undefined') {
+                    if (liveHud) liveHud.classList.remove('hidden');
+                    if (editor) {
+                        editor.value = !encKey
+                            ? "🔒 Protected Read-Only Link is missing its decryption fragment (#...). Ask the sender for the complete link."
+                            : "⚠️ Encryption library failed to load offline. Reconnect to decrypt this protected note.";
+                        editor.readOnly = true;
+                    }
+                    isAppInitialized = true;
+                    lastKnownHash = window.location.hash;
+                    adaptMacKeyboardBadges();
+                    return;
+                }
+
                 let unlocked = false;
                 while (!unlocked) {
-                    const enteredPass = await showCustomPrompt("🔐 Protected Read-Only Note", "This document is password protected. Enter passcode to decrypt:");
+                    const enteredPass = await showCustomPrompt("🔐 Protected Read-Only Note", "This document is password protected. Enter passcode to decrypt:", "", { password: true });
                     if (!enteredPass) {
                         showToast("Passcode required to view note.", "error");
                         break;
                     }
-                    if (duressPin && enteredPass.trim() === duressPin.trim()) {
-                        isDuressUnlocked = true;
-                        isReadOnly = true;
-                        unlocked = true;
-                        break;
+                    if (verifyDuressPin(enteredPass)) {
+                        enterDuressMode();
+                        adaptMacKeyboardBadges();
+                        return;
                     }
                     try {
-                        const dec = CryptoJS.AES.decrypt(decodeURIComponent(encKey), enteredPass.trim()).toString(CryptoJS.enc.Utf8);
+                        const rawEncKey = decodeURIComponent(encKey);
+                        const dec = (QP && QP.isPassphraseEnvelope(rawEncKey))
+                            ? await QP.openPass(rawEncKey, enteredPass.trim())
+                            : CryptoJS.AES.decrypt(rawEncKey, enteredPass.trim()).toString(CryptoJS.enc.Utf8);
                         if (dec && dec.length > 0) {
                             urlKey = dec;
                             vaultPassword = dec;
@@ -3488,30 +4404,33 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         showToast("Incorrect passcode. Try again.", "error");
                     }
                 }
-                if (isDuressUnlocked) {
-                    if (tabsBar) tabsBar.classList.remove('hidden');
-                    if (liveHud) liveHud.classList.remove('hidden');
-                    tabsData = { 'main': { name: 'notes.txt', content: duressContent || 'Biology 101 Lecture Notes - Cell Mitosis\n\n1. Interphase\n2. Prophase\n3. Metaphase\n4. Anaphase\n5. Telophase', is_encrypted: false } };
-                    tabOrder = ['main'];
-                    activeTabId = 'main';
-                    renderTabs();
-                    if (editor) {
-                        editor.value = tabsData['main'].content;
-                        editor.readOnly = true;
-                    }
-                    updatePreview();
-                    updateHUD();
-                    isAppInitialized = true;
-                    return;
-                }
                 if (!unlocked) {
                     if (liveHud) liveHud.classList.remove('hidden');
                     if (editor) {
-                        editor.value = "🔒 Protected Read-Only Note — Passcode required to decrypt.";
+                        editor.value = "🔒 Protected Read-Only Note — Refresh the page to enter the passcode.";
                         editor.readOnly = true;
                     }
                     isAppInitialized = true;
+                    lastKnownHash = window.location.hash;
+                    adaptMacKeyboardBadges();
                     return;
+                }
+            } else if (viewParam) {
+                if (hashPart) {
+                    currentToken = viewParam.trim();
+                    try { urlKey = decodeURIComponent(hashPart); } catch(e) { urlKey = hashPart; }
+                    vaultPassword = urlKey;
+                } else if (viewParam.includes('_')) {
+                    const parts = viewParam.split('_');
+                    currentToken = parts[0];
+                    urlKey = parts.slice(1).join('_');
+                    vaultPassword = urlKey;
+                } else {
+                    currentToken = viewParam.trim();
+                    urlKey = null;
+                    if (typeof CryptoJS !== 'undefined' && currentToken) {
+                        vaultPassword = CryptoJS.SHA256('qp_vault_' + currentToken).toString().substring(0, 24);
+                    }
                 }
             } else if (rawToken.includes('_')) {
                 let parts = rawToken.split('_');
@@ -3526,38 +4445,42 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 }
             }
 
-            // Fresh workspaces start clean & blank. Example guide can be opened via Settings, File menu, or Command Palette.
-
             await initCrypto();
             if (tabsBar) tabsBar.classList.remove('hidden');
             if (liveHud) liveHud.classList.remove('hidden');
             if (currentToken) {
-                try {
-                    const cachedTabs = localStorage.getItem('quickpad_cached_tabs_' + currentToken);
-                    if (cachedTabs) {
-                        const parsedTabs = JSON.parse(cachedTabs);
-                        if (parsedTabs && typeof parsedTabs === 'object' && Object.keys(parsedTabs).length > 0) {
-                            tabsData = parsedTabs;
-                            const savedActive = localStorage.getItem('quickpad_active_tab_' + currentToken);
-                            if (savedActive && tabsData[savedActive]) {
-                                activeTabId = savedActive;
-                            }
-                            upgradeExistingGuideTabs();
-                            if (editor && tabsData[activeTabId]) {
-                                editor.value = tabsData[activeTabId].content || '';
+                // Never load localStorage cache in Read-Only mode (prevents bypassing Protected Read-Only links on shared devices)
+                if (!isReadOnly) {
+                    const cachedTabsKey = 'quickpad_cached_tabs_' + currentToken;
+                    const cachedTabsRaw = safeStorageGet(cachedTabsKey, null);
+                    const parsedTabs = deserializeTabsFromLocalCache(cachedTabsRaw, cachedTabsKey);
+                    if (parsedTabs && typeof parsedTabs === 'object' && Object.keys(parsedTabs).length > 0) {
+                        tabsData = parsedTabs;
+                        // Seed lastSyncedServerTabs from cache so local deletions before first snapshot are preserved
+                        for (const tid in tabsData) {
+                            if (tabsData[tid] && !tabsData[tid].is_secret) {
+                                lastSyncedServerTabs[tid] = { content: tabsData[tid].content || '' };
                             }
                         }
-                    }
-                } catch(e){}
-                try {
-                    const savedOrder = localStorage.getItem('quickpad_tab_order_' + currentToken);
-                    if (savedOrder) {
-                        const parsed = JSON.parse(savedOrder);
-                        if (Array.isArray(parsed) && parsed.length > 0) {
-                            tabOrder = parsed;
+                        const savedActive = safeStorageGet('quickpad_active_tab_' + currentToken, null);
+                        if (savedActive && tabsData[savedActive]) {
+                            activeTabId = savedActive;
+                        }
+                        upgradeExistingGuideTabs();
+                        if (editor && tabsData[activeTabId] && !(tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw'))) {
+                            editor.value = tabsData[activeTabId].content || '';
                         }
                     }
-                } catch(e){}
+                    try {
+                        const savedOrder = safeStorageGet('quickpad_tab_order_' + currentToken, null);
+                        if (savedOrder) {
+                            const parsed = JSON.parse(savedOrder);
+                            if (Array.isArray(parsed) && parsed.length > 0) {
+                                tabOrder = parsed;
+                            }
+                        }
+                    } catch(e){}
+                }
                 ensureTabOrder();
                 if (!tabsData[activeTabId]) {
                     activeTabId = tabOrder[0] || Object.keys(tabsData)[0] || 'main';
@@ -3565,12 +4488,12 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 if (tabsData[activeTabId]) {
                     switchTab(activeTabId, true);
                 }
-                try {
-                    const savedMulti = localStorage.getItem('quickpad_multi_note_' + currentToken);
-                    if (savedMulti && savedMulti === '2') {
+                if (!isReadOnly) {
+                    const savedMulti = safeStorageGet('quickpad_multi_note_' + currentToken, null);
+                    if (savedMulti === '2') {
                         setTimeout(() => setMultiNoteLayout(2), 100);
                     }
-                } catch(e){}
+                }
             }
             renderTabs();
             initBroadcastSync(currentToken);
@@ -3592,74 +4515,68 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         initCardExporter();
         initSharePassProtection();
         adaptMacKeyboardBadges();
+        if (isReadOnly) setSaveStatus('readonly');
+
+        // Mark initialized synchronously right after history.replaceState settles
+        lastKnownHash = window.location.hash;
+        isAppInitialized = true;
     }
 
     function initHorizontalScrollbars() {
-        const scrollContainers = [
-            document.getElementById('app-header'),
-            document.getElementById('live-hud'),
-            document.getElementById('tabs-bar')
-        ].filter(Boolean);
+        const liveHudEl = document.getElementById('live-hud');
+        if (!liveHudEl) return;
 
-        scrollContainers.forEach(container => {
-            let isDown = false;
-            let startX = 0;
-            let scrollLeft = 0;
+        let isDown = false;
+        let startX = 0;
+        let scrollLeft = 0;
 
-            container.addEventListener('mousedown', (e) => {
-                if (e.target.closest('button, input, select, a, .flare-btn, .dropdown-group, .tab')) return;
-                if (container.id === 'app-header' && e.target.closest('#tabs-bar')) return;
-                isDown = true;
-                startX = e.pageX - container.offsetLeft;
-                scrollLeft = container.scrollLeft;
-                container.style.cursor = 'grab';
-            });
-
-            window.addEventListener('mouseup', () => {
-                if (isDown) {
-                    isDown = false;
-                    container.style.cursor = '';
-                }
-            });
-
-            window.addEventListener('mousemove', (e) => {
-                if (!isDown) return;
-                e.preventDefault();
-                const x = e.pageX - container.offsetLeft;
-                const walk = (x - startX) * 1.5;
-                container.scrollLeft = scrollLeft - walk;
-            });
+        liveHudEl.addEventListener('mousedown', (e) => {
+            if (e.target.closest('button, input, select, a, .flare-btn, .dropdown-group, .peer-avatar-wrapper')) return;
+            isDown = true;
+            startX = e.pageX - liveHudEl.offsetLeft;
+            scrollLeft = liveHudEl.scrollLeft;
+            liveHudEl.style.cursor = 'grab';
         });
 
-        setTimeout(() => {
-            isAppInitialized = true;
-            lastKnownHash = window.location.hash;
-        }, 500);
+        window.addEventListener('mouseup', () => {
+            if (isDown) {
+                isDown = false;
+                liveHudEl.style.cursor = '';
+            }
+        });
+
+        window.addEventListener('mousemove', (e) => {
+            if (!isDown) return;
+            e.preventDefault();
+            const x = e.pageX - liveHudEl.offsetLeft;
+            const walk = (x - startX) * 1.5;
+            liveHudEl.scrollLeft = scrollLeft - walk;
+        });
     }
 
     function generateToken() { 
-        return Math.random().toString(36).substring(2, 12) + '_' + Math.random().toString(36).substring(2, 12) + Math.random().toString(36).substring(2, 12); 
+        return generateCryptoRandom(12) + '_' + generateCryptoRandom(28);
     }
 
     function createNewWorkspace() {
-        try { localStorage.removeItem('quickpad_last_active_hash'); } catch(e){}
+        safeStorageRemove('quickpad_last_active_hash');
         const freshToken = generateToken();
-        try { localStorage.setItem('quickpad_last_active_hash', freshToken); } catch(e){}
-        window.location.href = window.location.origin + window.location.pathname + '#' + freshToken;
+        safeStorageSet('quickpad_last_active_hash', freshToken);
+        window.location.href = getAppBaseUrl() + '#' + freshToken;
     }
     window.createNewWorkspace = createNewWorkspace;
 
     // --- Local Multi-Tab Real-Time Sync Engine (BroadcastChannel) ---
     function initBroadcastSync(token) {
-        if (!token || typeof BroadcastChannel === 'undefined') return;
+        if (!token || typeof BroadcastChannel === 'undefined' || isDuressUnlocked || isBurnMode) return;
         try {
             if (localSyncChannel) {
                 try { localSyncChannel.close(); } catch(e) {}
             }
             localSyncChannel = new BroadcastChannel('quickpad_tabsync_' + token);
-            localSyncChannel.onmessage = (event) => {
+            localSyncChannel.onmessage = async (event) => {
                 const data = event.data;
-                if (!data || data.senderTabInstance === myTabInstanceId) return;
+                if (!data || data.senderTabInstance === myTabInstanceId || isDuressUnlocked || isBurnMode) return;
 
                 try {
                     if (data.type === 'tab_content') {
@@ -3671,233 +4588,272 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             if (data.senderId !== myDeviceId) {
                                 triggerTabRemoteActivity(data.tid, data.senderId, (peerCursorsData[data.senderId] ? peerCursorsData[data.senderId].name : null));
                             }
-                            if (isTypingInTab(data.tid)) {
-                                lastSyncedServerTabs[data.tid] = { content: data.content };
-                                return;
+                            const isDraw = !!(tabsData[data.tid].name && tabsData[data.tid].name.endsWith('.draw'));
+                            let incomingContent = data.content || '';
+                            if (!isDraw && (isTypingInTab(data.tid) || dirtyTabIds.has(data.tid))) {
+                                const base = (lastSyncedServerTabs[data.tid] && lastSyncedServerTabs[data.tid].content) || '';
+                                const localStr = tabsData[data.tid].content || '';
+                                if (localStr !== incomingContent) {
+                                    const mergedRes = mergeConcurrentEdits(base, localStr, incomingContent, editor ? editor.selectionStart : 0);
+                                    incomingContent = mergedRes.text;
+                                }
+                            } else {
+                                dirtyTabIds.delete(data.tid);
                             }
-                            tabsData[data.tid].content = data.content;
+                            tabsData[data.tid].content = incomingContent;
                             lastSavedTabsJSON = JSON.stringify(tabsData);
-                            lastSyncedServerTabs[data.tid] = { content: data.content };
-                            dirtyTabIds.delete(data.tid);
-                            try { localStorage.setItem('quickpad_cached_tabs_' + token, serializeTabsForLocalCache(tabsData)); } catch(e) {}
+                            if (!isTypingInTab(data.tid)) {
+                                lastSyncedServerTabs[data.tid] = { content: incomingContent };
+                            }
+                            if (!isReadOnly) {
+                                await persistTabsCache(token);
+                            }
                             if (data.tid === activeTabId) {
                                 const isFocused = (document.activeElement === editor);
-                                if (!isTypingInTab(data.tid) || !isFocused) {
-                                    const isDraw = tabsData[data.tid].name && tabsData[data.tid].name.endsWith('.draw');
-                                    if (isDraw) {
-                                        if (typeof wbIsDrawing !== 'undefined' && !wbIsDrawing) {
-                                            loadWhiteboardFromTab(data.content);
-                                        }
-                                    } else if (editor) {
-                                        if (isFocused) {
-                                            const start = editor.selectionStart;
-                                            const end = editor.selectionEnd;
-                                            editor.value = data.content;
-                                            const maxLen = editor.value.length;
-                                            editor.setSelectionRange(Math.min(start, maxLen), Math.min(end, maxLen));
-                                        } else {
-                                            editor.value = data.content;
-                                        }
-                                        updatePreview();
-                                        updateHUD();
+                                if (isDraw) {
+                                    if (typeof wbIsDrawing !== 'undefined' && !wbIsDrawing) {
+                                        loadWhiteboardFromTab(incomingContent);
                                     }
+                                } else if (editor && editor.value !== incomingContent) {
+                                    if (glitchInterval) stopCipherGlitchAnimation();
+                                    if (isFocused) {
+                                        const start = editor.selectionStart;
+                                        const end = editor.selectionEnd;
+                                        editor.value = incomingContent;
+                                        const maxLen = editor.value.length;
+                                        editor.setSelectionRange(Math.min(start, maxLen), Math.min(end, maxLen));
+                                    } else {
+                                        editor.value = incomingContent;
+                                    }
+                                    updatePreview();
+                                    updateHUD();
                                 }
                             }
 
                             // Secondary Editor (Pane 2)
                             if (multiNoteMode === 2 && multiPaneTabs.pane2 === data.tid && multiPane2Editor) {
-                                const isP2Focused = (document.activeElement === multiPane2Editor);
-                                if (!isTypingInTab(data.tid) || !isP2Focused) {
+                                if (isDraw) {
+                                    loadMultiPaneContent(2);
+                                } else if (multiPane2Editor.value !== incomingContent) {
+                                    if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
+                                    const isP2Focused = (document.activeElement === multiPane2Editor);
                                     if (isP2Focused) {
                                         const start = multiPane2Editor.selectionStart;
                                         const end = multiPane2Editor.selectionEnd;
-                                        multiPane2Editor.value = data.content;
+                                        multiPane2Editor.value = incomingContent;
                                         const maxLen = multiPane2Editor.value.length;
                                         multiPane2Editor.setSelectionRange(Math.min(start, maxLen), Math.min(end, maxLen));
                                     } else {
-                                        multiPane2Editor.value = data.content;
+                                        multiPane2Editor.value = incomingContent;
                                     }
                                     if (multiPanePreviews.pane2) updateMultiPanePreview(2);
                                 }
                             }
                         }
                     } else if (data.type === 'tabs_structure') {
-                    if (data.tabs) {
-                        if (data.tab_order && Array.isArray(data.tab_order) && data.tab_order.length > 0) {
-                            tabOrder = data.tab_order;
-                        }
-                        for (let tid in data.tabs) {
-                            if (!tabsData[tid]) {
-                                tabsData[tid] = data.tabs[tid];
-                            } else {
-                                tabsData[tid].name = data.tabs[tid].name;
-                                if (!dirtyTabIds.has(tid) && typeof data.tabs[tid].content === 'string') {
-                                    if (!data.tabs[tid].is_secret || tabsData[tid].secret_pass) {
-                                        tabsData[tid].content = data.tabs[tid].content;
+                        if (data.tabs) {
+                            if (!isTabOrderDirty && data.tab_order && Array.isArray(data.tab_order) && data.tab_order.length > 0) {
+                                tabOrder = [...data.tab_order];
+                            }
+                            for (let tid in data.tabs) {
+                                if (deletedTabIds.has(tid)) continue;
+                                const incomingTab = data.tabs[tid];
+                                if (!incomingTab) continue;
+                                if (!tabsData[tid]) {
+                                    // Never trust/copy secret_pass from BroadcastChannel
+                                    tabsData[tid] = {
+                                        name: incomingTab.name || 'note.txt',
+                                        content: incomingTab.is_secret ? '' : (incomingTab.content || ''),
+                                        encrypted_blob: incomingTab.encrypted_blob || '',
+                                        is_encrypted: !!incomingTab.is_encrypted,
+                                        is_secret: !!incomingTab.is_secret,
+                                        secret_pass: null
+                                    };
+                                } else {
+                                    tabsData[tid].name = incomingTab.name;
+                                    if (incomingTab.encrypted_blob) {
+                                        tabsData[tid].encrypted_blob = incomingTab.encrypted_blob;
+                                    }
+                                    if (!dirtyTabIds.has(tid) && typeof incomingTab.content === 'string') {
+                                        if (!incomingTab.is_secret) {
+                                            tabsData[tid].content = incomingTab.content;
+                                        }
+                                    }
+                                    if (tabsData[tid].is_secret !== !!incomingTab.is_secret) {
+                                        tabsData[tid].is_secret = !!incomingTab.is_secret;
+                                        if (!tabsData[tid].is_secret) {
+                                            tabsData[tid].secret_pass = null;
+                                            tabsData[tid].encrypted_blob = '';
+                                            if (typeof incomingTab.content === 'string') tabsData[tid].content = incomingTab.content;
+                                        } else if (!tabsData[tid].secret_pass) {
+                                            // Newly locked in another tab: purge plaintext in this tab immediately
+                                            tabsData[tid].content = '';
+                                        }
                                     }
                                 }
-                                if (tabsData[tid].is_secret !== !!data.tabs[tid].is_secret) {
-                                    tabsData[tid].is_secret = !!data.tabs[tid].is_secret;
-                                    if (!tabsData[tid].is_secret) tabsData[tid].secret_pass = null;
+                            }
+                            for (let existingTid in tabsData) {
+                                if (!data.tabs[existingTid] && !dirtyTabIds.has(existingTid)) {
+                                    delete tabsData[existingTid];
                                 }
                             }
-                        }
-                        // Remove tabs deleted in another local tab
-                        for (let existingTid in tabsData) {
-                            if (!data.tabs[existingTid] && !dirtyTabIds.has(existingTid)) {
-                                delete tabsData[existingTid];
-                            }
-                        }
-                        ensureTabOrder();
-                        if (!tabsData[activeTabId]) {
-                            activeTabId = tabOrder[0] || Object.keys(tabsData)[0] || 'main';
+                            ensureTabOrder();
                             if (!tabsData[activeTabId]) {
-                                tabsData[activeTabId] = { name: 'main.txt', content: '', is_encrypted: false };
-                            }
-                            switchTab(activeTabId, true);
-                        }
-                        lastSavedTabsJSON = JSON.stringify(tabsData);
-                        try { localStorage.setItem('quickpad_cached_tabs_' + token, serializeTabsForLocalCache(tabsData)); } catch(e) {}
-                        renderTabs();
-                        updateMultiPaneSelectors();
-                        if (multiNoteMode === 2) loadMultiPaneContent(2);
-                        if (typeof checkLockedTabUI === 'function') checkLockedTabUI(activeTabId);
-                        if (tabsData[activeTabId] && editor && (!tabsData[activeTabId].is_secret || tabsData[activeTabId].secret_pass)) {
-                            const isDraw = tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw');
-                            if (!isDraw && !isTypingInTab(activeTabId) && editor.value !== (tabsData[activeTabId].content || '')) {
-                                const isFocused = (document.activeElement === editor);
-                                const start = editor.selectionStart;
-                                const end = editor.selectionEnd;
-                                editor.value = tabsData[activeTabId].content || '';
-                                if (isFocused) {
-                                    const maxLen = editor.value.length;
-                                    editor.setSelectionRange(Math.min(start, maxLen), Math.min(end, maxLen));
+                                activeTabId = tabOrder[0] || Object.keys(tabsData)[0] || 'main';
+                                if (!tabsData[activeTabId]) {
+                                    tabsData[activeTabId] = { name: 'main.txt', content: '', is_encrypted: false };
                                 }
-                                updatePreview();
-                                updateHUD();
+                                switchTab(activeTabId, true);
+                            }
+                            lastSavedTabsJSON = JSON.stringify(tabsData);
+                            if (!isReadOnly) {
+                                await persistTabsCache(token);
+                            }
+                            renderTabs();
+                            updateMultiPaneSelectors();
+                            if (multiNoteMode === 2) loadMultiPaneContent(2);
+                            if (typeof checkLockedTabUI === 'function') checkLockedTabUI(activeTabId);
+                            if (tabsData[activeTabId] && editor && (!tabsData[activeTabId].is_secret || tabsData[activeTabId].secret_pass)) {
+                                const isDraw = tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw');
+                                if (!isDraw && !isTypingInTab(activeTabId) && editor.value !== (tabsData[activeTabId].content || '')) {
+                                    if (glitchInterval) stopCipherGlitchAnimation();
+                                    const isFocused = (document.activeElement === editor);
+                                    const start = editor.selectionStart;
+                                    const end = editor.selectionEnd;
+                                    editor.value = tabsData[activeTabId].content || '';
+                                    if (isFocused) {
+                                        const maxLen = editor.value.length;
+                                        editor.setSelectionRange(Math.min(start, maxLen), Math.min(end, maxLen));
+                                    }
+                                    updatePreview();
+                                    updateHUD();
+                                }
                             }
                         }
-                    }
-                } else if (data.type === 'cursor_presence') {
-                    if (data.cursor) {
-                        const isNewPeer = !peerCursorsData[data.senderId];
-                        peerCursorsData[data.senderId] = {
-                            pos: data.cursor.pos,
-                            name: data.cursor.name,
-                            pubKey: data.cursor.pubKey,
-                            tabId: data.cursor.tabId,
-                            avatar: data.cursor.avatar,
-                            speaking: !!data.cursor.speaking,
-                            timestamp: data.cursor.timestamp || Date.now(),
-                            lastSeenLocalTime: Date.now(),
-                            isLocalTab: true
-                        };
-                        const tabId = data.cursor.tabId || 'main';
-                        const isVisibleInPane1 = (tabId === activeTabId);
-                        const isVisibleInPane2 = (multiNoteMode === 2 && multiPaneTabs.pane2 === tabId);
-                        if (isVisibleInPane1 || isVisibleInPane2) {
-                            renderPeerCursor(data.senderId, data.cursor.pos, data.cursor.name, tabId);
-                        } else {
-                            removePeerCursor(data.senderId);
-                            if (data.senderId !== myDeviceId && data.cursor.tabId) {
-                                if (data.cursor.typing || data.cursor.isTyping) {
+                    } else if (data.type === 'polls_update') {
+                        if (data.polls && typeof data.polls === 'object' && !isPollsDirty) {
+                            workspacePolls = data.polls;
+                            updatePreview();
+                            if (multiNoteMode === 2 && multiPanePreviews.pane2) updateMultiPanePreview(2);
+                        }
+                    } else if (data.type === 'cursor_presence') {
+                        if (data.cursor && data.senderId && data.senderId !== myDeviceId) {
+                            const prev = peerCursorsData[data.senderId];
+                            const isNewPeer = !prev;
+                            peerCursorsData[data.senderId] = {
+                                pos: data.cursor.pos,
+                                name: data.cursor.name,
+                                pubKey: data.cursor.pubKey,
+                                tabId: data.cursor.tabId,
+                                avatar: data.cursor.avatar,
+                                speaking: !!data.cursor.speaking,
+                                deviceInstanceId: data.cursor.deviceInstanceId || (prev && prev.deviceInstanceId) || null,
+                                tabInstanceId: data.senderTabInstance || (prev && prev.tabInstanceId) || null,
+                                deviceSig: data.cursor.deviceSig || (prev && prev.deviceSig) || null,
+                                isMobile: !!(data.cursor.isMobile || (prev && prev.isMobile)),
+                                heartbeatCount: ((prev && prev.heartbeatCount) || 0) + 1,
+                                lastFlareTime: (prev && prev.lastFlareTime) || 0,
+                                lastLaserTime: (prev && prev.lastLaserTime) || 0,
+                                timestamp: data.cursor.timestamp || Date.now(),
+                                lastSeenLocalTime: Date.now(),
+                                isLocalTab: true
+                            };
+                            const tabId = data.cursor.tabId || 'main';
+                            const isVisibleInPane1 = (tabId === activeTabId);
+                            const isVisibleInPane2 = (multiNoteMode === 2 && multiPaneTabs.pane2 === tabId);
+                            if (isVisibleInPane1 || isVisibleInPane2) {
+                                renderPeerCursor(data.senderId, data.cursor.pos, data.cursor.name, tabId);
+                            } else {
+                                removePeerCursor(data.senderId);
+                                if (data.cursor.tabId && (data.cursor.typing || data.cursor.isTyping)) {
                                     triggerTabRemoteActivity(data.cursor.tabId, data.senderId, data.cursor.name);
                                 }
                             }
+                            if (typeof updatePresenceUI === 'function') updatePresenceUI();
+                            if (isNewPeer && typeof syncMyCursor === 'function') syncMyCursor();
                         }
-                        if (typeof updatePresenceUI === 'function') {
-                            updatePresenceUI();
+                    } else if (data.type === 'peer_disconnect') {
+                        if (data.senderId && data.senderId !== myDeviceId) {
+                            removePeerCursor(data.senderId);
+                            delete peerCursorsData[data.senderId];
+                            if (typeof updatePresenceUI === 'function') updatePresenceUI();
                         }
-                        // Reciprocate presence immediately to newly discovered peer so both tabs show 2 Online
-                        if (isNewPeer && typeof syncMyCursor === 'function') {
-                            syncMyCursor();
-                        }
-                    }
-                } else if (data.type === 'peer_disconnect') {
-                    if (data.senderId) {
-                        removePeerCursor(data.senderId);
-                        delete peerCursorsData[data.senderId];
-                        if (typeof updatePresenceUI === 'function') {
-                            updatePresenceUI();
-                        }
-                    }
-                } else if (data.type === 'laser_presence') {
-                    if (data.laser && data.laser.active) {
-                        const lTab = data.laser.tabId || (peerCursorsData[data.senderId] ? peerCursorsData[data.senderId].tabId : 'main');
-                        const lx = typeof data.laser.x === 'number' ? data.laser.x : null;
-                        const ly = typeof data.laser.y === 'number' ? data.laser.y : null;
-                        const now = Date.now();
-                        if (lx !== null && ly !== null) {
-                            if (!remoteLasers[data.senderId]) {
-                                remoteLasers[data.senderId] = {
-                                    x: lx,
-                                    y: ly,
-                                    targetX: lx,
-                                    targetY: ly,
-                                    trail: [],
-                                    color: data.laser.color || getPeerColor(data.senderId).color,
-                                    name: data.laser.name || 'Collaborator',
-                                    tabId: lTab,
-                                    active: true,
-                                    opacity: 1,
-                                    lastUpdate: now
-                                };
+                    } else if (data.type === 'laser_presence') {
+                        if (data.senderId && data.senderId !== myDeviceId) {
+                            if (data.laser && data.laser.active) {
+                                const lTab = data.laser.tabId || (peerCursorsData[data.senderId] ? peerCursorsData[data.senderId].tabId : 'main');
+                                const lx = typeof data.laser.x === 'number' ? data.laser.x : null;
+                                const ly = typeof data.laser.y === 'number' ? data.laser.y : null;
+                                const now = Date.now();
+                                if (lx !== null && ly !== null) {
+                                    if (!remoteLasers[data.senderId]) {
+                                        remoteLasers[data.senderId] = {
+                                            x: lx, y: ly, targetX: lx, targetY: ly,
+                                            normalized: !!data.laser.normalized,
+                                            trail: [],
+                                            color: data.laser.color || getPeerColor(data.senderId).color,
+                                            name: data.laser.name || 'Collaborator',
+                                            tabId: lTab,
+                                            active: true,
+                                            opacity: 1,
+                                            lastUpdate: now
+                                        };
+                                    } else {
+                                        const rl = remoteLasers[data.senderId];
+                                        rl.targetX = lx; rl.targetY = ly;
+                                        rl.normalized = !!data.laser.normalized;
+                                        rl.color = data.laser.color || rl.color;
+                                        rl.name = data.laser.name || rl.name;
+                                        rl.tabId = lTab;
+                                        rl.active = true;
+                                        rl.opacity = 1;
+                                        rl.lastUpdate = now;
+                                    }
+                                    if (typeof startLaserLoop === 'function') startLaserLoop();
+                                }
                             } else {
-                                const rl = remoteLasers[data.senderId];
-                                rl.targetX = lx;
-                                rl.targetY = ly;
-                                rl.color = data.laser.color || rl.color;
-                                rl.name = data.laser.name || rl.name;
-                                rl.tabId = lTab;
-                                rl.active = true;
-                                rl.opacity = 1;
-                                rl.lastUpdate = now;
+                                delete remoteLasers[data.senderId];
                             }
                         }
-                    } else {
-                        delete remoteLasers[data.senderId];
-                    }
-                } else if (data.type === 'whiteboard_stroke') {
-                    if (data.stroke && data.tabId === activeTabId) {
-                        drawRemoteStrokeBatch(data.stroke);
-                    }
-                } else if (data.type === 'voice_audio_chunk') {
-                    if (data.samples && typeof playRemoteVoiceChunk === 'function') {
-                        playRemoteVoiceChunk(data);
-                    }
-                } else if (data.type === 'voice_audio_stop') {
-                    if (typeof handleRemoteVoiceStop === 'function') {
-                        handleRemoteVoiceStop(data);
-                    }
-                } else if (data.type === 'dm_message') {
-                    if (data.chatKey && data.dmObj) {
-                        if (!globalDms[data.chatKey]) globalDms[data.chatKey] = [];
-                        if (!globalDms[data.chatKey].some(m => m.id === data.dmObj.id)) {
-                            globalDms[data.chatKey].push(data.dmObj);
-                            if (typeof calculateUnread === 'function') calculateUnread(globalDms);
-                            if (typeof renderChat === 'function') renderChat();
+                    } else if (data.type === 'whiteboard_stroke') {
+                        const activeT = tabsData[activeTabId];
+                        if (data.stroke && data.tabId === activeTabId && activeT && (!activeT.is_secret || activeT.secret_pass)) {
+                            drawRemoteStrokeBatch(data.stroke);
                         }
+                    } else if (data.type === 'voice_audio_chunk') {
+                        if (data.samples && typeof playRemoteVoiceChunk === 'function') {
+                            playRemoteVoiceChunk(data);
+                        }
+                    } else if (data.type === 'voice_audio_stop') {
+                        if (typeof handleRemoteVoiceStop === 'function') {
+                            handleRemoteVoiceStop(data);
+                        }
+                    } else if (data.type === 'dm_message') {
+                        if (data.chatKey && data.dmObj) {
+                            if (!globalDms[data.chatKey]) globalDms[data.chatKey] = [];
+                            if (!globalDms[data.chatKey].some(m => m.id === data.dmObj.id)) {
+                                globalDms[data.chatKey].push(data.dmObj);
+                                if (typeof calculateUnread === 'function') calculateUnread(globalDms);
+                                if (typeof renderChat === 'function') renderChat();
+                            }
+                        }
+                    } else if (data.type === 'request_initial_sync') {
+                        const hasAuthoritativeLocalData = hasLoadedInitialCloudSnapshot || !!lastSavedTabsJSON || tabsContentDirty;
+                        if (hasAuthoritativeLocalData && tabsData && Object.keys(tabsData).length > 0) {
+                            broadcastLocalSync({
+                                type: 'tabs_structure',
+                                tabs: tabsData,
+                                tab_order: [...tabOrder],
+                                senderId: myDeviceId
+                            });
+                        }
+                        if (typeof syncMyCursor === 'function') syncMyCursor();
                     }
-                } else if (data.type === 'request_initial_sync') {
-                    const hasAuthoritativeLocalData = hasLoadedInitialCloudSnapshot || !!lastSavedTabsJSON || tabsContentDirty;
-                    if (hasAuthoritativeLocalData && tabsData && Object.keys(tabsData).length > 0) {
-                        broadcastLocalSync({
-                            type: 'tabs_structure',
-                            tabs: tabsData,
-                            tab_order: tabOrder,
-                            senderId: myDeviceId
-                        });
-                    }
-                    if (typeof syncMyCursor === 'function') {
-                        syncMyCursor();
-                    }
-                }
                 } catch(err) {
                     window.__lastLocalSyncError = err.message + '\n' + err.stack;
                 }
             };
 
-            // Request initial sync and announce presence to all open tabs on this device
             broadcastLocalSync({
                 type: 'request_initial_sync',
                 senderId: myDeviceId
@@ -3912,10 +4868,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     }
 
     function broadcastLocalSync(msg) {
-        if (!localSyncChannel) return;
+        if (!localSyncChannel || isDuressUnlocked || isBurnMode) return;
         try {
             msg.senderTabInstance = myTabInstanceId;
             msg.senderId = myDeviceId;
+            // Always sanitize tabs_structure payloads so secret_pass never crosses BroadcastChannel
+            if (msg.type === 'tabs_structure' && msg.tabs) {
+                msg = { ...msg, tabs: sanitizeTabsSnapshotSync(msg.tabs) };
+            }
             localSyncChannel.postMessage(msg);
         } catch(e) {}
     }
@@ -3927,7 +4887,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         const cids = Object.keys(peerCursorsData);
         if (cids.length <= 1) return;
 
-        // Group by browser instance / public key / mobile hardware signature
+        // Deduplicate ONLY true same-device/same-tab ghost instances (never kick distinct mobile users on identical phone models!)
         const byIdentityKey = new Map();
         for (const cid of cids) {
             if (cid === myDeviceId) continue;
@@ -3935,10 +4895,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             if (!c || c.isLocalTab) continue;
 
             const keys = [];
-            if (c.deviceInstanceId) keys.push('inst:' + c.deviceInstanceId);
-            if (c.pubKey && c.pubKey.n) keys.push('pub:' + c.pubKey.n);
-            if (c.isMobile && c.deviceSig) {
-                keys.push('msig:' + c.deviceSig + '|' + (c.name || 'Anon') + '|' + (c.avatar || ''));
+            if (c.isMobile) {
+                // On mobile, one physical device shares one deviceInstanceId (QR handoff / tab reload)
+                if (c.deviceInstanceId) keys.push('minst:' + c.deviceInstanceId);
+            } else {
+                // On desktop, include tabInstanceId when present so secondary desktop tabs are preserved for remote peers
+                if (c.deviceInstanceId) {
+                    keys.push('dinst:' + c.deviceInstanceId + (c.tabInstanceId ? ':' + c.tabInstanceId : ''));
+                }
             }
 
             for (const k of keys) {
@@ -3952,19 +4916,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         byIdentityKey.set(k, cid);
                         continue;
                     }
-                    // For mobile signature matches, if both have sent >= 3 independent live heartbeats within 3s of each other, allow both
-                    const isMobileSigOnly = k.startsWith('msig:') &&
-                        (!c.deviceInstanceId || !existing.deviceInstanceId || c.deviceInstanceId !== existing.deviceInstanceId);
-                    if (isMobileSigOnly) {
-                        const bothActivelyHeartbeating = (c.heartbeatCount || 0) >= 3 &&
-                            (existing.heartbeatCount || 0) >= 3 &&
-                            Math.abs((c.lastSeenLocalTime || 0) - (existing.lastSeenLocalTime || 0)) < 3500 &&
-                            (now - (c.lastSeenLocalTime || 0) < 4500) &&
-                            (now - (existing.lastSeenLocalTime || 0) < 4500);
-                        if (bothActivelyHeartbeating) continue;
-                    }
 
-                    // Keep the most recently updated cursor and prune the older ghost duplicate
                     const cTime = (c.lastSeenLocalTime || 0);
                     const exTime = (existing.lastSeenLocalTime || 0);
                     const cRemote = (c.timestamp || 0);
@@ -3975,6 +4927,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
                     removePeerCursor(staleCid);
                     delete peerCursorsData[staleCid];
+                    delete lastSeenRemoteCursorTs[staleCid];
                     byIdentityKey.set(k, keepCid);
                     for (const [mapKey, mapVal] of byIdentityKey.entries()) {
                         if (mapVal === staleCid) {
@@ -3982,7 +4935,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         }
                     }
 
-                    if (db && currentToken && !isBurnMode) {
+                    if (db && currentToken && !isBurnMode && !isReadOnly && !isDuressUnlocked) {
                         try {
                             const delPayload = {};
                             delPayload[`cursors.${staleCid}`] = firebase.firestore.FieldValue.delete();
@@ -3993,6 +4946,42 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 }
             }
         }
+    }
+
+    let activePortalTooltip = null;
+    function hidePortalPeerTooltip() {
+        if (activePortalTooltip && activePortalTooltip.parentNode) {
+            activePortalTooltip.remove();
+        }
+        activePortalTooltip = null;
+    }
+
+    function showPortalPeerTooltip(anchorEl, name, color, actionText, isUnread) {
+        hidePortalPeerTooltip();
+        if (!anchorEl) return;
+        const rect = anchorEl.getBoundingClientRect();
+        const tip = document.createElement('div');
+        tip.className = 'peer-tooltip peer-tooltip-portal';
+        tip.style.left = `${Math.max(70, Math.min(window.innerWidth - 70, rect.left + rect.width / 2))}px`;
+        tip.style.top = `${Math.max(40, rect.top - 10)}px`;
+
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'peer-tooltip-name';
+        nameSpan.style.color = color;
+        nameSpan.textContent = name;
+
+        const actionSpan = document.createElement('span');
+        actionSpan.className = 'peer-tooltip-action';
+        if (isUnread) {
+            actionSpan.style.color = '#ff0055';
+            actionSpan.style.fontWeight = '700';
+        }
+        actionSpan.textContent = actionText;
+
+        tip.appendChild(nameSpan);
+        tip.appendChild(actionSpan);
+        document.body.appendChild(tip);
+        activePortalTooltip = tip;
     }
 
     function updatePresenceUI() {
@@ -4006,12 +4995,15 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             if (cid === myDeviceId) continue;
             const c = peerCursorsData[cid];
             if (!c) continue;
-            // Prune if inactive for more than 35 seconds using local monotonic reception time (immune to cross-device clock skew)
+            // Prune if inactive for more than 35 seconds using local monotonic reception time (immune to clock skew)
             const lastActive = c.lastSeenLocalTime || c.timestamp || 0;
             if (now - lastActive > 35000) {
+                const wasLocalTab = !!c.isLocalTab;
                 removePeerCursor(cid);
                 delete peerCursorsData[cid];
-                if (db && currentToken && !isBurnMode && (now - lastActive > 65000)) {
+                delete lastSeenRemoteCursorTs[cid];
+                delete unreadMessages[cid];
+                if (!wasLocalTab && db && currentToken && !isBurnMode && !isReadOnly && !isDuressUnlocked) {
                     try {
                         const delPayload = {};
                         delPayload[`cursors.${cid}`] = firebase.firestore.FieldValue.delete();
@@ -4035,7 +5027,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             }
         }
 
-        // Save global active users map
+        // Notify if currently open DM chat peer disconnected
+        if (activeChatId && !activeUsers.has(activeChatId) && dmWindow && !dmWindow.classList.contains('hidden')) {
+            const dmTitleEl = document.getElementById('dm-title');
+            if (dmTitleEl && !dmTitleEl.textContent.includes('(Offline)')) {
+                dmTitleEl.textContent = dmTitleEl.textContent + ' (Offline)';
+            }
+        }
+
         currentActiveUsers = activeUsers;
         if (typeof updateWormholePeersUI === 'function') {
             updateWormholePeersUI();
@@ -4044,7 +5043,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             renderCollaboratorsModal();
         }
 
-        // Update Presence Header / Bottom Bar UI on all devices
         const totalCount = activeUsers.size;
         if (onlineCountText) {
             onlineCountText.innerText = totalCount === 1 ? '1 Online' : `${totalCount} Online`;
@@ -4061,48 +5059,57 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         }
 
         if (peerAvatarsList) {
-            let peersHtml = '';
+            const sigParts = [];
             activeUsers.forEach((user, cid) => {
                 if (cid === myDeviceId) return;
-                let avatarContent = '👤';
-                if (user.avatar && (user.avatar.startsWith('http://') || user.avatar.startsWith('https://') || user.avatar.startsWith('data:'))) {
-                    avatarContent = `<img src="${escapeHtml(user.avatar)}" alt="${escapeHtml(user.name)}" onerror="this.parentNode.innerText='👤'">`;
-                } else if (user.avatar) {
-                    avatarContent = escapeHtml(user.avatar);
-                }
-                const colorObj = getPeerColor(cid);
-                const unreadCount = unreadMessages[cid] || 0;
-                const unread = unreadCount > 0 ? `<span class="peer-unread-dot" title="${unreadCount} new message${unreadCount > 1 ? 's' : ''}"></span>` : '';
-                const speakingClass = user.speaking ? ' speaking' : '';
-
-                peersHtml += `
-                    <div class="peer-avatar-wrapper" data-cid="${escapeHtml(cid)}" data-name="${escapeHtml(user.name)}" title="${escapeHtml(user.name)} (Click to DM)">
-                        <div class="peer-avatar-bubble${speakingClass}" style="border-color:${colorObj.color}">
-                            ${avatarContent}
-                        </div>
-                        ${unread}
-                        <div class="peer-tooltip">
-                            <span class="peer-tooltip-name" style="color:${colorObj.color}">${escapeHtml(user.name)}</span>
-                            <span class="peer-tooltip-action" style="${unreadCount > 0 ? 'color:#ff0055;font-weight:700;' : ''}">${unreadCount > 0 ? `💬 ${unreadCount} new message${unreadCount > 1 ? 's' : ''}` : (user.speaking ? '🔊 Speaking...' : '💬 Click to DM')}</span>
-                        </div>
-                    </div>
-                `;
+                sigParts.push(`${cid}|${user.name}|${user.avatar}|${user.speaking ? 1 : 0}|${unreadMessages[cid] || 0}`);
             });
-            if (peerAvatarsList.dataset.renderedHtml !== peersHtml) {
-                peerAvatarsList.dataset.renderedHtml = peersHtml;
-                peerAvatarsList.innerHTML = peersHtml;
+            const renderSig = sigParts.join(';;');
 
-                // Attach chat & DM listeners
-                peerAvatarsList.querySelectorAll('.peer-avatar-wrapper').forEach(wrap => {
-                    const cid = wrap.getAttribute('data-cid');
-                    const name = wrap.getAttribute('data-name');
-                    const triggerChat = (e) => {
+            if (peerAvatarsList.dataset.renderedSig !== renderSig) {
+                peerAvatarsList.dataset.renderedSig = renderSig;
+                peerAvatarsList.innerHTML = '';
+                hidePortalPeerTooltip();
+
+                activeUsers.forEach((user, cid) => {
+                    if (cid === myDeviceId) return;
+                    const colorObj = getPeerColor(cid);
+                    const unreadCount = unreadMessages[cid] || 0;
+                    const actionText = unreadCount > 0
+                        ? `💬 ${unreadCount} new message${unreadCount > 1 ? 's' : ''}`
+                        : (user.speaking ? '🔊 Speaking...' : '💬 Click to DM');
+
+                    const wrap = document.createElement('div');
+                    wrap.className = 'peer-avatar-wrapper';
+                    wrap.setAttribute('data-cid', cid);
+                    wrap.setAttribute('data-name', user.name);
+                    wrap.title = `${user.name} (Click to DM)`;
+
+                    const bubble = document.createElement('div');
+                    bubble.className = 'peer-avatar-bubble' + (user.speaking ? ' speaking' : '');
+                    bubble.style.borderColor = colorObj.color;
+                    renderAvatarIntoElement(bubble, user.avatar);
+                    wrap.appendChild(bubble);
+
+                    if (unreadCount > 0) {
+                        const dot = document.createElement('span');
+                        dot.className = 'peer-unread-dot';
+                        dot.title = `${unreadCount} new message${unreadCount > 1 ? 's' : ''}`;
+                        wrap.appendChild(dot);
+                    }
+
+                    wrap.addEventListener('mouseenter', () => {
+                        showPortalPeerTooltip(wrap, user.name, colorObj.color, actionText, unreadCount > 0);
+                    });
+                    wrap.addEventListener('mouseleave', hidePortalPeerTooltip);
+                    wrap.addEventListener('click', (e) => {
                         e.preventDefault();
                         e.stopPropagation();
-                        window.openChat(cid, name);
-                    };
-                    wrap.addEventListener('click', triggerChat);
-                    wrap.addEventListener('touchend', triggerChat);
+                        hidePortalPeerTooltip();
+                        window.openChat(cid, user.name);
+                    });
+
+                    peerAvatarsList.appendChild(wrap);
                 });
             }
         }
@@ -4119,11 +5126,11 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         }
         if (releasePrimaryLock && isPrimaryDeviceTab && !isMobileDevice) {
             try {
-                const rawLock = localStorage.getItem('quickpad_primary_tab_lock');
+                const rawLock = safeStorageGet('quickpad_primary_tab_lock', null);
                 if (rawLock) {
                     const parsed = JSON.parse(rawLock);
                     if (parsed && parsed.tabId === myTabInstanceId) {
-                        localStorage.removeItem('quickpad_primary_tab_lock');
+                        safeStorageRemove('quickpad_primary_tab_lock');
                     }
                 }
             } catch(e) {}
@@ -4132,7 +5139,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             type: 'peer_disconnect',
             senderId: myDeviceId
         });
-        if (db && currentToken && !isBurnMode) {
+        if (db && currentToken && !isBurnMode && !isReadOnly && !isDuressUnlocked) {
             try {
                 const delPayload = {};
                 if (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue) {
@@ -4143,16 +5150,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         }
     }
 
-    // Announce departure on tab close, mobile Safari/Chrome pagehide, and QR preview handoff
     window.addEventListener('beforeunload', () => removeMyCloudPresence(true));
     window.addEventListener('pagehide', () => removeMyCloudPresence(true));
 
-    // Heartbeat to keep collaborator presence in sync across tabs and cloud (only when page is visible)
-    setInterval(() => {
+    // Heartbeat to keep collaborator presence in sync across tabs and cloud (tracked for clean burn teardown)
+    let presenceHeartbeatInterval = setInterval(() => {
+        if (isBurnMode || isDuressUnlocked) return;
         if (isPrimaryDeviceTab && !isMobileDevice) {
-            try {
-                localStorage.setItem('quickpad_primary_tab_lock', JSON.stringify({ tabId: myTabInstanceId, devId: myDeviceId, ts: Date.now() }));
-            } catch(e) {}
+            safeStorageSet('quickpad_primary_tab_lock', JSON.stringify({ tabId: myTabInstanceId, devId: myDeviceId, ts: Date.now() }));
         }
         if (!document.hidden && document.visibilityState !== 'hidden') {
             if (typeof syncMyCursor === 'function') {
@@ -4166,6 +5171,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     // Handle visibility transitions on mobile (QR scanner preview -> browser handoff, app switch) and desktop
     document.addEventListener('visibilitychange', () => {
+        if (isBurnMode || isDuressUnlocked) return;
         if (document.visibilityState === 'hidden') {
             lastHiddenTimestamp = Date.now();
             if (typeof cursorBroadcastTimeout !== 'undefined' && cursorBroadcastTimeout) {
@@ -4173,7 +5179,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 cursorBroadcastTimeout = null;
             }
             if (isMobileDevice) {
-                // On mobile/tablet, immediately clean up presence when QR preview closes or app backgrounds
                 if (tabsContentDirty || dirtyTabIds.size > 0) {
                     saveWorkspace();
                 }
@@ -4192,23 +5197,17 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 hiddenPresenceCleanupTimer = null;
             }
             if (isPrimaryDeviceTab && !isMobileDevice) {
-                try {
-                    localStorage.setItem('quickpad_primary_tab_lock', JSON.stringify({ tabId: myTabInstanceId, devId: myDeviceId, ts: Date.now() }));
-                } catch(e) {}
+                safeStorageSet('quickpad_primary_tab_lock', JSON.stringify({ tabId: myTabInstanceId, devId: myDeviceId, ts: Date.now() }));
             }
-            if (typeof syncMyCursor === 'function') {
-                syncMyCursor(true);
-            }
-            if (typeof updatePresenceUI === 'function') {
-                updatePresenceUI();
-            }
-            if (tabsContentDirty || dirtyTabIds.size > 0) {
-                saveWorkspace();
-            }
+            if (typeof syncMyCursor === 'function') syncMyCursor(true);
+            if (typeof updatePresenceUI === 'function') updatePresenceUI();
+            if (tabsContentDirty || dirtyTabIds.size > 0) saveWorkspace();
+            if (typeof syncPomodoroFromClock === 'function') syncPomodoroFromClock();
         }
     });
 
     window.addEventListener('pageshow', (e) => {
+        if (isBurnMode || isDuressUnlocked) return;
         if (document.visibilityState !== 'hidden') {
             if (typeof syncMyCursor === 'function') syncMyCursor(true);
             if (typeof updatePresenceUI === 'function') updatePresenceUI();
@@ -4249,14 +5248,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (base === remote) return { text: local, cursor: Math.min(localCursor, local.length) };
         if (local === remote) return { text: local, cursor: Math.min(localCursor, local.length) };
 
-        // If base is empty, and one contains the other, prefer the superset
         if (!base) {
-            if (local.includes(remote)) {
-                return { text: local, cursor: localCursor };
-            }
-            if (remote.includes(local)) {
-                return { text: remote, cursor: Math.min(localCursor, remote.length) };
-            }
+            if (local.includes(remote)) return { text: local, cursor: Math.min(localCursor, local.length) };
+            if (remote.includes(local)) return { text: remote, cursor: Math.min(localCursor, remote.length) };
         }
 
         const cLocal = computeChange(base, local);
@@ -4265,26 +5259,44 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (!cLocal) return { text: remote, cursor: Math.min(localCursor, remote.length) };
         if (!cRemote) return { text: local, cursor: Math.min(localCursor, local.length) };
 
-        // Case 0: Concurrent appends at the end of the document
-        if (cLocal.start >= base.length && cRemote.start >= base.length) {
-            const sep = (base.endsWith('\n') || cRemote.insertedText.endsWith('\n') || cLocal.insertedText.startsWith('\n')) ? '' : '\n';
-            const merged = base + cRemote.insertedText + sep + cLocal.insertedText;
-            return { text: merged, cursor: merged.length };
+        // Case 0: Concurrent appends at end of document — deterministic lexicographic order so all peers converge identically!
+        if (cLocal.start >= base.length && cRemote.start >= base.length && cLocal.delCount === 0 && cRemote.delCount === 0) {
+            const first = cLocal.insertedText <= cRemote.insertedText ? cLocal.insertedText : cRemote.insertedText;
+            const second = cLocal.insertedText <= cRemote.insertedText ? cRemote.insertedText : cLocal.insertedText;
+            const sep = (base.endsWith('\n') || first.endsWith('\n') || second.startsWith('\n')) ? '' : '\n';
+            const merged = base + first + sep + second;
+            const localWasFirst = (first === cLocal.insertedText);
+            const newCursor = localWasFirst
+                ? Math.min(localCursor, base.length + first.length)
+                : Math.min(localCursor + first.length + sep.length, merged.length);
+            return { text: merged, cursor: Math.max(0, newCursor) };
+        }
+
+        // Pure concurrent insertions at the exact same offset — deterministic lexicographic tie-breaker
+        if (cRemote.start === cLocal.start && cRemote.delCount === 0 && cLocal.delCount === 0) {
+            const first = cLocal.insertedText <= cRemote.insertedText ? cLocal.insertedText : cRemote.insertedText;
+            const second = cLocal.insertedText <= cRemote.insertedText ? cRemote.insertedText : cLocal.insertedText;
+            const merged = base.substring(0, cLocal.start) + first + second + base.substring(cLocal.start);
+            const localWasFirst = (first === cLocal.insertedText);
+            const newCursor = localWasFirst ? localCursor : (localCursor + first.length);
+            return { text: merged, cursor: Math.max(0, Math.min(newCursor, merged.length)) };
         }
 
         // Case 1: Remote change is strictly after local change
         if (cRemote.start >= cLocal.start + cLocal.delCount) {
             const localDelta = cLocal.insertedText.length - cLocal.delCount;
             const adjustedRemoteStart = cRemote.start + localDelta;
-            const targetEnd = adjustedRemoteStart + cRemote.delCount;
+            const targetEnd = Math.min(adjustedRemoteStart + cRemote.delCount, local.length);
 
-            const merged = local.substring(0, adjustedRemoteStart) + 
-                           cRemote.insertedText + 
-                           local.substring(Math.min(targetEnd, local.length));
+            const merged = local.substring(0, adjustedRemoteStart) +
+                           cRemote.insertedText +
+                           local.substring(targetEnd);
 
             let newCursor = localCursor;
-            if (localCursor > adjustedRemoteStart) {
+            if (localCursor >= targetEnd) {
                 newCursor += (cRemote.insertedText.length - cRemote.delCount);
+            } else if (localCursor > adjustedRemoteStart) {
+                newCursor = adjustedRemoteStart + cRemote.insertedText.length;
             }
             return { text: merged, cursor: Math.max(0, Math.min(newCursor, merged.length)) };
         }
@@ -4292,32 +5304,158 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         // Case 2: Remote change is strictly before local change
         if (cRemote.start + cRemote.delCount <= cLocal.start) {
             const remoteDelta = cRemote.insertedText.length - cRemote.delCount;
-            const targetEnd = cRemote.start + cRemote.delCount;
+            const targetEnd = Math.min(cRemote.start + cRemote.delCount, local.length);
 
-            const merged = local.substring(0, cRemote.start) + 
-                           cRemote.insertedText + 
-                           local.substring(Math.min(targetEnd, local.length));
+            const merged = local.substring(0, cRemote.start) +
+                           cRemote.insertedText +
+                           local.substring(targetEnd);
 
             let newCursor = localCursor;
-            if (localCursor >= cRemote.start) {
+            if (localCursor >= targetEnd) {
                 newCursor += remoteDelta;
+            } else if (localCursor > cRemote.start) {
+                newCursor = cRemote.start + cRemote.insertedText.length;
             }
             return { text: merged, cursor: Math.max(0, Math.min(newCursor, merged.length)) };
         }
 
-        // Interleaved non-destructive combination (keep both lines)
-        if (!cRemote.insertedText) {
-            return { text: local, cursor: Math.min(localCursor, local.length) };
+        // Overlapping / multi-hunk edits: deterministic line-level merge (prevents exponential document duplication!)
+        const baseLines = base.split('\n');
+        const localLines = local.split('\n');
+        const remoteLines = remote.split('\n');
+        const maxLines = Math.max(baseLines.length, localLines.length, remoteLines.length);
+        const outLines = [];
+        for (let i = 0; i < maxLines; i++) {
+            const bL = i < baseLines.length ? baseLines[i] : undefined;
+            const lL = i < localLines.length ? localLines[i] : undefined;
+            const rL = i < remoteLines.length ? remoteLines[i] : undefined;
+            if (lL === rL) {
+                if (lL !== undefined) outLines.push(lL);
+            } else if (lL === bL) {
+                if (rL !== undefined) outLines.push(rL);
+            } else if (rL === bL) {
+                if (lL !== undefined) outLines.push(lL);
+            } else {
+                // Both modified the exact same line — pick deterministically without duplicating entire doc
+                const a = lL !== undefined ? lL : '';
+                const b = rL !== undefined ? rL : '';
+                if (a && b && a !== b) {
+                    if (a.includes(b)) outLines.push(a);
+                    else if (b.includes(a)) outLines.push(b);
+                    else outLines.push(a <= b ? a : b);
+                } else {
+                    outLines.push(a || b);
+                }
+            }
         }
-        const merged = local + '\n' + cRemote.insertedText;
-        return { text: merged, cursor: localCursor };
+        const merged = outLines.join('\n');
+        return { text: merged, cursor: Math.max(0, Math.min(localCursor, merged.length)) };
+    }
+
+    // --- Unified Zero-Trace Burn Teardown ---
+    async function purgeWorkspaceCloudData(token) {
+        if (!db || !token || isReadOnly || isDuressUnlocked) return;
+        try {
+            await db.collection("workspaces").doc(token).set({
+                burned: true,
+                tabs: {},
+                tab_order: [],
+                cursors: {},
+                dms: {},
+                polls: {},
+                wormhole: null,
+                updated_at: Date.now()
+            });
+        } catch(e) {}
+        try {
+            const snap = await db.collection("workspaces").doc(token).collection("strokes").limit(200).get();
+            if (snap && !snap.empty) {
+                const batch = db.batch();
+                snap.docs.forEach(d => batch.delete(d.ref));
+                await batch.commit();
+            }
+        } catch(e) {}
+    }
+
+    let hasRenderedBurnScreen = false;
+    function teardownBurnedWorkspace(token, subtitle = "This workspace reached its expiration timer or was deleted. All ciphertext was eradicated.") {
+        if (hasRenderedBurnScreen) return;
+        hasRenderedBurnScreen = true;
+        isBurnMode = true;
+        if (QP && typeof QP.clearCache === 'function') QP.clearCache();
+        for (const k of Object.keys(lastWireCiphertext)) delete lastWireCiphertext[k];
+
+        if (unsubscribeWorkspace) { try { unsubscribeWorkspace(); } catch(e) {} unsubscribeWorkspace = null; }
+        if (strokesUnsubscribe) { try { strokesUnsubscribe(); } catch(e) {} strokesUnsubscribe = null; }
+        if (localSyncChannel) { try { localSyncChannel.close(); } catch(e) {} localSyncChannel = null; }
+        if (presenceHeartbeatInterval) { clearInterval(presenceHeartbeatInterval); presenceHeartbeatInterval = null; }
+        if (typeof workspaceHeartbeatInterval !== 'undefined' && workspaceHeartbeatInterval) { clearInterval(workspaceHeartbeatInterval); workspaceHeartbeatInterval = null; }
+        if (countdownInterval) { clearInterval(countdownInterval); countdownInterval = null; }
+        if (debounceTimeout) { clearTimeout(debounceTimeout); debounceTimeout = null; }
+        if (saveMaxWaitTimer) { clearTimeout(saveMaxWaitTimer); saveMaxWaitTimer = null; }
+        if (cursorBroadcastTimeout) { clearTimeout(cursorBroadcastTimeout); cursorBroadcastTimeout = null; }
+        if (isVoiceActive) { try { stopVoice(); } catch(e) {} }
+        if (isDictating) { try { stopDictation(); } catch(e) {} }
+
+        if (token) {
+            [
+                'quickpad_last_active_hash',
+                `qp_cached_${token}`,
+                `qp_active_tab_${token}`,
+                `quickpad_cached_tabs_${token}`,
+                `quickpad_active_tab_${token}`,
+                `quickpad_tab_order_${token}`,
+                `quickpad_multi_note_${token}`,
+                `quickpad_priv_${token}`,
+                `quickpad_pub_${token}`
+            ].forEach(k => safeStorageRemove(k));
+            try {
+                const recents = JSON.parse(safeStorageGet('quickpad_recents', '[]'));
+                if (Array.isArray(recents)) {
+                    const cleaned = recents.filter(r => r && r.hash && r.hash !== token && !r.hash.startsWith(token + '_'));
+                    safeStorageSet('quickpad_recents', JSON.stringify(cleaned));
+                }
+            } catch(e) {}
+        }
+
+        try { window.history.replaceState({}, '', getAppBaseUrl()); } catch(e) {}
+        document.body.innerHTML = `
+            <div style='height:100vh;height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#050811;color:#fff;padding:20px;box-sizing:border-box;'>
+                <div class='splash-badge' style='margin-bottom:15px;color:#ff0055;border-color:rgba(255,0,85,0.4);'>ZERO-TRACE ACTIVE</div>
+                <h1 class='glitch-text' data-text='WORKSPACE BURNED' style='color:#ff0055;text-shadow:0 0 24px rgba(255,0,85,0.6);margin-bottom:20px;text-align:center;'>WORKSPACE BURNED</h1>
+                <p style='color:#94a3b8;font-family:monospace;margin-bottom:30px;max-width:420px;text-align:center;'>${escapeHtml(subtitle)}</p>
+                <button id="burned-create-new-btn" class="btn primary-action" style="font-size:1.05rem;padding:12px 28px;border-radius:10px;cursor:pointer;">Create New Pad</button>
+            </div>`;
+        const newPadBtn = document.getElementById('burned-create-new-btn');
+        if (newPadBtn) {
+            newPadBtn.addEventListener('click', () => createNewWorkspace());
+        }
+    }
+
+    function makeUniqueTabName(desiredName, excludeTid = null) {
+        const clean = (desiredName || 'note.txt').trim() || 'note.txt';
+        const existingLower = new Set();
+        for (let k in tabsData) {
+            if (k === excludeTid || !tabsData[k]) continue;
+            if (tabsData[k].name) existingLower.add(tabsData[k].name.trim().toLowerCase());
+        }
+        if (!existingLower.has(clean.toLowerCase())) return clean;
+        const extMatch = clean.match(/\.[^/.]+$/);
+        const ext = extMatch ? extMatch[0] : '';
+        const base = ext ? clean.slice(0, -ext.length) : clean;
+        let num = 2;
+        let candidate = `${base}-${num}${ext}`;
+        while (existingLower.has(candidate.toLowerCase())) {
+            num++;
+            candidate = `${base}-${num}${ext}`;
+        }
+        return candidate;
     }
 
     // --- Real-Time Firestore Synchronization ---
-    let lastSeenServerTimestamp = 0;
     let hasLoadedInitialCloudSnapshot = false;
     function setupRealtimeSync(token) {
-        if (!db) return;
+        if (!db || isDuressUnlocked || isBurnMode) return;
         if (unsubscribeWorkspace) unsubscribeWorkspace();
         hasLoadedInitialCloudSnapshot = false;
         initStrokesListener();
@@ -4330,15 +5468,18 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         }, 80);
         
         try {
-            unsubscribeWorkspace = db.collection("workspaces").doc(token).onSnapshot((docSnap) => {
+            unsubscribeWorkspace = db.collection("workspaces").doc(token).onSnapshot(async (docSnap) => {
                 try {
-                    if (isDuressUnlocked) return;
+                    if (isDuressUnlocked || isBurnMode) return;
                     if (docSnap && docSnap.exists) {
                         const data = docSnap.data();
 
-                        // Track latest seen timestamp without dropping cross-device snapshots due to client clock skew
-                        if (data.updated_at) {
-                            lastSeenServerTimestamp = Math.max(lastSeenServerTimestamp, data.updated_at);
+                        // Tab names travel encrypted; restore them before any comparison or render.
+                        if (data && data.tabs) {
+                            for (const nameTid of Object.keys(data.tabs)) {
+                                const nameTab = data.tabs[nameTid];
+                                if (nameTab && typeof nameTab.name === 'string') nameTab.name = openTabName(nameTab.name);
+                            }
                         }
 
                         const isInitialLoad = !hasLoadedInitialCloudSnapshot;
@@ -4350,209 +5491,162 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             }, 50);
                         }
 
-                        // If snapshot is an echo of this tab's own recent write, update baseline & check for concurrent remote tab changes
-                        const isSelfWriter = (data.last_writer === myDeviceId);
-                        let hasUnappliedServerChanges = false;
-                        if (data.tabs) {
-                            for (let tid in data.tabs) {
-                                let sTabPre = data.tabs[tid];
-                                let content = sTabPre.content || '';
-                                if (vaultPassword && content.startsWith("U2FsdGVkX1") && typeof CryptoJS !== 'undefined') {
-                                    try {
-                                        const dec = CryptoJS.AES.decrypt(content, vaultPassword).toString(CryptoJS.enc.Utf8);
-                                        if (dec && dec.length > 0) content = dec;
-                                    } catch(e) {}
-                                }
-                                if (sTabPre.is_secret && content.startsWith("U2FsdGVkX1") && tabsData[tid] && tabsData[tid].secret_pass && typeof CryptoJS !== 'undefined') {
-                                    try {
-                                        const dec = CryptoJS.AES.decrypt(content, tabsData[tid].secret_pass).toString(CryptoJS.enc.Utf8);
-                                        if (dec && dec.length > 0) content = dec;
-                                    } catch(e) {}
-                                }
-                                if (isSelfWriter) {
-                                    // Check if another device modified a different tab concurrently just before our write landed
-                                    const localVal = tabsData[tid] ? (tabsData[tid].content || '') : '';
-                                    const sentByMe = lastSentByMeTabs[tid];
-                                    const normServer = content.replace(/\r\n/g, '\n');
-                                    const normLocal = localVal.replace(/\r\n/g, '\n');
-                                    if (normServer !== normLocal && (sentByMe === undefined || content !== sentByMe)) {
-                                        hasUnappliedServerChanges = true;
-                                    } else {
-                                        lastSyncedServerTabs[tid] = { content: content };
-                                    }
-                                }
-                            }
-                        }
-                    
                         // Check if burned or expired
                         if (data.burned || (data.expires_at && Date.now() > data.expires_at)) {
-                            if (data.expires_at && Date.now() > data.expires_at && !data.burned) {
-                                db.collection("workspaces").doc(token).set({ burned: true }, { merge: true });
+                            if (data.expires_at && Date.now() > data.expires_at && !data.burned && !isReadOnly && !isDuressUnlocked) {
+                                purgeWorkspaceCloudData(token);
                             }
-                            try {
-                                localStorage.removeItem('quickpad_last_active_hash');
-                                localStorage.removeItem(`qp_cached_${token}`);
-                                localStorage.removeItem(`qp_active_tab_${token}`);
-                                localStorage.removeItem(`quickpad_cached_tabs_${token}`);
-                                localStorage.removeItem(`quickpad_active_tab_${token}`);
-                                localStorage.removeItem(`quickpad_tab_order_${token}`);
-                            } catch(e) {}
-                            window.history.replaceState({}, '', window.location.origin + window.location.pathname);
-                            document.body.innerHTML = `
-                                <div style='height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#050811;color:#fff;'>
-                                    <div class='splash-badge' style='margin-bottom:15px;color:#ff0055;border-color:rgba(255,0,85,0.4);'>ZERO-TRACE ACTIVE</div>
-                                    <h1 class='glitch-text' data-text='WORKSPACE BURNED' style='color:#ff0055;text-shadow:0 0 24px rgba(255,0,85,0.6);margin-bottom:20px;'>WORKSPACE BURNED</h1>
-                                    <p style='color:#94a3b8;font-family:monospace;margin-bottom:30px;max-width:400px;text-align:center;'>This workspace reached its expiration timer or was deleted. All ciphertext was eradicated.</p>
-                                    <button onclick="if(window.createNewWorkspace){window.createNewWorkspace();}else{try{localStorage.removeItem('quickpad_last_active_hash');}catch(e){};var t=(Math.random().toString(36).substring(2,12)+'_'+Math.random().toString(36).substring(2,12)+'_'+Math.random().toString(36).substring(2,12));try{localStorage.setItem('quickpad_last_active_hash',t);}catch(e){};window.location.href=window.location.origin+window.location.pathname+'#'+t;}" class="btn primary-action" style="font-size:1.05rem;padding:12px 28px;border-radius:10px;cursor:pointer;">Create New Pad</button>
-                                </div>`;
+                            teardownBurnedWorkspace(token);
                             return;
                         }
 
                         // Handle active self-destruct timer countdown in HUD
                         if (data.expires_at) {
                             startHudCountdown(data.expires_at);
-                        } else if (hudTimerBadge) {
-                            hudTimerBadge.classList.add('hidden');
-                            if (countdownInterval) clearInterval(countdownInterval);
+                        } else {
+                            if (hudTimerBadge) hudTimerBadge.classList.add('hidden');
+                            if (countdownInterval) { clearInterval(countdownInterval); countdownInterval = null; }
+                            if (timerBtn && timerBtn.innerHTML !== '⏳ Set Self-Destruct Timer') {
+                                timerBtn.innerHTML = '⏳ Set Self-Destruct Timer';
+                            }
                         }
-                    
+
                         // Legacy password lock fallback
                         if (data.is_encrypted && !vaultPassword) {
                             vaultPassword = prompt("🔒 Legacy workspace: enter the Vault Password to decrypt:");
-                            if (!vaultPassword) { window.location.href = window.location.origin + window.location.pathname; return; }
-                            
-                            // Check covert Duress PIN
-                            if (duressPin && vaultPassword.trim() === duressPin.trim()) {
-                                isDuressUnlocked = true;
-                                isReadOnly = true;
-                                if (multiNoteMode > 1) setMultiNoteLayout(1);
-                                if (multiPane2Editor) multiPane2Editor.value = '';
-                                if (multiPane2Preview) multiPane2Preview.innerHTML = '';
-                                tabsData = { 'main': { name: 'notes.txt', content: duressContent || 'Biology 101 Lecture Notes - Cell Mitosis\n\n1. Interphase\n2. Prophase\n3. Metaphase\n4. Anaphase\n5. Telophase', is_encrypted: false } };
-                                tabOrder = ['main'];
-                                renderTabs();
-                                switchTab('main', true);
+                            if (!vaultPassword) { window.location.href = getAppBaseUrl(); return; }
+                            if (verifyDuressPin(vaultPassword)) {
+                                enterDuressMode();
                                 return;
                             }
                         }
 
-                        // Synchronize workspace tabs: Always hydrate on initial snapshot and when missing/deleted tabs, order updates, or concurrent edits are discovered
-                        const hasMissingTabs = data.tabs && Object.keys(data.tabs).some(tid => !tabsData[tid]);
+                        // If snapshot is an echo of this tab's own recent write, update baseline & check for concurrent remote tab changes
+                        const isSelfWriter = (data.last_writer === myDeviceId);
+                        let hasUnappliedServerChanges = false;
+                        if (data.tabs) {
+                            for (let tid in data.tabs) {
+                                if (deletedTabIds.has(tid)) continue;
+                                let sTabPre = data.tabs[tid];
+                                if (!sTabPre) continue;
+                                let content = sTabPre.content || '';
+                                const isSecretPre = !!sTabPre.is_secret;
+                                if (isSecretPre) {
+                                    // Secret tabs are keyed by their own passphrase, never the vault key
+                                    if (isSecretEnvelope(content) && tabsData[tid] && tabsData[tid].secret_pass) {
+                                        const res = await decryptSecretTabContentAsync(content, tabsData[tid].secret_pass);
+                                        if (res.ok) content = res.text;
+                                    }
+                                } else if (isEnvelopeContent(content)) {
+                                    const dec = openWorkspaceContent(content);
+                                    if (dec !== null) content = dec;
+                                }
+                                if (isSelfWriter) {
+                                    const localTab = tabsData[tid];
+                                    if (!localTab || localTab.name !== sTabPre.name || !!localTab.is_secret !== isSecretPre) {
+                                        hasUnappliedServerChanges = true;
+                                    } else if (isSecretPre && !localTab.secret_pass) {
+                                        // Compare encrypted_blob for locked secret tabs so echo suppression isn't defeated
+                                        if ((localTab.encrypted_blob || '') !== content) {
+                                            hasUnappliedServerChanges = true;
+                                        }
+                                    } else {
+                                        const localVal = localTab.content || '';
+                                        const sentByMe = lastSentByMeTabs[tid];
+                                        const normServer = content.replace(/\r\n/g, '\n');
+                                        const normLocal = localVal.replace(/\r\n/g, '\n');
+                                        if (normServer !== normLocal && (sentByMe === undefined || content !== sentByMe)) {
+                                            hasUnappliedServerChanges = true;
+                                        } else {
+                                            lastSyncedServerTabs[tid] = { content: content };
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Clear deletedTabIds entries that Firestore has confirmed removed
+                        if (data.tabs) {
+                            for (const delTid of Array.from(deletedTabIds)) {
+                                if (!data.tabs[delTid]) deletedTabIds.delete(delTid);
+                            }
+                        }
+
+                        // Synchronize workspace tabs
+                        const hasMissingTabs = data.tabs && Object.keys(data.tabs).some(tid => !tabsData[tid] && !deletedTabIds.has(tid));
                         const hasRemoteDeletedTabs = data.tabs && Object.keys(data.tabs).length > 0 && Object.keys(tabsData).some(tid => !data.tabs[tid] && !dirtyTabIds.has(tid));
-                        const hasOrderMismatch = Array.isArray(data.tab_order) && data.tab_order.length > 0 && JSON.stringify(tabOrder) !== JSON.stringify(data.tab_order);
+                        const hasOrderMismatch = !isTabOrderDirty && Array.isArray(data.tab_order) && data.tab_order.length > 0 && JSON.stringify(tabOrder) !== JSON.stringify(data.tab_order);
                         const shouldSyncTabs = (!isSelfWriter || isInitialLoad || hasMissingTabs || hasRemoteDeletedTabs || hasOrderMismatch || hasUnappliedServerChanges) && (data.tabs || data.content);
                         if (shouldSyncTabs) {
                             let tabsUpdated = false;
-                            if (Array.isArray(data.tab_order) && data.tab_order.length > 0) {
+                            let drawTabAddedOrChanged = false;
+                            if (!isTabOrderDirty && Array.isArray(data.tab_order) && data.tab_order.length > 0) {
                                 if (JSON.stringify(tabOrder) !== JSON.stringify(data.tab_order)) {
-                                    tabOrder = data.tab_order;
+                                    tabOrder = [...data.tab_order];
                                     tabsUpdated = true;
                                 }
                             }
-                            let serverTabs = data.tabs || {};
-                            if (data.content && !data.tabs) serverTabs = { 'main': { name: 'main.txt', content: data.content, is_encrypted: data.is_encrypted } };
+                            let serverTabs = {};
+                            const rawServerTabs = data.tabs || (data.content ? { 'main': { name: 'main.txt', content: data.content, is_encrypted: data.is_encrypted } } : {});
+                            for (let tid in rawServerTabs) {
+                                if (deletedTabIds.has(tid) || !rawServerTabs[tid]) continue;
+                                serverTabs[tid] = { ...rawServerTabs[tid] };
+                            }
 
-                            // On initial load, restore previously active tab if available in server snapshot
-                            if (isInitialLoad) {
-                                try {
-                                    const savedActiveTab = localStorage.getItem('quickpad_active_tab_' + token);
-                                    if (savedActiveTab && serverTabs[savedActiveTab]) {
-                                        activeTabId = savedActiveTab;
-                                    }
-                                } catch(e) {}
+                            if (isInitialLoad && !isReadOnly) {
+                                const savedActiveTab = safeStorageGet('quickpad_active_tab_' + token, null);
+                                if (savedActiveTab && serverTabs[savedActiveTab]) {
+                                    activeTabId = savedActiveTab;
+                                }
                             }
                             
-                            // Decrypt all server tab contents
+                            // Decrypt all server tab contents safely
                             for (let tid in serverTabs) {
                                 let sTab = serverTabs[tid];
                                 let content = sTab.content || '';
-                                if (content.startsWith("U2FsdGVkX1")) {
-                                    if (vaultPassword && typeof CryptoJS !== 'undefined') {
-                                        try {
-                                            const bytes = CryptoJS.AES.decrypt(content, vaultPassword);
-                                            const dec = bytes.toString(CryptoJS.enc.Utf8);
-                                            if (dec && dec.length > 0) content = dec;
-                                        } catch(e) {}
+                                if (sTab.is_secret) {
+                                    // Secret tabs are encrypted ONLY with secret_pass — skip vaultPassword
+                                    if (isSecretEnvelope(content) && tabsData[tid] && tabsData[tid].secret_pass) {
+                                        const decRes = await decryptSecretTabContentAsync(content, tabsData[tid].secret_pass);
+                                        if (decRes.ok) content = decRes.text;
                                     }
-                                }
-                                if (sTab.is_secret && content.startsWith("U2FsdGVkX1")) {
-                                    if (tabsData[tid] && tabsData[tid].secret_pass && typeof CryptoJS !== 'undefined') {
-                                        try {
-                                            const bytes = CryptoJS.AES.decrypt(content, tabsData[tid].secret_pass);
-                                            const dec = bytes.toString(CryptoJS.enc.Utf8);
-                                            if (dec && dec.length > 0) content = dec;
-                                        } catch(e) {}
-                                    }
+                                } else if (isEnvelopeContent(content)) {
+                                    const dec = openWorkspaceContent(content);
+                                    if (dec !== null) content = dec;
                                 }
                                 serverTabs[tid].content = content;
                             }
 
-                            // Self-Healing: Deduplicate duplicate tabs with the same name (e.g. phantom duplicates created by race conditions)
-                            const nameToTids = {};
-                            for (let tid in serverTabs) {
-                                const sName = (serverTabs[tid].name || '').trim().toLowerCase();
-                                if (!nameToTids[sName]) nameToTids[sName] = [];
-                                nameToTids[sName].push(tid);
-                            }
-
-                            for (let sName in nameToTids) {
-                                const tids = nameToTids[sName];
-                                if (tids.length > 1) {
-                                    let primaryTid = tids.includes('main') ? 'main' : tids[0];
-                                    let primaryHasContent = serverTabs[primaryTid] && serverTabs[primaryTid].content && serverTabs[primaryTid].content.trim().length > 0;
-                                    if (!primaryHasContent) {
-                                        let contentTid = tids.find(t => serverTabs[t] && serverTabs[t].content && serverTabs[t].content.trim().length > 0);
-                                        if (contentTid) {
-                                            serverTabs[primaryTid].content = serverTabs[contentTid].content;
-                                            serverTabs[primaryTid].is_encrypted = serverTabs[contentTid].is_encrypted;
-                                            serverTabs[contentTid].content = '';
+                            // Non-destructive duplicate tab name disambiguation (never deletes tabs or wipes secret blobs!)
+                            if (!isReadOnly && !isBurnMode && !isDuressUnlocked) {
+                                const seenNamesLower = new Set();
+                                const orderedIds = [...tabOrder.filter(id => serverTabs[id]), ...Object.keys(serverTabs).filter(id => !tabOrder.includes(id))];
+                                orderedIds.forEach(tid => {
+                                    const sName = (serverTabs[tid].name || 'note.txt').trim();
+                                    const lower = sName.toLowerCase();
+                                    if (seenNamesLower.has(lower)) {
+                                        const extMatch = sName.match(/\.[^/.]+$/);
+                                        const ext = extMatch ? extMatch[0] : '';
+                                        const base = ext ? sName.slice(0, -ext.length) : sName;
+                                        let suffixNum = 2;
+                                        let disambiguated = `${base}-${suffixNum}${ext}`;
+                                        while (seenNamesLower.has(disambiguated.toLowerCase())) {
+                                            suffixNum++;
+                                            disambiguated = `${base}-${suffixNum}${ext}`;
                                         }
-                                    }
-
-                                    for (let dupTid of tids) {
-                                        if (dupTid !== primaryTid) {
-                                            const dupContent = (serverTabs[dupTid] && serverTabs[dupTid].content) ? serverTabs[dupTid].content.trim() : '';
-                                            const hasLocalEdits = dirtyTabIds.has(dupTid) || !!(tabsData[dupTid] && tabsData[dupTid].content && tabsData[dupTid].content.trim());
-                                            if (!dupContent && !hasLocalEdits) {
-                                                delete serverTabs[dupTid];
-                                                if (tabsData[dupTid]) {
-                                                    delete tabsData[dupTid];
-                                                    tabsUpdated = true;
-                                                }
-                                                deleteTabFromDB(dupTid);
-                                                if (activeTabId === dupTid) {
-                                                    activeTabId = primaryTid;
-                                                    if (editor && serverTabs[primaryTid]) {
-                                                        editor.value = serverTabs[primaryTid].content || '';
-                                                        editor.readOnly = isReadOnly;
-                                                        updatePreview();
-                                                        updateHUD();
-                                                    }
-                                                }
-                                            } else {
-                                                const extMatch = (serverTabs[dupTid].name || '').match(/\.[^/.]+$/);
-                                                const ext = extMatch ? extMatch[0] : '.txt';
-                                                const base = (serverTabs[dupTid].name || 'tab').replace(/\.[^/.]+$/, '');
-                                                const existingNamesLower = new Set(Object.values(serverTabs).map(t => (t && t.name ? t.name.trim().toLowerCase() : '')));
-                                                let suffixNum = 2;
-                                                let disambiguatedName = `${base}-${suffixNum}${ext}`;
-                                                while (existingNamesLower.has(disambiguatedName.toLowerCase())) {
-                                                    suffixNum++;
-                                                    disambiguatedName = `${base}-${suffixNum}${ext}`;
-                                                }
-                                                existingNamesLower.add(disambiguatedName.toLowerCase());
-                                                serverTabs[dupTid].name = disambiguatedName;
-                                                if (tabsData[dupTid]) {
-                                                    tabsData[dupTid].name = disambiguatedName;
-                                                    tabsUpdated = true;
-                                                }
-                                                dirtyTabIds.add(dupTid);
-                                                tabsContentDirty = true;
-                                                scheduleWorkspaceSave();
-                                            }
+                                        seenNamesLower.add(disambiguated.toLowerCase());
+                                        serverTabs[tid].name = disambiguated;
+                                        if (tabsData[tid]) {
+                                            tabsData[tid].name = disambiguated;
+                                            tabsUpdated = true;
                                         }
+                                        dirtyTabIds.add(tid);
+                                        tabsContentDirty = true;
+                                        scheduleWorkspaceSave();
+                                    } else {
+                                        seenNamesLower.add(lower);
                                     }
-                                }
+                                });
                             }
 
                             // Process server tabs
@@ -4560,7 +5654,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 let sTab = serverTabs[tid];
                                 let content = sTab.content || '';
                                 const isServerSecret = !!sTab.is_secret;
-                                const isCiphertext = content.startsWith("U2FsdGVkX1");
+                                const isCiphertext = isServerSecret ? isSecretEnvelope(content) : isEnvelopeContent(content);
 
                                 if (!tabsData[tid]) { 
                                     tabsData[tid] = { 
@@ -4572,6 +5666,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         secret_pass: null
                                     }; 
                                     tabsUpdated = true;
+                                    if (sTab.name && sTab.name.endsWith('.draw')) drawTabAddedOrChanged = true;
                                     if (tid === activeTabId) {
                                         if (typeof checkLockedTabUI === 'function') checkLockedTabUI(tid);
                                         if (!isServerSecret || tabsData[tid].secret_pass) {
@@ -4580,6 +5675,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                                 if (typeof updateViewVisibility === 'function') updateViewVisibility();
                                                 loadWhiteboardFromTab(content);
                                             } else if (editor) {
+                                                if (glitchInterval) stopCipherGlitchAnimation();
                                                 editor.value = content;
                                                 editor.readOnly = isReadOnly;
                                             }
@@ -4591,9 +5687,24 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         loadMultiPaneContent(2);
                                     }
                                 } else {
+                                    const prevWasDraw = !!(tabsData[tid].name && tabsData[tid].name.endsWith('.draw'));
+                                    const nowIsDraw = !!(sTab.name && sTab.name.endsWith('.draw'));
                                     if (tabsData[tid].name !== sTab.name) { 
                                         tabsData[tid].name = sTab.name; 
-                                        tabsUpdated = true; 
+                                        tabsUpdated = true;
+                                        if (prevWasDraw !== nowIsDraw) {
+                                            drawTabAddedOrChanged = true;
+                                            if (tid === activeTabId) {
+                                                updateViewVisibility();
+                                                if (nowIsDraw) {
+                                                    if (editor) { editor.value = ''; editor.readOnly = true; }
+                                                    loadWhiteboardFromTab(content);
+                                                } else if (editor) {
+                                                    editor.value = content;
+                                                    editor.readOnly = isReadOnly;
+                                                }
+                                            }
+                                        }
                                     }
                                     if (tabsData[tid].is_secret !== isServerSecret) {
                                         tabsData[tid].is_secret = isServerSecret;
@@ -4604,7 +5715,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         }
                                     }
 
-                                    // If secret tab is still ciphertext after decryption attempt (either no password or password changed remotely)
+                                    // If secret tab is still ciphertext after decryption attempt (locked or password changed remotely)
                                     if (isServerSecret && isCiphertext) {
                                         tabsData[tid].secret_pass = null;
                                         tabsData[tid].content = '';
@@ -4634,7 +5745,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         let newCursorPos = null;
                                         const isDrawTab = !!(tabsData[tid].name && tabsData[tid].name.endsWith('.draw'));
 
-                                        // Glow the tab if a collaborator changed its content and local user is not viewing it
                                         if (data.last_writer && data.last_writer !== myDeviceId) {
                                             const writerPeer = peerCursorsData[data.last_writer];
                                             const writerName = writerPeer ? writerPeer.name : null;
@@ -4652,7 +5762,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                                 dirtyTabIds.delete(tid);
                                             }
                                         } else if (isDirtyLocally || isCurrentlyTypingInThisTab) {
-                                            // Non-blocking 3-way concurrent merge!
                                             const activeTextarea = (multiNoteMode === 2 && multiPaneTabs.pane2 === tid && document.activeElement === multiPane2Editor)
                                                 ? multiPane2Editor
                                                 : ((tid === activeTabId) ? editor : ((multiNoteMode === 2 && multiPaneTabs.pane2 === tid) ? multiPane2Editor : null));
@@ -4667,7 +5776,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                             tabsContentDirty = true;
                                             scheduleWorkspaceSave();
                                         } else {
-                                            // Clean authoritative update from server
                                             finalContent = content;
                                             tabsData[tid].content = finalContent;
                                             dirtyTabIds.delete(tid);
@@ -4706,6 +5814,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                             if (isDrawP2 || (tabsData[tid].is_secret && !tabsData[tid].secret_pass)) {
                                                 loadMultiPaneContent(2);
                                             } else {
+                                                if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
                                                 const isP2Focused = (document.activeElement === multiPane2Editor);
                                                 const pCursor = (newCursorPos !== null) ? newCursorPos : (multiPane2Editor.selectionStart || 0);
                                                 multiPane2Editor.value = finalContent;
@@ -4722,8 +5831,12 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 }
                                 lastSyncedServerTabs[tid] = { content: content };
                             }
+
+                            if (drawTabAddedOrChanged || isInitialLoad) {
+                                initStrokesListener();
+                            }
                             
-                            // Remove tabs deleted remotely (only when serverTabs has entries and tab is not dirty locally)
+                            // Remove tabs deleted remotely
                             if (Object.keys(serverTabs).length > 0) {
                                 let deletedAnyRemoteTab = false;
                                 let deletedPane2Tab = false;
@@ -4756,15 +5869,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 }
                             }
                             
-                            // Auto-upgrade any legacy or stale guide tabs to v4.6 Pro
-                            const didUpgradeGuides = upgradeExistingGuideTabs();
-                            if (didUpgradeGuides) {
-                                tabsUpdated = true;
-                                saveWorkspace();
-                            }
-                            
                             if (!tabsData[activeTabId]) {
-                                let firstTab = Object.keys(tabsData)[0] || 'main';
+                                let firstTab = tabOrder[0] || Object.keys(tabsData)[0] || 'main';
                                 activeTabId = firstTab;
                                 if (!tabsData[activeTabId]) {
                                     tabsData[activeTabId] = { name: 'main.txt', content: '', is_encrypted: false };
@@ -4773,6 +5879,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 if (isDraw) {
                                     switchTab(firstTab, true);
                                 } else if (editor) {
+                                    if (glitchInterval) stopCipherGlitchAnimation();
                                     editor.value = tabsData[firstTab].content || '';
                                     editor.readOnly = isReadOnly;
                                 }
@@ -4780,9 +5887,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 const isDraw = tabsData[activeTabId] && tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw');
                                 if (isDraw) {
                                     switchTab(activeTabId, true);
-                                } else if (editor) {
+                                } else if (editor && (!tabsData[activeTabId].is_secret || tabsData[activeTabId].secret_pass)) {
                                     const targetContent = tabsData[activeTabId].content || '';
                                     if (!(glitchInterval && currentGlitchOriginal === targetContent)) {
+                                        if (glitchInterval) stopCipherGlitchAnimation();
                                         editor.value = targetContent;
                                     }
                                     editor.readOnly = isReadOnly;
@@ -4795,33 +5903,32 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             }
                             
                             lastSavedTabsJSON = JSON.stringify(tabsData);
-                            try { localStorage.setItem('quickpad_cached_tabs_' + token, serializeTabsForLocalCache(tabsData)); } catch(e){}
+                            if (!isReadOnly && !isBurnMode && !isDuressUnlocked) {
+                                await persistTabsCache(token);
+                            }
                             if (tabsUpdated || isInitialLoad) renderTabs();
                             updateMultiPaneSelectors();
                             if (typeof checkLockedTabUI === 'function') checkLockedTabUI(activeTabId);
                         }
 
                         if (data.cursors) {
-                            let activeUsers = new Map();
-                            activeUsers.set(myDeviceId, { name: myUsername, avatar: myAvatarUrl, speaking: isVoiceTransmitting });
-                            
                             const now = Date.now();
                             for (let cid in data.cursors) {
                                 if (cid === myDeviceId) continue;
                                 let c = data.cursors[cid];
                                 if (!c) continue;
 
-                                // Self-Ghost Detection: If a stale cursor in Firestore belongs to our own browser/device instance
-                                // (e.g. from a page reload, Service Worker claim, or mobile QR scanner handoff), purge it immediately!
-                                const isSameInstance = (c.deviceInstanceId && c.deviceInstanceId === myDeviceInstanceId) ||
-                                    (c.pubKey && myPublicKeyJwk && c.pubKey.n && myPublicKeyJwk.n && c.pubKey.n === myPublicKeyJwk.n);
-                                const isMobileQrHandoffGhost = isMobileDevice && c.isMobile && c.deviceSig && (c.deviceSig === myDeviceSig) &&
-                                    ((c.name || 'Anon') === (myUsername || 'Anon')) &&
-                                    ((now - joinedWorkspaceAt < 25000) || (typeof c.timestamp === 'number' && c.timestamp <= (lastFirestoreCursorSync || now)));
-                                if ((isSameInstance || isMobileQrHandoffGhost) && !(peerCursorsData[cid] && peerCursorsData[cid].isLocalTab)) {
+                                // Self-Ghost Detection: Only purge stale cursors from OUR OWN device/tab instance
+                                // (Never purge distinct collaborators who happen to own the same iPhone/Android model!)
+                                const isSameOwnGhost = (c.deviceInstanceId && c.deviceInstanceId === myDeviceInstanceId) && (
+                                    isMobileDevice ||
+                                    (c.tabInstanceId && c.tabInstanceId === myTabInstanceId)
+                                );
+                                if (isSameOwnGhost && !(peerCursorsData[cid] && peerCursorsData[cid].isLocalTab)) {
                                     removePeerCursor(cid);
                                     delete peerCursorsData[cid];
-                                    if (db && currentToken && !isBurnMode) {
+                                    delete lastSeenRemoteCursorTs[cid];
+                                    if (db && currentToken && !isBurnMode && !isReadOnly && !isDuressUnlocked) {
                                         try {
                                             const delPayload = {};
                                             delPayload[`cursors.${cid}`] = firebase.firestore.FieldValue.delete();
@@ -4831,19 +5938,19 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     continue;
                                 }
 
-                                // Track whether this peer's remote timestamp actually changed in this snapshot
                                 const remoteChanged = (lastSeenRemoteCursorTs[cid] !== c.timestamp);
                                 if (c.timestamp) lastSeenRemoteCursorTs[cid] = c.timestamp;
                                 const prevPeer = peerCursorsData[cid];
 
-                                // Filter out stale ghost cursors from previous sessions on initial load, or cursors that stopped updating (> 35s local time)
+                                // Generous 120s tolerance on initial load to avoid dropping peers with skewed device clocks;
+                                // once tracked, use local monotonic elapsed time (35s) completely immune to clock skew.
                                 const cursorClockAge = (typeof c.timestamp === 'number') ? (now - c.timestamp) : Infinity;
                                 const localElapsed = prevPeer ? (now - (prevPeer.lastSeenLocalTime || now)) : 0;
-                                if ((isInitialLoad && !prevPeer && cursorClockAge > 35000) || (!remoteChanged && prevPeer && localElapsed > 35000)) {
+                                if ((isInitialLoad && !prevPeer && cursorClockAge > 120000) || (!remoteChanged && prevPeer && localElapsed > 35000)) {
                                     removePeerCursor(cid);
                                     delete peerCursorsData[cid];
-                                    // Purge from cloud if abandoned (> 90s)
-                                    if (db && currentToken && !isBurnMode && (cursorClockAge > 90000 || localElapsed > 90000)) {
+                                    delete lastSeenRemoteCursorTs[cid];
+                                    if (db && currentToken && !isBurnMode && !isReadOnly && !isDuressUnlocked && (cursorClockAge > 180000 || localElapsed > 60000)) {
                                         try {
                                             const delPayload = {};
                                             delPayload[`cursors.${cid}`] = firebase.firestore.FieldValue.delete();
@@ -4863,6 +5970,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     name: c.name || 'Anon',
                                     pubKey: c.pubKey || null,
                                     deviceInstanceId: c.deviceInstanceId || null,
+                                    tabInstanceId: c.tabInstanceId || null,
                                     deviceSig: c.deviceSig || null,
                                     isMobile: !!c.isMobile,
                                     tabId: c.tabId || 'main',
@@ -4875,12 +5983,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     lastLaserTime: prevLaserTime,
                                     isLocalTab: wasLocalTab
                                 };
-                                activeUsers.set(cid, {
-                                    name: c.name || 'Anon',
-                                    avatar: c.avatar || '',
-                                    speaking: !!c.speaking,
-                                    pubKey: c.pubKey || null
-                                });
                                 
                                 const isVisibleInPane1 = (c.tabId === activeTabId);
                                 const isVisibleInPane2 = (multiNoteMode === 2 && multiPaneTabs.pane2 === c.tabId);
@@ -4893,63 +5995,67 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     }
                                 }
 
-                                // Check remote cursor emoji flare (only spawn if viewing the same tab; immune to cross-device clock skew)
+                                // Check remote cursor emoji flare
                                 if (c.flare && c.flare.timestamp) {
                                     const isFreshFlare = (peerCursorsData[cid].lastFlareTime !== c.flare.timestamp) && (!isInitialLoad || Math.abs(now - c.flare.timestamp) < 5000);
                                     if (isFreshFlare) {
                                         if (isVisibleInPane1 || isVisibleInPane2) {
                                             const targetTa = isVisibleInPane1 ? editor : multiPane2Editor;
-                                            spawnFlareParticle(c.pos, c.flare.emoji, false, getCaretCoordinates(targetTa, c.pos));
+                                            if (targetTa && targetTa.offsetParent !== null) {
+                                                spawnFlareParticle(c.pos, c.flare.emoji, false, getCaretCoordinates(targetTa, c.pos));
+                                            }
                                         }
                                         peerCursorsData[cid].lastFlareTime = c.flare.timestamp;
                                     }
                                 }
 
-                                // v3.0 Check remote collaborator laser pointer & trail (immune to cross-device clock skew)
-                                const laserUpdated = c.laser && c.laser.active && (remoteChanged || peerCursorsData[cid].lastLaserTime !== c.laser.timestamp || Math.abs(now - (c.laser.timestamp || 0)) < 10000);
-                                if (laserUpdated) {
-                                    peerCursorsData[cid].lastLaserTime = c.laser.timestamp || now;
-                                    const rx = typeof c.laser.x === 'number' ? c.laser.x : null;
-                                    const ry = typeof c.laser.y === 'number' ? c.laser.y : null;
-                                    if (rx !== null && ry !== null) {
-                                        const laserTab = (c.laser && c.laser.tabId) ? c.laser.tabId : (c.tabId || null);
-                                        if (!remoteLasers[cid]) {
-                                            remoteLasers[cid] = {
-                                                x: rx,
-                                                y: ry,
-                                                targetX: rx,
-                                                targetY: ry,
-                                                trail: [],
-                                                color: c.laser.color || getPeerColor(cid).color,
-                                                name: c.laser.name || c.name || 'Collaborator',
-                                                tabId: laserTab,
-                                                active: true,
-                                                opacity: 1,
-                                                lastUpdate: now
-                                            };
-                                        } else {
-                                            const rl = remoteLasers[cid];
-                                            rl.targetX = rx;
-                                            rl.targetY = ry;
-                                            rl.color = c.laser.color || rl.color;
-                                            rl.name = c.laser.name || c.name || rl.name;
-                                            rl.tabId = laserTab;
-                                            rl.active = true;
-                                            rl.opacity = 1;
-                                            rl.lastUpdate = now;
+                                // Check remote collaborator laser pointer (skip abandoned lasers on initial load)
+                                const laserAge = c.laser && typeof c.laser.timestamp === 'number' ? Math.abs(now - c.laser.timestamp) : 0;
+                                const laserActiveNow = !!(c.laser && c.laser.active && (!isInitialLoad || laserAge < 15000));
+                                if (laserActiveNow) {
+                                    const laserTsChanged = peerCursorsData[cid].lastLaserTime !== c.laser.timestamp;
+                                    if (laserTsChanged || !remoteLasers[cid]) {
+                                        peerCursorsData[cid].lastLaserTime = c.laser.timestamp || now;
+                                        const rx = typeof c.laser.x === 'number' ? c.laser.x : null;
+                                        const ry = typeof c.laser.y === 'number' ? c.laser.y : null;
+                                        if (rx !== null && ry !== null) {
+                                            const laserTab = (c.laser && c.laser.tabId) ? c.laser.tabId : (c.tabId || null);
+                                            if (!remoteLasers[cid]) {
+                                                remoteLasers[cid] = {
+                                                    x: rx, y: ry, targetX: rx, targetY: ry,
+                                                    normalized: !!c.laser.normalized,
+                                                    trail: [],
+                                                    color: c.laser.color || getPeerColor(cid).color,
+                                                    name: c.laser.name || c.name || 'Collaborator',
+                                                    tabId: laserTab,
+                                                    active: true,
+                                                    opacity: 1,
+                                                    lastUpdate: now
+                                                };
+                                            } else {
+                                                const rl = remoteLasers[cid];
+                                                rl.targetX = rx; rl.targetY = ry;
+                                                rl.normalized = !!c.laser.normalized;
+                                                rl.color = c.laser.color || rl.color;
+                                                rl.name = c.laser.name || c.name || rl.name;
+                                                rl.tabId = laserTab;
+                                                rl.active = true;
+                                                rl.opacity = 1;
+                                                rl.lastUpdate = now;
+                                            }
+                                            if (typeof startLaserLoop === 'function') startLaserLoop();
                                         }
                                     }
                                 } else {
                                     delete remoteLasers[cid];
                                 }
 
-                                // Reciprocate presence if a new peer is discovered so both sides synchronize instantly
                                 if (isNewPeer && typeof syncMyCursor === 'function') {
                                     syncMyCursor(true);
                                 }
                             }
 
-                            // Prune peers that disconnected or timed out (> 35s local time) (unless connected as local tab)
+                            // Prune peers that disconnected or timed out (> 35s local time)
                             for (let existingCid in peerCursorsData) {
                                 if (existingCid === myDeviceId) continue;
                                 const p = peerCursorsData[existingCid];
@@ -4957,48 +6063,69 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 if (!p.isLocalTab && (!data.cursors[existingCid] || (now - pLastSeen > 35000))) {
                                     removePeerCursor(existingCid);
                                     delete peerCursorsData[existingCid];
+                                    delete lastSeenRemoteCursorTs[existingCid];
+                                    delete unreadMessages[existingCid];
                                 }
                             }
 
-                            // Deduplicate any ghost cursors from the same device/QR scan before updating UI
                             deduplicatePeerCursors(now);
-
-                            // Update presence UI
-                            if (typeof updatePresenceUI === 'function') {
-                                updatePresenceUI();
-                            }
+                            if (typeof updatePresenceUI === 'function') updatePresenceUI();
                         } else {
-                            // If data.cursors is null/missing, clean up remote peers
                             for (let existingCid in peerCursorsData) {
                                 if (existingCid === myDeviceId) continue;
                                 const p = peerCursorsData[existingCid];
                                 if (!p.isLocalTab) {
                                     removePeerCursor(existingCid);
                                     delete peerCursorsData[existingCid];
+                                    delete lastSeenRemoteCursorTs[existingCid];
+                                    delete unreadMessages[existingCid];
                                 }
                             }
-                            if (typeof updatePresenceUI === 'function') {
-                                updatePresenceUI();
-                            }
+                            if (typeof updatePresenceUI === 'function') updatePresenceUI();
                         }
 
                         if (data.dms) {
-                            globalDms = data.dms;
+                            // Merge server DMs while preserving any local optimistic messages not yet committed
+                            const mergedDms = {};
+                            for (const k in data.dms) {
+                                mergedDms[k] = Array.isArray(data.dms[k]) ? [...data.dms[k]] : [];
+                            }
+                            for (const k in globalDms) {
+                                const localArr = globalDms[k] || [];
+                                if (!mergedDms[k]) mergedDms[k] = [];
+                                const seenIds = new Set(mergedDms[k].map(m => m && m.id));
+                                localArr.forEach(m => {
+                                    if (m && m._optimistic && !seenIds.has(m.id)) {
+                                        mergedDms[k].push(m);
+                                    }
+                                });
+                            }
+                            globalDms = mergedDms;
                             calculateUnread(globalDms);
                             renderChat();
                         }
 
-                        // v3.0 Real-Time Polls Sync
-                        if (data.polls) {
+                        // v3.0 Real-Time Polls Sync (never clobber unsaved local poll votes)
+                        if (data.polls && !isPollsDirty) {
                             workspacePolls = data.polls;
                             if (isMarkdown || isSplitMode) updatePreview();
                             if (multiNoteMode === 2 && multiPanePreviews.pane2) updateMultiPanePreview(2);
                         }
 
-                        // v3.0 WebRTC Wormhole Signal Handling
-                        if (data.wormhole && data.wormhole.to === myDeviceId && data.wormhole.timestamp && data.wormhole.timestamp > lastProcessedWormholeTimestamp && (Date.now() - data.wormhole.timestamp < 60000)) {
-                            lastProcessedWormholeTimestamp = data.wormhole.timestamp;
-                            handleIncomingWormholeSignal(data.wormhole);
+                        // v3.0 WebRTC Wormhole Signal Handling (ID-based deduplication, immune to client clock skew)
+                        if (data.wormhole && data.wormhole.to === myDeviceId && data.wormhole.from !== myDeviceId) {
+                            const sigKey = data.wormhole.signalId || `${data.wormhole.from}_${data.wormhole.type}_${data.wormhole.timestamp}`;
+                            if (!processedWormholeSignalIds.has(sigKey)) {
+                                processedWormholeSignalIds.add(sigKey);
+                                if (processedWormholeSignalIds.size > 100) {
+                                    const oldest = processedWormholeSignalIds.values().next().value;
+                                    processedWormholeSignalIds.delete(oldest);
+                                }
+                                // Skip very old abandoned offers only on initial page load
+                                if (!isInitialLoad || !data.wormhole.timestamp || Math.abs(Date.now() - data.wormhole.timestamp) < 120000) {
+                                    handleIncomingWormholeSignal(data.wormhole);
+                                }
+                            }
                         }
                     } else {
                         hasLoadedInitialCloudSnapshot = true;
@@ -5008,7 +6135,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 if (typeof scheduleWorkspaceSave === 'function') scheduleWorkspaceSave();
                             }, 50);
                         }
-                        // Brand new workspace: start clean, blank and ready for user typing
                         if (tabsData['main'] && !tabsData['main'].content && !isReadOnly && !isBurnMode) {
                             updateHUD();
                             updatePreview();
@@ -5041,6 +6167,11 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             if (remainingMs <= 0) {
                 hudTimerVal.innerText = "00:00 (Expiring)";
                 clearInterval(countdownInterval);
+                countdownInterval = null;
+                if (currentToken && !isBurnMode && !isDuressUnlocked) {
+                    if (!isReadOnly) purgeWorkspaceCloudData(currentToken);
+                    teardownBurnedWorkspace(currentToken);
+                }
                 return;
             }
             const totalSecs = Math.floor(remainingMs / 1000);
@@ -5067,12 +6198,13 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             tabOrder = Object.keys(tabsData);
         }
         if (currentToken) {
-            try { localStorage.setItem('quickpad_tab_order_' + currentToken, JSON.stringify(tabOrder)); } catch(e){}
+            safeStorageSet('quickpad_tab_order_' + currentToken, JSON.stringify(tabOrder));
         }
         return tabOrder;
     }
 
     function reorderTabs(sourceTid, targetTid, insertBefore) {
+        if (isReadOnly || isBurnMode || isDuressUnlocked) return;
         if (!sourceTid || !targetTid || sourceTid === targetTid) return;
         ensureTabOrder();
         const fromIndex = tabOrder.indexOf(sourceTid);
@@ -5100,6 +6232,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     }
 
     function moveTabRelative(tid, direction) {
+        if (isReadOnly || isBurnMode || isDuressUnlocked) return;
         if (!tid || !tabsData[tid]) return;
         ensureTabOrder();
         const idx = tabOrder.indexOf(tid);
@@ -5130,12 +6263,16 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
         ensureTabOrder();
         const idx = tabOrder.indexOf(tid);
-        if (tabCtxMoveLeft) tabCtxMoveLeft.style.display = idx > 0 ? 'flex' : 'none';
-        if (tabCtxMoveRight) tabCtxMoveRight.style.display = idx < tabOrder.length - 1 ? 'flex' : 'none';
+        const canMutate = !isReadOnly && !isBurnMode && !isDuressUnlocked;
+        if (tabCtxMoveLeft) tabCtxMoveLeft.style.display = (canMutate && idx > 0) ? 'flex' : 'none';
+        if (tabCtxMoveRight) tabCtxMoveRight.style.display = (canMutate && idx < tabOrder.length - 1) ? 'flex' : 'none';
+        if (tabCtxRename) tabCtxRename.style.display = canMutate ? 'flex' : 'none';
+        if (tabCtxLock) tabCtxLock.style.display = canMutate ? 'flex' : 'none';
+        if (tabCtxDelete) tabCtxDelete.style.display = canMutate ? 'flex' : 'none';
 
         tabContextMenu.classList.remove('hidden');
-        const menuWidth = 190;
-        const menuHeight = 220;
+        const menuWidth = tabContextMenu.offsetWidth || 190;
+        const menuHeight = tabContextMenu.offsetHeight || 220;
         const posX = Math.min(x, window.innerWidth - menuWidth - 10);
         const posY = Math.min(y, window.innerHeight - menuHeight - 10);
         tabContextMenu.style.left = `${Math.max(10, posX)}px`;
@@ -5152,12 +6289,13 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             closeTabContextMenu();
         }
     });
+    window.addEventListener('resize', closeTabContextMenu);
 
     if (tabCtxSplit) {
         tabCtxSplit.addEventListener('click', () => {
             const tid = contextMenuTabId;
             closeTabContextMenu();
-            if (tid) {
+            if (tid && tabsData[tid]) {
                 setMultiNoteLayout(2, tid);
                 showToast(`Opened "${tabsData[tid].name}" in Side-by-Side View`, 'info');
             }
@@ -5184,8 +6322,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         tabCtxRename.addEventListener('click', () => {
             const tid = contextMenuTabId;
             closeTabContextMenu();
+            if (isReadOnly || isBurnMode || isDuressUnlocked) return;
             if (tid && tabsContainer) {
-                const tabEl = tabsContainer.querySelector(`.tab[data-tid="${tid}"]`);
+                const tabEl = tabsContainer.querySelector(`.tab[data-tid="${cssEscapeAttr(tid)}"]`);
                 if (tabEl) {
                     const dblclickEvt = new MouseEvent('dblclick', { bubbles: true, cancelable: true });
                     tabEl.dispatchEvent(dblclickEvt);
@@ -5198,7 +6337,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         tabCtxLock.addEventListener('click', () => {
             const tid = contextMenuTabId;
             closeTabContextMenu();
-            if (tid && typeof lockCurrentTab === 'function') {
+            if (isReadOnly || isBurnMode || isDuressUnlocked) return;
+            if (tid && tabsData[tid] && typeof lockCurrentTab === 'function') {
                 if (activeTabId !== tid) switchTab(tid);
                 lockCurrentTab();
             }
@@ -5209,8 +6349,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         tabCtxDelete.addEventListener('click', () => {
             const tid = contextMenuTabId;
             closeTabContextMenu();
+            if (isReadOnly || isBurnMode || isDuressUnlocked) return;
             if (tid && tabsContainer) {
-                const tabEl = tabsContainer.querySelector(`.tab[data-tid="${tid}"] .tab-close`);
+                const tabEl = tabsContainer.querySelector(`.tab[data-tid="${cssEscapeAttr(tid)}"] .tab-close`);
                 if (tabEl) tabEl.click();
             }
         });
@@ -5218,6 +6359,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     // --- Tabs Management with Drag-Scroll, Scroll Arrows & All-Tabs Quick Switcher ---
     let wasTabStripDragged = false;
+    let wasTouchTabDragged = false;
 
     function updateTabScrollButtons() {
         if (!tabsContainer) return;
@@ -5235,7 +6377,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     function scrollTabIntoView(tid, smooth = true) {
         if (!tabsContainer || !tid) return;
-        const tabEl = tabsContainer.querySelector(`.tab[data-tid="${tid}"]`);
+        const tabEl = tabsContainer.querySelector(`.tab[data-tid="${cssEscapeAttr(tid)}"]`);
         if (!tabEl) return;
         const containerWidth = tabsContainer.clientWidth;
         if (containerWidth <= 0) return;
@@ -5268,6 +6410,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (allTabsMenuSubtitle) allTabsMenuSubtitle.innerText = `${total} ${total === 1 ? 'note' : 'notes'}`;
         if (!allTabsList) return;
 
+        const canMutate = !isReadOnly && !isBurnMode && !isDuressUnlocked;
         allTabsList.innerHTML = '';
         tabOrder.forEach((tid, idx) => {
             const tab = tabsData[tid];
@@ -5308,18 +6451,68 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             };
             actions.appendChild(splitBtn);
 
-            const delMiniBtn = document.createElement('button');
-            delMiniBtn.type = 'button';
-            delMiniBtn.className = 'all-tabs-mini-btn delete';
-            delMiniBtn.title = `Delete "${tab.name}"`;
-            delMiniBtn.innerText = '✕';
-            delMiniBtn.onclick = (e) => {
-                e.stopPropagation();
-                closeAllDropdowns();
-                const tabCloseEl = tabsContainer ? tabsContainer.querySelector(`.tab[data-tid="${tid}"] .tab-close`) : null;
-                if (tabCloseEl) tabCloseEl.click();
-            };
-            actions.appendChild(delMiniBtn);
+            if (canMutate) {
+                const renameMiniBtn = document.createElement('button');
+                renameMiniBtn.type = 'button';
+                renameMiniBtn.className = 'all-tabs-mini-btn';
+                renameMiniBtn.title = `Rename "${tab.name}"`;
+                renameMiniBtn.innerText = '✏️';
+                renameMiniBtn.onclick = async (e) => {
+                    e.stopPropagation();
+                    closeAllDropdowns();
+                    const curTab = tabsData[tid];
+                    if (!curTab) return;
+                    const newNameRaw = await showCustomPrompt('Rename Tab', 'Enter a new tab name:', curTab.name);
+                    if (!newNameRaw || !newNameRaw.trim()) return;
+                    const oldName = curTab.name;
+                    const uniqueName = makeUniqueTabName(newNameRaw.trim(), tid);
+                    if (uniqueName === oldName) return;
+                    curTab.name = uniqueName;
+                    dirtyTabIds.add(tid);
+                    tabsContentDirty = true;
+                    renderTabs();
+                    if (multiNoteMode === 2) {
+                        if (tid === activeTabId && multiPane1Title) multiPane1Title.innerText = `Pane 1: ${uniqueName}`;
+                        updateMultiPaneSelectors();
+                    }
+                    if (tid === activeTabId && (oldName.endsWith('.draw') !== uniqueName.endsWith('.draw'))) {
+                        updateViewVisibility();
+                        if (uniqueName.endsWith('.draw')) loadWhiteboardFromTab(curTab.content || '');
+                    }
+                    broadcastLocalSync({ type: 'tabs_structure', tabs: tabsData, tab_order: tabOrder, senderId: myDeviceId });
+                    saveWorkspace();
+                    showToast(`Renamed tab to "${uniqueName}"`, 'success');
+                };
+                actions.appendChild(renameMiniBtn);
+
+                const lockMiniBtn = document.createElement('button');
+                lockMiniBtn.type = 'button';
+                lockMiniBtn.className = 'all-tabs-mini-btn';
+                lockMiniBtn.title = tab.is_secret ? `Manage lock for "${tab.name}"` : `Lock "${tab.name}" with a password`;
+                lockMiniBtn.innerText = tab.is_secret ? '🔓' : '🔒';
+                lockMiniBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    closeAllDropdowns();
+                    if (typeof lockCurrentTab === 'function') {
+                        if (activeTabId !== tid) switchTab(tid);
+                        lockCurrentTab();
+                    }
+                };
+                actions.appendChild(lockMiniBtn);
+
+                const delMiniBtn = document.createElement('button');
+                delMiniBtn.type = 'button';
+                delMiniBtn.className = 'all-tabs-mini-btn delete';
+                delMiniBtn.title = `Delete "${tab.name}"`;
+                delMiniBtn.innerText = '✕';
+                delMiniBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    closeAllDropdowns();
+                    const tabCloseEl = tabsContainer ? tabsContainer.querySelector(`.tab[data-tid="${cssEscapeAttr(tid)}"] .tab-close`) : null;
+                    if (tabCloseEl) tabCloseEl.click();
+                };
+                actions.appendChild(delMiniBtn);
+            }
 
             item.appendChild(left);
             item.appendChild(actions);
@@ -5333,27 +6526,71 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             allTabsList.appendChild(item);
         });
 
-        // Add "+ New Note Tab" quick button at the bottom of the dropdown
-        const newTabRow = document.createElement('button');
-        newTabRow.type = 'button';
-        newTabRow.className = 'menu-action-btn';
-        newTabRow.style.marginTop = '4px';
-        newTabRow.style.borderTop = '1px solid var(--border-color)';
-        newTabRow.style.paddingTop = '8px';
-        newTabRow.style.color = 'var(--primary-color)';
-        newTabRow.style.fontWeight = '600';
-        newTabRow.innerHTML = '<span>➕ New Note Tab...</span>';
-        newTabRow.onclick = (e) => {
-            e.stopPropagation();
-            closeAllDropdowns();
-            if (addTabBtn) addTabBtn.click();
-        };
-        allTabsList.appendChild(newTabRow);
+        if (canMutate) {
+            const newTabRow = document.createElement('button');
+            newTabRow.type = 'button';
+            newTabRow.className = 'menu-action-btn';
+            newTabRow.style.marginTop = '4px';
+            newTabRow.style.borderTop = '1px solid var(--border-color)';
+            newTabRow.style.paddingTop = '8px';
+            newTabRow.style.color = 'var(--primary-color)';
+            newTabRow.style.fontWeight = '600';
+            newTabRow.innerHTML = '<span>➕ New Note Tab...</span>';
+            newTabRow.onclick = (e) => {
+                e.stopPropagation();
+                closeAllDropdowns();
+                if (addTabBtn) addTabBtn.click();
+            };
+            allTabsList.appendChild(newTabRow);
+        }
+    }
+
+    async function performDeleteTab(tid) {
+        if (isReadOnly || isBurnMode || isDuressUnlocked) {
+            showToast("Cannot delete tabs in Read-Only mode.", 'error');
+            return;
+        }
+        if (!tid || !tabsData[tid]) return;
+        const tabName = tabsData[tid].name || 'note.txt';
+        const confirmed = await showCustomConfirm("Delete Tab", `Are you sure you want to delete tab "${tabName}"?`);
+        if (!confirmed || !tabsData[tid]) return;
+
+        clearTabRemoteActivity(tid);
+        deletedTabIds.add(tid);
+        delete tabsData[tid];
+        dirtyTabIds.add(tid);
+        isTabOrderDirty = true;
+        tabOrder = tabOrder.filter(id => id !== tid);
+        ensureTabOrder();
+        tabsContentDirty = true;
+        if (tid === activeTabId) {
+            activeTabId = tabOrder[0] || null;
+            if (!activeTabId) {
+                activeTabId = generateToken();
+                tabsData[activeTabId] = { name: 'main.txt', content: '', is_encrypted: false };
+                tabOrder = [activeTabId];
+                dirtyTabIds.add(activeTabId);
+            }
+            switchTab(activeTabId, true);
+        }
+        renderTabs();
+        updateMultiPaneSelectors();
+        broadcastLocalSync({
+            type: 'tabs_structure',
+            tabs: tabsData,
+            tab_order: tabOrder,
+            senderId: myDeviceId
+        });
+        saveWorkspace();
+        showToast("Tab deleted", 'info');
     }
 
     function renderTabs() {
         if (!tabsContainer) return;
+        // Never interrupt an active inline tab rename with a background re-render
+        if (tabsContainer.querySelector('.tab-rename-input')) return;
         const prevScrollLeft = tabsContainer.scrollLeft;
+        const canMutate = !isReadOnly && !isBurnMode && !isDuressUnlocked;
         tabsContainer.innerHTML = '';
         ensureTabOrder();
 
@@ -5361,18 +6598,22 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             if (!tabsData[tid]) return;
             let t = document.createElement('div');
             t.className = 'tab' + (tid === activeTabId ? ' active' : ''); 
-            t.title = (tabsData[tid].is_secret ? '🔒 ' : '') + tabsData[tid].name + ' (Click to switch • Drag bar to scroll • Right-click for options)';
+            t.title = (tabsData[tid].is_secret ? '🔒 ' : '') + tabsData[tid].name + (canMutate ? ' (Click to switch • Double-click to rename • Right-click for options)' : ' (Click to view)');
             t.setAttribute('data-tid', tid);
-            // Only enable native HTML5 drag when all tabs fit or user holds Alt/Shift,
-            // so regular mouse dragging smoothly scrolls the tab bar when there are many tabs
             t.draggable = false;
-            t.addEventListener('mousedown', (e) => {
-                if (e.altKey || e.shiftKey || (tabsContainer.scrollWidth <= tabsContainer.clientWidth + 2)) {
-                    t.draggable = true;
-                } else {
-                    t.draggable = false;
-                }
-            });
+            if (canMutate) {
+                t.addEventListener('mousedown', (e) => {
+                    if (e.target.closest('.tab-close, input')) {
+                        t.draggable = false;
+                        return;
+                    }
+                    if (e.altKey || e.shiftKey || (tabsContainer.scrollWidth <= tabsContainer.clientWidth + 2)) {
+                        t.draggable = true;
+                    } else {
+                        t.draggable = false;
+                    }
+                });
+            }
 
             let remoteDot = document.createElement('span');
             remoteDot.className = 'tab-remote-dot';
@@ -5383,7 +6624,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             titleSpan.innerText = (tabsData[tid].is_secret ? '🔒 ' : '') + tabsData[tid].name;
             t.appendChild(titleSpan);
 
-            // Restore remote active glow if this note is currently being edited by a collaborator
             const isCurrentlyInTab = isTabCurrentlyViewedLocally(tid);
             const remoteActivity = remoteTabActivity.get(tid);
             if (remoteActivity && !isCurrentlyInTab && (Date.now() - remoteActivity.timestamp < 3500)) {
@@ -5392,47 +6632,21 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 t.title = `✍️ ${remoteActivity.peerName || 'Collaborator'} is editing "${tabsData[tid].name}"`;
             }
 
-            let delBtn = document.createElement('span');
-            delBtn.className = 'tab-close';
-            delBtn.innerText = '✕';
-            delBtn.title = `Delete "${tabsData[tid].name}"`;
-            delBtn.onclick = async (e) => {
-                e.stopPropagation();
-                const confirmed = await showCustomConfirm("Delete Tab", `Are you sure you want to delete tab "${tabsData[tid].name}"?`);
-                if (confirmed) {
-                    clearTabRemoteActivity(tid);
-                    delete tabsData[tid];
-                    dirtyTabIds.add(tid);
-                    isTabOrderDirty = true;
-                    tabOrder = tabOrder.filter(id => id !== tid);
-                    ensureTabOrder();
-                    tabsContentDirty = true;
-                    if (tid === activeTabId) {
-                        activeTabId = tabOrder[0] || null;
-                        if (!activeTabId) {
-                            activeTabId = generateToken();
-                            tabsData[activeTabId] = { name: 'main.txt', content: '', is_encrypted: false };
-                            tabOrder = [activeTabId];
-                            dirtyTabIds.add(activeTabId);
-                        }
-                        switchTab(activeTabId);
-                    }
-                    renderTabs();
-                    updateMultiPaneSelectors();
-                    deleteTabFromDB(tid);
-                    broadcastLocalSync({
-                        type: 'tabs_structure',
-                        tabs: tabsData,
-                        tab_order: tabOrder,
-                        senderId: myDeviceId
-                    });
-                    saveWorkspace();
-                    showToast("Tab deleted", 'info');
-                }
-            };
+            let delBtn = null;
+            if (canMutate) {
+                delBtn = document.createElement('span');
+                delBtn.className = 'tab-close';
+                delBtn.innerText = '✕';
+                delBtn.title = `Delete "${tabsData[tid].name}"`;
+                delBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    performDeleteTab(tid);
+                };
+            }
 
             // HTML5 Drag and Drop Handlers
             t.addEventListener('dragstart', (e) => {
+                if (!canMutate) { e.preventDefault(); return; }
                 draggedTabId = tid;
                 e.dataTransfer.effectAllowed = 'move';
                 e.dataTransfer.setData('text/plain', tid);
@@ -5448,10 +6662,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             });
 
             t.addEventListener('dragover', (e) => {
+                if (!canMutate || !draggedTabId || draggedTabId === tid) return;
                 e.preventDefault();
                 e.dataTransfer.dropEffect = 'move';
-                if (!draggedTabId || draggedTabId === tid) return;
-
                 const rect = t.getBoundingClientRect();
                 const midX = rect.left + rect.width / 2;
                 if (e.clientX < midX) {
@@ -5468,16 +6681,13 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             });
 
             t.addEventListener('drop', (e) => {
+                t.classList.remove('drop-before', 'drop-after');
+                if (!canMutate || !draggedTabId || draggedTabId === tid) return;
                 e.preventDefault();
                 e.stopPropagation();
-                t.classList.remove('drop-before', 'drop-after');
-                if (!draggedTabId || draggedTabId === tid) return;
-
                 const rect = t.getBoundingClientRect();
                 const midX = rect.left + rect.width / 2;
-                const insertBefore = e.clientX < midX;
-
-                reorderTabs(draggedTabId, tid, insertBefore);
+                reorderTabs(draggedTabId, tid, e.clientX < midX);
             });
 
             // Touch Drag Support for Tablets & Mobile
@@ -5487,7 +6697,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             let isTouchDragging = false;
 
             t.addEventListener('touchstart', (e) => {
-                if (e.touches.length !== 1) return;
+                if (!canMutate || e.touches.length !== 1) return;
                 touchStartX = e.touches[0].clientX;
                 touchStartY = e.touches[0].clientY;
                 touchTimer = setTimeout(() => {
@@ -5532,6 +6742,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 clearTimeout(touchTimer);
                 if (isTouchDragging) {
                     isTouchDragging = false;
+                    wasTouchTabDragged = true;
+                    setTimeout(() => { wasTouchTabDragged = false; }, 120);
                     t.classList.remove('touch-dragging');
                     document.querySelectorAll('.tab.drop-before, .tab.drop-after').forEach(el => {
                         el.classList.remove('drop-before', 'drop-after');
@@ -5571,6 +6783,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             // Double Click to Rename
             t.ondblclick = (e) => {
                 e.stopPropagation();
+                if (!canMutate || !tabsData[tid]) return;
                 if (t.querySelector('.tab-rename-input')) return;
                 t.draggable = false;
                 const oldName = tabsData[tid].name;
@@ -5586,18 +6799,37 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 input.select();
 
                 let committed = false;
-                const commit = () => {
+                const commit = async () => {
                     if (committed) return;
                     committed = true;
                     if (!tabsData[tid]) {
                         renderTabs();
                         return;
                     }
-                    const val = input.value.trim();
-                    if (val && val !== oldName) {
+                    const rawVal = input.value.trim();
+                    if (rawVal && rawVal !== oldName) {
                         const wasDraw = oldName.endsWith('.draw');
-                        const nowDraw = val.endsWith('.draw');
-                        tabsData[tid].name = val;
+                        const nowDraw = rawVal.endsWith('.draw');
+                        if (wasDraw !== nowDraw) {
+                            if (tabsData[tid].is_secret && !tabsData[tid].secret_pass) {
+                                showToast("Unlock secret tab before changing its format.", 'error');
+                                renderTabs();
+                                return;
+                            }
+                            const hasContent = !!(tabsData[tid].content && tabsData[tid].content.trim());
+                            if (hasContent) {
+                                const okConvert = await showCustomConfirm(
+                                    "Change Tab Format?",
+                                    `Renaming "${oldName}" to "${rawVal}" switches between text and whiteboard mode, clearing its current content. Continue?`
+                                );
+                                if (!okConvert || !tabsData[tid]) {
+                                    renderTabs();
+                                    return;
+                                }
+                            }
+                        }
+                        const uniqueVal = makeUniqueTabName(rawVal, tid);
+                        tabsData[tid].name = uniqueVal;
                         if (wasDraw !== nowDraw) {
                             tabsData[tid].content = '';
                         }
@@ -5614,7 +6846,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             senderId: myDeviceId
                         });
                         if (tid === activeTabId && wasDraw !== nowDraw) {
-                            switchTab(tid);
+                            switchTab(tid, true);
+                            saveWorkspace();
                             if (multiNoteMode === 2 && multiPaneTabs.pane2 === tid) {
                                 loadMultiPaneContent(2);
                             }
@@ -5626,7 +6859,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 loadMultiPaneContent(2);
                             }
                         }
-                        showToast(`Renamed tab to "${val}"`, 'success');
+                        showToast(`Renamed tab to "${uniqueVal}"`, 'success');
                         return;
                     }
                     renderTabs();
@@ -5647,16 +6880,20 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             };
 
             t.onclick = () => {
-                if (wasTabStripDragged) return;
+                if (wasTabStripDragged || wasTouchTabDragged) return;
                 switchTab(tid);
                 scrollTabIntoView(tid, true);
             };
-            t.appendChild(delBtn);
+            if (delBtn) t.appendChild(delBtn);
             tabsContainer.appendChild(t);
         });
 
-        // Restore previous scroll position so background re-renders never jump the tab strip
+        // Restore previous scroll position immediately without smooth-scroll flicker
+        const prevBehavior = tabsContainer.style.scrollBehavior;
+        tabsContainer.style.scrollBehavior = 'auto';
         tabsContainer.scrollLeft = prevScrollLeft;
+        tabsContainer.style.scrollBehavior = prevBehavior;
+
         updateTabScrollButtons();
         renderAllTabsDropdownList();
         requestAnimationFrame(updateTabScrollButtons);
@@ -5731,6 +6968,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     function setupTabScrollButton(btn, direction) {
         if (!btn || !tabsContainer) return;
         let holdInterval = null;
+        let didHoldScroll = false;
 
         const scrollStep = (smooth = true) => {
             const step = Math.max(130, Math.round(tabsContainer.clientWidth * 0.6)) * direction;
@@ -5742,68 +6980,41 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             setTimeout(updateTabScrollButtons, smooth ? 200 : 20);
         };
 
+        const startHold = () => {
+            didHoldScroll = false;
+            clearInterval(holdInterval);
+            holdInterval = setInterval(() => {
+                didHoldScroll = true;
+                scrollStep(false);
+            }, 140);
+        };
+
+        const stopHold = () => {
+            if (holdInterval) {
+                clearInterval(holdInterval);
+                holdInterval = null;
+            }
+        };
+
         btn.addEventListener('click', (e) => {
             e.stopPropagation();
+            if (didHoldScroll) { didHoldScroll = false; return; }
             scrollStep(true);
         });
 
         btn.addEventListener('mousedown', (e) => {
             if (e.button !== 0) return;
-            clearInterval(holdInterval);
-            holdInterval = setInterval(() => scrollStep(false), 140);
+            startHold();
         });
-
-        ['mouseup', 'mouseleave', 'touchend', 'touchcancel'].forEach(evt => {
-            btn.addEventListener(evt, () => {
-                if (holdInterval) {
-                    clearInterval(holdInterval);
-                    holdInterval = null;
-                }
-            });
-        });
+        btn.addEventListener('touchstart', () => startHold(), { passive: true });
+        ['mouseup', 'mouseleave', 'touchend', 'touchcancel'].forEach(evt => btn.addEventListener(evt, stopHold));
     }
 
     setupTabScrollButton(tabsScrollLeftBtn, -1);
     setupTabScrollButton(tabsScrollRightBtn, 1);
 
-    if (allTabsDropdownGroup) {
-        allTabsDropdownGroup.addEventListener('mouseenter', renderAllTabsDropdownList);
-        allTabsDropdownGroup.addEventListener('click', renderAllTabsDropdownList);
-    }
-
     async function deleteActiveTab() {
-        if (!activeTabId || !tabsData[activeTabId]) return;
-        const tabName = tabsData[activeTabId].name;
-        const confirmed = await showCustomConfirm("Delete Tab", `Are you sure you want to delete tab "${tabName}"?`);
-        if (confirmed) {
-            const tid = activeTabId;
-            clearTabRemoteActivity(tid);
-            delete tabsData[tid];
-            dirtyTabIds.add(tid);
-            isTabOrderDirty = true;
-            tabOrder = tabOrder.filter(id => id !== tid);
-            ensureTabOrder();
-            tabsContentDirty = true;
-            activeTabId = tabOrder[0] || null;
-            if (!activeTabId) {
-                activeTabId = generateToken();
-                tabsData[activeTabId] = { name: 'main.txt', content: '', is_encrypted: false };
-                tabOrder = [activeTabId];
-                dirtyTabIds.add(activeTabId);
-            }
-            switchTab(activeTabId);
-            renderTabs();
-            updateMultiPaneSelectors();
-            deleteTabFromDB(tid);
-            broadcastLocalSync({
-                type: 'tabs_structure',
-                tabs: tabsData,
-                tab_order: tabOrder,
-                senderId: myDeviceId
-            });
-            saveWorkspace();
-            showToast("Tab deleted", 'info');
-        }
+        await performDeleteTab(activeTabId);
     }
 
     if (deleteTabMenuBtn) deleteTabMenuBtn.addEventListener('click', deleteActiveTab);
@@ -5834,12 +7045,15 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         document.body.classList.remove('multi-note-active', 'multi-note-2');
 
         if (multiNoteMode === 1) {
+            if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
+            lastFocusedPane = 1;
             updateViewVisibility();
-            if (editor) editor.focus();
+            if (editor && editor.style.display !== 'none' && !editor.readOnly) editor.focus();
             if (multiNote2Btn) multiNote2Btn.classList.remove('active');
             if (splitNotesBtn) splitNotesBtn.classList.remove('active');
-            try { localStorage.setItem('quickpad_multi_note_' + currentToken, '1'); } catch(e){}
+            safeStorageSet('quickpad_multi_note_' + currentToken, '1');
             updateAllVisiblePeerCursors();
+            if (typeof scheduleFocusDimmingUpdate === 'function') scheduleFocusDimmingUpdate();
             syncMyCursor();
             return;
         }
@@ -5848,16 +7062,22 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (splitNotesBtn) splitNotesBtn.classList.add('active');
         if (multiNote2Btn) multiNote2Btn.classList.add('active');
 
-        // Ensure there are at least 2 tabs for the side-by-side view
+        // Ensure there are at least 2 tabs when editing is permitted (never synthesize tabs in Read-Only / Burn / Duress)
         const availableTabs = tabOrder.filter(tid => tabsData[tid]);
-        if (availableTabs.length < 2) {
+        if (availableTabs.length < 2 && !isReadOnly && !isBurnMode && !isDuressUnlocked) {
             const newTid = generateToken();
-            tabsData[newTid] = { name: 'notes-2.txt', content: '', is_encrypted: false };
+            tabsData[newTid] = { name: makeUniqueTabName('notes-2.txt'), content: '', is_encrypted: false };
             tabOrder.push(newTid);
             dirtyTabIds.add(newTid);
             isTabOrderDirty = true;
             renderTabs();
             tabsContentDirty = true;
+            broadcastLocalSync({
+                type: 'tabs_structure',
+                tabs: tabsData,
+                tab_order: tabOrder,
+                senderId: myDeviceId
+            });
             scheduleWorkspaceSave();
         }
 
@@ -5877,8 +7097,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         updateMultiPaneSelectors();
         loadMultiPaneContent(2);
 
-        try { localStorage.setItem('quickpad_multi_note_' + currentToken, '2'); } catch(e){}
+        if (!isReadOnly) safeStorageSet('quickpad_multi_note_' + currentToken, '2');
         updateAllVisiblePeerCursors();
+        if (typeof scheduleFocusDimmingUpdate === 'function') scheduleFocusDimmingUpdate();
         syncMyCursor();
         if (isLaserActive) {
             laserTrail = [];
@@ -5896,7 +7117,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 multiPaneTabs.pane2 = candidate || activeTabId || tabOrder[0];
                 reassigned = true;
             }
-            multiPane2Select.innerHTML = '';
 
             const allTids = [...tabOrder];
             if (tabsData) {
@@ -5905,16 +7125,29 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 }
             }
 
+            const desiredOptions = [];
             allTids.forEach(tid => {
                 if (!tabsData[tid]) return;
-                const opt = document.createElement('option');
-                opt.value = tid;
                 const isRemoteActive = remoteTabActivity.has(tid) && !isTabCurrentlyViewedLocally(tid);
                 const prefix = isRemoteActive ? '✍️ ' : (tabsData[tid].is_secret ? '🔒 ' : '');
-                opt.innerText = prefix + tabsData[tid].name;
-                if (tid === multiPaneTabs.pane2) opt.selected = true;
-                multiPane2Select.appendChild(opt);
+                desiredOptions.push({ value: tid, label: prefix + tabsData[tid].name });
             });
+
+            // Only rebuild <option> elements when list/labels actually changed (never break open native pickers)
+            const sig = desiredOptions.map(o => `${o.value}:${o.label}`).join('|');
+            if (multiPane2Select.dataset.optionsSig !== sig) {
+                multiPane2Select.dataset.optionsSig = sig;
+                multiPane2Select.innerHTML = '';
+                desiredOptions.forEach(o => {
+                    const opt = document.createElement('option');
+                    opt.value = o.value;
+                    opt.textContent = o.label;
+                    multiPane2Select.appendChild(opt);
+                });
+            }
+            if (multiPaneTabs.pane2 && multiPane2Select.value !== multiPaneTabs.pane2) {
+                multiPane2Select.value = multiPaneTabs.pane2;
+            }
 
             if (reassigned && multiNoteMode === 2 && multiPaneTabs.pane2) {
                 loadMultiPaneContent(2);
@@ -5965,7 +7198,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         }
         if (tab && tab.name && tab.name.endsWith('.draw')) {
             if (tab.content && tab.content.startsWith('data:image/')) {
-                multiPane2Preview.innerHTML = `<div style="display:flex;justify-content:center;align-items:center;padding:16px;"><img src="${escapeHtml(tab.content)}" alt="Whiteboard Preview" style="max-width:100%;border-radius:8px;border:1px solid rgba(0,255,249,0.2);"></div>`;
+                multiPane2Preview.innerHTML = `<div style="display:flex;justify-content:center;align-items:center;padding:16px;"><img src="${escapeHtml(tab.content)}" alt="Whiteboard Preview" style="max-width:100%;border-radius:8px;border:1px solid rgba(var(--primary-rgb),0.25);"></div>`;
             } else {
                 multiPane2Preview.innerText = "🎨 Blank Whiteboard (.draw)";
             }
@@ -5975,20 +7208,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         let raw = (glitchIntervalPane2 ? currentGlitchOriginalPane2 : multiPane2Editor.value) || '';
         if (typeof marked !== 'undefined') {
             try {
-                raw = replaceOutsideCodeBlocks(raw, /==([^=\n\r]+)==/g, '<mark>$1</mark>');
-                raw = processPollMarkup(raw);
-                const parsedHtml = marked.parse(raw);
-                multiPane2Preview.innerHTML = (typeof DOMPurify !== 'undefined') ? DOMPurify.sanitize(parsedHtml, {
-                    ADD_TAGS: ['input', 'button', 'svg', 'path', 'g', 'rect', 'circle', 'line', 'polyline', 'polygon', 'text', 'tspan', 'style', 'defs', 'marker', 'foreignObject', 'span', 'div', 'math', 'semantics', 'mrow', 'mi', 'mo', 'mn', 'msup', 'msub', 'mfrac', 'msqrt', 'mroot', 'mtable', 'mtr', 'mtd', 'annotation', 'mark'],
-                    ADD_ATTR: ['type', 'checked', 'disabled', 'class', 'id', 'style', 'data-poll-id', 'data-opt-idx', 'viewBox', 'd', 'fill', 'stroke', 'stroke-width', 'transform', 'x', 'y', 'width', 'height', 'rx', 'ry', 'cx', 'cy', 'r', 'x1', 'y1', 'x2', 'y2', 'points', 'marker-end', 'marker-start', 'text-anchor', 'dominant-baseline', 'aria-hidden', 'encoding', 'xmlns']
-                }) : parsedHtml;
-                if (typeof hljs !== 'undefined') {
-                    multiPane2Preview.querySelectorAll('pre code').forEach((block) => {
-                        if (!block.classList.contains('language-mermaid')) {
-                            hljs.highlightElement(block);
-                        }
-                    });
-                }
+                // Fix: pass callback function to replaceOutsideCodeBlocks, run BEFORE poll injection, fail closed if DOMPurify missing
+                let processed = replaceOutsideCodeBlocks(raw, (segment) => {
+                    return segment.replace(/==(\S(?:[^=\n\r]*?\S)?)==/g, '<mark class="hl-yellow">$1</mark>');
+                });
+                processed = processPollMarkup(processed, tid);
+                const parsedHtml = (typeof marked.parse === 'function') ? marked.parse(processed) : marked(processed);
+                multiPane2Preview.innerHTML = sanitizeRenderedMarkdown(parsedHtml, raw) || '<p style="color: var(--text-muted); font-style: italic;">(Empty note)</p>';
+                renderMermaidAndKatex(multiPane2Preview);
                 wirePollListeners(multiPane2Preview);
             } catch(e) {
                 multiPane2Preview.innerText = raw;
@@ -5999,8 +7226,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     }
 
     function toggleMultiPanePreview(paneNum = 2) {
+        if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
         multiPanePreviews.pane2 = !multiPanePreviews.pane2;
         const isPrev = multiPanePreviews.pane2;
+        lastFocusedPane = 2;
 
         if (multiPane2MdBtn) {
             multiPane2MdBtn.innerHTML = isPrev ? '<span>✏️ Edit</span>' : '<span>👁️ Preview</span>';
@@ -6036,17 +7265,22 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     function onMultiPaneInput(paneNum = 2) {
         const tid = multiPaneTabs.pane2;
         if (!tid || !tabsData[tid] || !multiPane2Editor) return;
+        if (isReadOnly || isBurnMode || isDuressUnlocked) return;
         if (multiPane2Editor.readOnly || multiPane2Editor.dataset.isPlaceholder === 'true') return;
         if (tabsData[tid].is_secret && !tabsData[tid].secret_pass) return;
         if (tabsData[tid].name && tabsData[tid].name.endsWith('.draw')) return;
 
+        lastFocusedPane = 2;
         tabsData[tid].content = multiPane2Editor.value;
         tabsContentDirty = true;
         dirtyTabIds.add(tid);
 
-        if (activeTabId === tid && editor && editor.value !== multiPane2Editor.value) {
-            editor.value = multiPane2Editor.value;
-            updatePreview();
+        if (activeTabId === tid && editor) {
+            if (glitchInterval) stopCipherGlitchAnimation();
+            if (editor.value !== multiPane2Editor.value) {
+                editor.value = multiPane2Editor.value;
+                updatePreview();
+            }
         }
 
         broadcastLocalSync({
@@ -6062,7 +7296,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         clearTimeout(typingResetTimeout);
         typingResetTimeout = setTimeout(() => { isTyping = false; typingTabId = null; }, 500);
 
-        updateHUD();
+        updateHUD(multiPane2Editor);
         recordKeystrokeForWpm();
         scheduleWorkspaceSave();
         syncMyCursor();
@@ -6098,9 +7332,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     }
 
     if (multiPane2Select) {
-        multiPane2Select.addEventListener('mousedown', updateMultiPaneSelectors);
-        multiPane2Select.addEventListener('pointerdown', updateMultiPaneSelectors);
-        multiPane2Select.addEventListener('focus', updateMultiPaneSelectors);
         multiPane2Select.addEventListener('change', (e) => selectTabInMultiPane(2, e.target.value));
     }
 
@@ -6114,11 +7345,66 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
             });
         });
+        multiPane2Editor.addEventListener('focus', () => {
+            lastFocusedPane = 2;
+            updateHUD(multiPane2Editor);
+        });
         multiPane2Editor.addEventListener('input', () => onMultiPaneInput(2));
+        multiPane2Editor.addEventListener('keydown', (e) => {
+            if (isReadOnly || isBurnMode || isDuressUnlocked || multiPane2Editor.readOnly) return;
+            // Support Cmd/Ctrl+B (Bold) & Cmd/Ctrl+I (Italic) in Pane 2
+            if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+                const k = e.key.toLowerCase();
+                if (k === 'b' || k === 'i') {
+                    e.preventDefault();
+                    if (typeof applyTextFormat === 'function') {
+                        applyTextFormat(k === 'b' ? 'bold' : 'italic', multiPane2Editor);
+                    }
+                    return;
+                }
+            }
+            if (e.key === 'Tab') {
+                e.preventDefault();
+                if (typeof handleTextareaTabIndent === 'function') {
+                    handleTextareaTabIndent(multiPane2Editor, e.shiftKey);
+                    onMultiPaneInput(2);
+                }
+            }
+        });
+        multiPane2Editor.addEventListener('paste', (e) => {
+            if (isReadOnly || isBurnMode || isDuressUnlocked || multiPane2Editor.readOnly) return;
+            const items = (e.clipboardData || window.clipboardData)?.items;
+            if (items) {
+                for (let i = 0; i < items.length; i++) {
+                    if (items[i].type && items[i].type.indexOf('image') !== -1) {
+                        const file = items[i].getAsFile();
+                        if (file) {
+                            e.preventDefault();
+                            handleImageFile(file, multiPane2Editor);
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        multiPane2Editor.addEventListener('drop', (e) => {
+            if (draggedTabId) return;
+            if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                const imgFiles = Array.from(e.dataTransfer.files).filter(f => f.type && f.type.startsWith('image/'));
+                if (imgFiles.length > 0) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!isReadOnly && !isBurnMode && !isDuressUnlocked && !multiPane2Editor.readOnly) {
+                        imgFiles.forEach(f => handleImageFile(f, multiPane2Editor));
+                    }
+                }
+            }
+        });
         multiPane2Editor.addEventListener('keyup', () => {
             if (!isBurnMode) syncMyCursor();
         });
         multiPane2Editor.addEventListener('click', () => {
+            lastFocusedPane = 2;
             if (!isBurnMode) syncMyCursor();
         });
         multiPane2Editor.addEventListener('touchend', () => {
@@ -6203,56 +7489,64 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         const trimmedPass = pass.trim();
 
         // Check covert Duress PIN
-        if (duressPin && trimmedPass === duressPin.trim()) {
-            isDuressUnlocked = true;
-            isReadOnly = true;
+        if (verifyDuressPin(trimmedPass)) {
             if (multiNoteMode > 1) setMultiNoteLayout(1);
             if (multiPane2Editor) multiPane2Editor.value = '';
             if (multiPane2Preview) multiPane2Preview.innerHTML = '';
-            tabsData = { 'main': { name: 'notes.txt', content: duressContent || 'Biology 101 Lecture Notes - Cell Mitosis\n\n1. Interphase\n2. Prophase\n3. Metaphase\n4. Anaphase\n5. Telophase', is_encrypted: false } };
-            tabOrder = ['main'];
-            activeTabId = 'main';
+            enterDuressMode();
             checkLockedTabUI('main');
-            renderTabs();
-            switchTab('main', true);
             return true;
         }
 
         const ciphertext = tab.encrypted_blob || tab.content;
 
-        if (ciphertext && ciphertext.startsWith("U2FsdGVkX1")) {
-            try {
-                if (typeof CryptoJS !== 'undefined') {
-                    const bytes = CryptoJS.AES.decrypt(ciphertext, trimmedPass);
-                    const dec = bytes.toString(CryptoJS.enc.Utf8);
-                    if (dec && dec.length > 0) {
-                        tab.content = dec;
-                        tab.secret_pass = trimmedPass;
-                        tab.encrypted_blob = null;
-                        lastSyncedServerTabs[activeTabId] = { content: dec };
-                        checkLockedTabUI(activeTabId);
-                        const isDraw = tab.name && tab.name.endsWith('.draw');
-                        if (isDraw) {
-                            if (canvasContainer) canvasContainer.classList.remove('hidden');
-                            loadWhiteboardFromTab(dec);
-                        } else if (editor) {
-                            editor.value = dec;
-                            editor.readOnly = isReadOnly;
-                            triggerCipherGlitchAnimation(dec);
-                            editor.focus();
-                        }
-                        if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId) {
-                            loadMultiPaneContent(2, true);
-                        }
-                        updateViewVisibility();
-                        updatePreview();
-                        updateHUD();
-                        renderTabs();
-                        showToast("Tab unlocked successfully!", 'success');
-                        return true;
-                    }
+        if (ciphertext && isSecretEnvelope(ciphertext)) {
+            let decRes;
+            if (ciphertext.startsWith(SECRET_ENVELOPE_V2_PREFIX) && QP) {
+                // Derive with the iteration count recorded in this specific envelope
+                // and cache the keys, so later saves stay synchronous.
+                const inner = await QP.openPass(ciphertext.slice(SECRET_ENVELOPE_V2_PREFIX.length), trimmedPass);
+                let text = inner;
+                if (typeof text === 'string' && text.startsWith(SECRET_ENVELOPE_PREFIX)) text = text.slice(SECRET_ENVELOPE_PREFIX.length);
+                decRes = { ok: inner !== null, text: text || '' };
+            } else {
+                decRes = decryptSecretTabContent(ciphertext, trimmedPass);
+                if (!decRes.ok && decRes.needKey && QP) {
+                    // Legacy outer layer around a QPSEC2 envelope: the synchronous
+                    // path had no cached key, so derive it now and retry.
+                    const inner = await QP.openPass(decRes.envelope, trimmedPass);
+                    let text = inner;
+                    if (typeof text === 'string' && text.startsWith(SECRET_ENVELOPE_PREFIX)) text = text.slice(SECRET_ENVELOPE_PREFIX.length);
+                    decRes = { ok: inner !== null, text: text || '' };
                 }
-            } catch(e) {}
+            }
+            if (decRes.ok) {
+                await warmSecretTabPass(trimmedPass);
+                tab.content = decRes.text;
+                tab.secret_pass = trimmedPass;
+                tab.encrypted_blob = null;
+                lastSyncedServerTabs[activeTabId] = { content: decRes.text };
+                checkLockedTabUI(activeTabId);
+                const isDraw = tab.name && tab.name.endsWith('.draw');
+                if (isDraw) {
+                    if (canvasContainer) canvasContainer.classList.remove('hidden');
+                    loadWhiteboardFromTab(decRes.text);
+                } else if (editor) {
+                    editor.value = decRes.text;
+                    editor.readOnly = isReadOnly;
+                    if (decRes.text) triggerCipherGlitchAnimation(decRes.text);
+                    editor.focus();
+                }
+                if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId) {
+                    loadMultiPaneContent(2, true);
+                }
+                updateViewVisibility();
+                updatePreview();
+                updateHUD();
+                renderTabs();
+                showToast("Tab unlocked successfully!", 'success');
+                return true;
+            }
 
             // Incorrect password
             if (lockedTabError) lockedTabError.classList.remove('hidden');
@@ -6264,25 +7558,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             showToast("Incorrect password.", 'error');
             return false;
         } else {
-            // Tab was empty or not encrypted
-            tab.secret_pass = trimmedPass;
-            checkLockedTabUI(activeTabId);
-            const isDraw = tab.name && tab.name.endsWith('.draw');
-            if (isDraw) {
-                if (canvasContainer) canvasContainer.classList.remove('hidden');
-                loadWhiteboardFromTab(tab.content || '');
-            } else if (editor) {
-                editor.value = tab.content || '';
-                editor.readOnly = isReadOnly;
-                editor.focus();
-            }
-            if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId) {
-                loadMultiPaneContent(2);
-            }
-            updateViewVisibility();
-            renderTabs();
-            showToast("Tab unlocked!", 'success');
-            return true;
+            // Legacy empty unencrypted secret tab (no ciphertext exists yet)
+            if (lockedTabError) lockedTabError.classList.remove('hidden');
+            showToast("Cannot verify password: encrypted vault payload is missing.", 'error');
+            return false;
         }
     }
 
@@ -6303,22 +7582,29 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     async function switchTab(tid, skipSave = false) {
         if (!tabsData[tid]) return;
         if (glitchInterval) stopCipherGlitchAnimation();
+        if (typeof closeSlashPopup === 'function') closeSlashPopup();
+        if (typeof floatingFormatBar !== 'undefined' && floatingFormatBar) floatingFormatBar.classList.add('hidden');
+        if (typeof closeHighlightPalette === 'function') closeHighlightPalette();
 
         if (activeTabId !== tid && activeTabId && tabsData[activeTabId]) {
-            if (tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw')) {
-                if (whiteboardCanvas && whiteboardCanvas.width > 0 && whiteboardCanvas.height > 0 && !wbIsLoading) {
-                    const canvasData = whiteboardCanvas.toDataURL('image/png');
-                    if (tabsData[activeTabId].content !== canvasData) {
-                        tabsData[activeTabId].content = canvasData;
-                        dirtyTabIds.add(activeTabId);
-                        tabsContentDirty = true;
-                        saveWorkspace();
+            const prevTab = tabsData[activeTabId];
+            if (prevTab.name && prevTab.name.endsWith('.draw')) {
+                if (!isReadOnly && !isBurnMode && !isDuressUnlocked && (!prevTab.is_secret || prevTab.secret_pass)) {
+                    if (whiteboardCanvas && whiteboardCanvas.width > 0 && whiteboardCanvas.height > 0 && !wbIsLoading) {
+                        if (strokeBatch.length) broadcastStrokes(false);
+                        let canvasData = whiteboardCanvas.toDataURL('image/webp', 0.85);
+                        if (!canvasData || !canvasData.startsWith('data:image/webp')) canvasData = whiteboardCanvas.toDataURL('image/png');
+                        if (prevTab.content !== canvasData) {
+                            prevTab.content = canvasData;
+                            dirtyTabIds.add(activeTabId);
+                            tabsContentDirty = true;
+                        }
                     }
                 }
-            } else if (editor) {
-                if (!tabsData[activeTabId].is_secret || tabsData[activeTabId].secret_pass) {
-                    if (tabsData[activeTabId].content !== editor.value) {
-                        tabsData[activeTabId].content = editor.value;
+            } else if (editor && !isReadOnly && !isBurnMode && !isDuressUnlocked) {
+                if (!prevTab.is_secret || prevTab.secret_pass) {
+                    if (prevTab.content !== editor.value) {
+                        prevTab.content = editor.value;
                         dirtyTabIds.add(activeTabId);
                         tabsContentDirty = true;
                     }
@@ -6326,13 +7612,20 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             }
         }
         
-        activeTabId = tid; 
+        activeTabId = tid;
+        lastFocusedPane = 1;
         laserTrail = [];
         clearTabRemoteActivity(tid);
-        if (currentToken) {
-            try { localStorage.setItem('quickpad_active_tab_' + currentToken, tid); } catch(e){}
+        if (currentToken && !isReadOnly) {
+            safeStorageSet('quickpad_active_tab_' + currentToken, tid);
         }
-        const isDrawTab = tabsData[tid] && tabsData[tid].name && tabsData[tid].name.endsWith('.draw');
+        const isDrawTab = !!(tabsData[tid] && tabsData[tid].name && tabsData[tid].name.endsWith('.draw'));
+
+        // Tear down active Code Runner sandbox & update badge on tab switch
+        if (typeof codeRunnerDrawer !== 'undefined' && codeRunnerDrawer && !codeRunnerDrawer.classList.contains('hidden')) {
+            if (typeof teardownCodeSandboxes === 'function') teardownCodeSandboxes();
+            if (typeof updateCodeRunnerBadge === 'function') updateCodeRunnerBadge();
+        }
 
         // Check if destination tab is locked and user does NOT have the password
         if (tabsData[tid].is_secret && !tabsData[tid].secret_pass) {
@@ -6351,11 +7644,19 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         checkLockedTabUI(tid);
 
         if (isDrawTab) {
+            if (editor) {
+                editor.value = '';
+                editor.readOnly = true;
+            }
             if (canvasContainer) canvasContainer.classList.remove('hidden');
             loadWhiteboardFromTab(tabsData[tid].content);
             initStrokesListener();
         } else {
             if (canvasContainer) canvasContainer.classList.add('hidden');
+            if (strokesUnsubscribe) {
+                try { strokesUnsubscribe(); } catch(e) {}
+                strokesUnsubscribe = null;
+            }
             if (editor) {
                 editor.value = tabsData[tid] ? tabsData[tid].content : '';
                 editor.readOnly = isReadOnly;
@@ -6377,7 +7678,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             laserTrail = [];
             broadcastLaser(true);
         }
-        if (editor && !isDrawTab && !isMarkdown) editor.focus();
+        if (editor && !isDrawTab && !isMarkdown && !editor.readOnly) editor.focus();
         if (isFocusMode) scheduleFocusDimmingUpdate();
         if (privacyInspectorModal && !privacyInspectorModal.classList.contains('hidden')) updatePrivacyInspector();
         if (!skipSave) saveWorkspace();
@@ -6385,16 +7686,21 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     if (addTabBtn) {
         addTabBtn.onclick = async () => {
-            const name = await showCustomPrompt("New Tab", "Enter a name (use .draw for a whiteboard):", `tab-${Object.keys(tabsData).length + 1}.txt`);
+            if (isReadOnly || isBurnMode || isDuressUnlocked) {
+                showToast("Cannot add tabs in Read-Only mode.", 'error');
+                return;
+            }
+            const name = await showCustomPrompt("New Tab", "Enter a name (use .draw for a whiteboard):", makeUniqueTabName(`tab-${Object.keys(tabsData).length + 1}.txt`));
             if (name && name.trim()) {
                 let tid = generateToken();
-                tabsData[tid] = { name: name.trim(), content: '', is_encrypted: false };
+                const uniqueName = makeUniqueTabName(name.trim());
+                tabsData[tid] = { name: uniqueName, content: '', is_encrypted: false };
                 ensureTabOrder();
                 if (!tabOrder.includes(tid)) tabOrder.push(tid);
                 tabsContentDirty = true;
                 dirtyTabIds.add(tid);
                 isTabOrderDirty = true;
-                await switchTab(tid);
+                await switchTab(tid, true);
                 updateMultiPaneSelectors();
                 broadcastLocalSync({
                     type: 'tabs_structure',
@@ -6402,13 +7708,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     tab_order: tabOrder,
                     senderId: myDeviceId
                 });
-                showToast("New tab created", 'success');
+                saveWorkspace();
+                showToast(`Created tab "${uniqueName}"`, 'success');
             }
         };
     }
 
     async function deleteTabFromDB(tid) {
-        if (isBurnMode || !db || !currentToken) return;
+        if (isReadOnly || isBurnMode || isDuressUnlocked || !db || !currentToken) return;
         try {
             const payload = {
                 last_writer: myDeviceId,
@@ -6421,63 +7728,84 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     // --- Workspace Persistence & Recents Tracker ---
     function updateRecentWorkspaces(hash) {
-        if (!hash || isBurnMode || isReadOnly) return;
+        if (!hash || isBurnMode || isReadOnly || isDuressUnlocked) return;
         try {
-            let recents = JSON.parse(localStorage.getItem('quickpad_recents') || '[]');
-            let title = 'Untitled Note';
-            if (tabsData) {
-                for (let tid in tabsData) {
-                    if (tabsData[tid] && tabsData[tid].content && tabsData[tid].content.trim()) {
-                        const firstLine = tabsData[tid].content.trim().split('\n')[0].replace(/^[#*\-_\s>]+/, '').trim();
-                        if (firstLine) {
-                            title = (tabsData[tid].name ? tabsData[tid].name + ': ' : '') + firstLine.substring(0, 30);
-                            break;
-                        }
-                    }
-                }
-            }
-            recents = recents.filter(r => r.hash !== hash);
-            recents.unshift({ hash, title, updated: Date.now() });
+            let recents = JSON.parse(safeStorageGet('quickpad_recents', '[]'));
+            if (!Array.isArray(recents)) recents = [];
+            // Store no title at all: a note name or first line is metadata, and any
+            // key able to render one would have to be stored beside it. Older
+            // entries are rewritten without their title here too.
+            recents = recents
+                .filter(r => r && r.hash && r.hash !== hash)
+                .map(r => ({ hash: r.hash, updated: r.updated || Date.now() }));
+            recents.unshift({ hash, updated: Date.now() });
             recents = recents.slice(0, 10);
-            localStorage.setItem('quickpad_recents', JSON.stringify(recents));
+            safeStorageSet('quickpad_recents', JSON.stringify(recents));
         } catch(e) {}
     }
 
     function getRecentWorkspaces() {
         try {
-            return JSON.parse(localStorage.getItem('quickpad_recents') || '[]');
+            const parsed = JSON.parse(safeStorageGet('quickpad_recents', '[]'));
+            return Array.isArray(parsed) ? parsed : [];
         } catch(e) {
             return [];
         }
     }
 
-    // --- Workspace Save & Encryption ---
+    function recentLabel(entry) {
+        const when = entry && entry.updated
+            ? new Date(entry.updated).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+            : 'saved earlier';
+        const id = String((entry && entry.hash) || '').split('_')[0].slice(0, 6);
+        return id ? `${when} · ${id}` : when;
+    }
+
+    // --- Workspace Save & Encryption (Serialized Queue + Fail-Closed E2EE) ---
+    let isSavingWorkspace = false;
+    // Read by boot-sw.js before a controllerchange reload: never discard typing.
+    window.__qpCanAutoReload = function () {
+        try {
+            return !tabsContentDirty && dirtyTabIds.size === 0 && !isSavingWorkspace && !document.querySelector('.modal:not(.hidden)');
+        } catch (e) { return false; }
+    };
+    let pendingSaveAfterCurrent = false;
+
     async function saveWorkspace() {
         if (debounceTimeout) { clearTimeout(debounceTimeout); debounceTimeout = null; }
         if (saveMaxWaitTimer) { clearTimeout(saveMaxWaitTimer); saveMaxWaitTimer = null; }
         if (isReadOnly || isBurnMode || isDuressUnlocked) return;
         if (!currentToken || !editor) return;
+
+        if (isSavingWorkspace) {
+            pendingSaveAfterCurrent = true;
+            return;
+        }
+        isSavingWorkspace = true;
+
         if (!activeTabId || !tabsData[activeTabId]) {
-            activeTabId = Object.keys(tabsData)[0] || 'main';
+            activeTabId = tabOrder[0] || Object.keys(tabsData)[0] || 'main';
             if (!tabsData[activeTabId]) {
                 tabsData[activeTabId] = { name: 'main.txt', content: '', is_encrypted: false };
             }
         }
         try {
-            const isDraw = tabsData[activeTabId] && tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw');
+            const activeTab = tabsData[activeTabId];
+            const isDraw = activeTab && activeTab.name && activeTab.name.endsWith('.draw');
             if (isDraw) {
-                if (whiteboardCanvas && whiteboardCanvas.width > 0 && whiteboardCanvas.height > 0 && !wbIsLoading) {
-                    const canvasData = whiteboardCanvas.toDataURL('image/png');
-                    if (tabsData[activeTabId].content !== canvasData) {
-                        tabsData[activeTabId].content = canvasData;
+                if ((!activeTab.is_secret || activeTab.secret_pass) && whiteboardCanvas && whiteboardCanvas.width > 0 && whiteboardCanvas.height > 0 && !wbIsLoading) {
+                    let canvasData = whiteboardCanvas.toDataURL('image/webp', 0.85);
+                    if (!canvasData || !canvasData.startsWith('data:image/webp')) canvasData = whiteboardCanvas.toDataURL('image/png');
+                    if (activeTab.content !== canvasData) {
+                        activeTab.content = canvasData;
                         tabsContentDirty = true;
                         dirtyTabIds.add(activeTabId);
                     }
                 }
-            } else if (!tabsData[activeTabId].is_secret || tabsData[activeTabId].secret_pass) {
+            } else if (!activeTab.is_secret || activeTab.secret_pass) {
                 const currentEditorVal = glitchInterval ? currentGlitchOriginal : editor.value;
-                if (tabsData[activeTabId].content !== currentEditorVal) {
-                    tabsData[activeTabId].content = currentEditorVal;
+                if (activeTab.content !== currentEditorVal) {
+                    activeTab.content = currentEditorVal;
                     tabsContentDirty = true;
                     dirtyTabIds.add(activeTabId);
                 }
@@ -6500,29 +7828,35 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             }
             
             let currentTabsJSON = JSON.stringify(tabsData);
-            const needsTabsSave = tabsContentDirty || (currentTabsJSON !== lastSavedTabsJSON) || (dirtyTabIds.size > 0);
+            const needsTabsSave = tabsContentDirty || (currentTabsJSON !== lastSavedTabsJSON) || (dirtyTabIds.size > 0) || isTabOrderDirty;
 
-            // Always persist local cache first so offline or quota-exceeded edits are never lost
-            if (!isReadOnly && !isBurnMode && currentToken) {
+            // Persist encrypted local cache first so offline/quota-exceeded edits are never lost
+            if (currentToken) {
                 const fullHash = window.location.hash && window.location.hash.length > 1
                     ? window.location.hash.substring(1)
                     : (urlKey ? `${currentToken}_${urlKey}` : currentToken);
-                try {
-                    localStorage.setItem('quickpad_last_active_hash', fullHash);
-                    updateRecentWorkspaces(fullHash);
-                    localStorage.setItem('quickpad_cached_tabs_' + currentToken, serializeTabsForLocalCache(tabsData));
-                } catch(e) {}
+                safeStorageSet('quickpad_last_active_hash', fullHash);
+                updateRecentWorkspaces(fullHash);
+                await persistTabsCache(currentToken);
             }
 
-            // Guard against overwriting cloud tabs before the initial Firestore snapshot has arrived on slow networks
+            // Guard against overwriting cloud tabs before the initial Firestore snapshot arrives
             if (db && !hasLoadedInitialCloudSnapshot) {
                 pendingCloudSaveAfterInit = true;
+                setSaveStatus(navigator.onLine ? 'local' : 'error');
                 return;
             }
 
-            // If nothing changed and no timer or dirty polls, skip network write
             if (!needsTabsSave && !timerMinutes && !isPollsDirty) {
                 setSaveStatus(isCloudQuotaExceeded ? 'quota' : 'saved');
+                return;
+            }
+
+            // Fail CLOSED if encryption is expected and CryptoJS failed to load — NEVER upload plaintext to cloud!
+            const hasAnySecretTab = Object.values(tabsData).some(t => t && t.is_secret && t.secret_pass);
+            if ((vaultPassword || hasAnySecretTab) && (typeof CryptoJS === 'undefined' || !QP)) {
+                setSaveStatus('error');
+                showToast("Encryption engine unavailable — cloud sync paused to protect zero-knowledge privacy.", 'error');
                 return;
             }
 
@@ -6540,6 +7874,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 timestamp: Date.now(),
                 pubKey: myPublicKeyJwk,
                 deviceInstanceId: myDeviceInstanceId,
+                tabInstanceId: myTabInstanceId,
                 deviceSig: myDeviceSig,
                 isMobile: isMobileDevice,
                 typing: isCurrentlyTyping
@@ -6547,19 +7882,23 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             if (latestFlare && (Date.now() - latestFlare.timestamp < 3500)) {
                 myCursorData.flare = latestFlare;
             }
-            if (isVoiceTransmitting) {
-                myCursorData.speaking = true;
-            }
+            if (isVoiceTransmitting) myCursorData.speaking = true;
             if (isLaserActive && localLaser.visible && localLaser.inBounds && localLaser.x !== null) {
-                myCursorData.laser = {
-                    active: true,
-                    x: Math.round(localLaser.x),
-                    y: Math.round(localLaser.y),
-                    color: getPeerColor(myDeviceId).color,
-                    name: myUsername || 'Collaborator',
-                    tabId: activeTabForCursor,
-                    timestamp: Date.now()
-                };
+                const laserTabId = localLaser.paneTabId || activeTabForCursor;
+                const laserTabObj = tabsData[laserTabId];
+                if (!laserTabObj || !laserTabObj.is_secret || laserTabObj.secret_pass) {
+                    const hasValidNorm = typeof localLaser.nx === 'number' && typeof localLaser.ny === 'number';
+                    myCursorData.laser = {
+                        active: true,
+                        x: hasValidNorm ? +localLaser.nx.toFixed(4) : +(localLaser.x / Math.max(1, laserCssWidth)).toFixed(4),
+                        y: hasValidNorm ? +localLaser.ny.toFixed(4) : +(localLaser.y / Math.max(1, laserCssHeight)).toFixed(4),
+                        normalized: true,
+                        color: getPeerColor(myDeviceId).color,
+                        name: myUsername || 'Collaborator',
+                        tabId: laserTabId,
+                        timestamp: Date.now()
+                    };
+                }
             }
 
             const isInitialSave = !lastSavedTabsJSON;
@@ -6584,64 +7923,98 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 cursor: myCursorData
             });
 
-            if (isPollsDirty || (isInitialSave && Object.keys(workspacePolls).length > 0)) {
+            // Snapshot dirty flags BEFORE await — only clear them AFTER Firestore confirms write!
+            const wasPollsDirty = isPollsDirty;
+            const wasTabOrderDirty = isTabOrderDirty;
+            const pendingTimerMins = timerMinutes;
+
+            if (wasPollsDirty || (isInitialSave && Object.keys(workspacePolls).length > 0)) {
                 payload.polls = workspacePolls;
-                isPollsDirty = false;
             }
 
-            function serializeTabContent(tid) {
+            async function serializeTabContent(tid) {
                 if (!tabsData[tid]) return null;
-                let contentToSave = tabsData[tid].content || '';
-                if (tabsData[tid].is_secret && !tabsData[tid].secret_pass && tabsData[tid].encrypted_blob) {
-                    contentToSave = tabsData[tid].encrypted_blob;
-                } else if (tabsData[tid].is_secret && tabsData[tid].secret_pass && contentToSave && !contentToSave.startsWith("U2FsdGVkX1") && typeof CryptoJS !== 'undefined') {
-                    contentToSave = CryptoJS.AES.encrypt(contentToSave, tabsData[tid].secret_pass).toString();
+                const tab = tabsData[tid];
+                let contentToSave = tab.content || '';
+                if (tab.is_secret) {
+                    if (!tab.secret_pass && tab.encrypted_blob) {
+                        contentToSave = tab.encrypted_blob;
+                    } else if (tab.secret_pass) {
+                        // QPSEC2 passphrase envelope, even when empty (prevents password hijack)
+                        contentToSave = await encryptSecretTabContentAsync(contentToSave, tab.secret_pass);
+                        if (!contentToSave) throw new Error('Secret-tab encryption unavailable');
+                        tab.encrypted_blob = contentToSave;
+                    }
+                } else if (contentToSave.length > 0) {
+                    if (QP) {
+                        const saveDecision = QP.decideTabSave(contentToSave, dirtyTabIds, tid);
+                        if (saveDecision.skip) {
+                            // Still ciphertext (wrong key or wrapped by an old client).
+                            // Skip this tab so the cloud copy stays intact; never seal
+                            // ciphertext again. The shared helper also clears the dirty
+                            // flag so this tab is not retried every heartbeat.
+                            noteSkippedUnreadableTab();
+                            return SKIP_UNREADABLE_TAB;
+                        }
+                        contentToSave = saveDecision.content;
+                    }
+                    // Authenticated QPV3 envelope, never plaintext (fails closed if no key)
+                    contentToSave = sealWorkspaceContent(contentToSave);
+                    if (!contentToSave) throw new Error('Workspace encryption unavailable');
                 }
-                if (vaultPassword && contentToSave && !contentToSave.startsWith("U2FsdGVkX1") && typeof CryptoJS !== 'undefined') {
-                    contentToSave = CryptoJS.AES.encrypt(contentToSave, vaultPassword).toString();
-                }
-                return { name: tabsData[tid].name, content: contentToSave, is_secret: !!tabsData[tid].is_secret };
+                lastWireCiphertext[tid] = contentToSave;
+                return { name: sealTabName(tab.name), content: contentToSave, is_secret: !!tab.is_secret };
             }
             
-            const sentContents = new Map();
+            const sentTabSnapshots = new Map();
             if (needsTabsSave || isTyping || isInitialSave) {
-                if (isTabOrderDirty || isInitialSave) {
-                    payload.tab_order = tabOrder;
-                    isTabOrderDirty = false;
+                if (wasTabOrderDirty || isInitialSave) {
+                    payload.tab_order = [...tabOrder];
                 }
                 if (isInitialSave) {
                     payload.tabs = {};
                     for (let tid in tabsData) {
-                        payload.tabs[tid] = serializeTabContent(tid);
-                        sentContents.set(tid, tabsData[tid].content);
+                        const sealedTab = await serializeTabContent(tid);
+                        if (sealedTab === SKIP_UNREADABLE_TAB) continue;
+                        payload.tabs[tid] = sealedTab;
+                        sentTabSnapshots.set(tid, {
+                            deleted: false,
+                            name: tabsData[tid].name,
+                            content: tabsData[tid].content,
+                            is_secret: !!tabsData[tid].is_secret
+                        });
                         lastSentByMeTabs[tid] = tabsData[tid].content;
                     }
                 } else {
-                    if (dirtyTabIds.size === 0 && activeTabId) {
-                        dirtyTabIds.add(activeTabId);
-                    }
-                    for (let tid of dirtyTabIds) {
+                    for (let tid of Array.from(dirtyTabIds)) {
                         if (!tabsData[tid]) {
                             if (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue) {
                                 payload[`tabs.${tid}`] = firebase.firestore.FieldValue.delete();
                             }
-                            sentContents.set(tid, null);
+                            sentTabSnapshots.set(tid, { deleted: true });
                             delete lastSentByMeTabs[tid];
                         } else {
-                            payload[`tabs.${tid}`] = serializeTabContent(tid);
-                            sentContents.set(tid, tabsData[tid].content);
+                            const sealedTab = await serializeTabContent(tid);
+                            if (sealedTab === SKIP_UNREADABLE_TAB) continue;
+                            payload[`tabs.${tid}`] = sealedTab;
+                            sentTabSnapshots.set(tid, {
+                                deleted: false,
+                                name: tabsData[tid].name,
+                                content: tabsData[tid].content,
+                                is_secret: !!tabsData[tid].is_secret
+                            });
                             lastSentByMeTabs[tid] = tabsData[tid].content;
                         }
                     }
                 }
             }
             
-            if (timerMinutes) {
-                payload.expires_at = Date.now() + (timerMinutes * 60 * 1000);
-                timerMinutes = null;
+            if (pendingTimerMins) {
+                payload.expires_at = Date.now() + (pendingTimerMins * 60 * 1000);
             }
             
             if (db) {
+                setSaveStatus('saving');
                 showLoader();
                 try {
                     if (isInitialSave) {
@@ -6650,40 +8023,57 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         try {
                             await db.collection("workspaces").doc(currentToken).update(payload);
                         } catch(upErr) {
-                            // Document might not exist yet; fall back to set with nested objects (no dotted keys)
-                            const fallbackPayload = {
-                                is_encrypted: !!vaultPassword,
-                                updated_at: Date.now(),
-                                last_writer: myDeviceId,
-                                tab_order: tabOrder,
-                                tabs: {}
-                            };
-                            if (isTabVisibleNow) {
-                                fallbackPayload.cursors = { [myDeviceId]: myCursorData };
+                            // ONLY run full .set() fallback when the Firestore document does not exist yet!
+                            if (upErr && upErr.code === 'not-found') {
+                                const fallbackPayload = {
+                                    is_encrypted: !!vaultPassword,
+                                    updated_at: Date.now(),
+                                    last_writer: myDeviceId,
+                                    tab_order: [...tabOrder],
+                                    tabs: {}
+                                };
+                                if (isTabVisibleNow) fallbackPayload.cursors = { [myDeviceId]: myCursorData };
+                                if (payload.polls) fallbackPayload.polls = payload.polls;
+                                if (payload.expires_at) fallbackPayload.expires_at = payload.expires_at;
+                                for (let tid in tabsData) {
+                                    const sealedTab = await serializeTabContent(tid);
+                                    if (sealedTab === SKIP_UNREADABLE_TAB) continue;
+                                    fallbackPayload.tabs[tid] = sealedTab;
+                                    sentTabSnapshots.set(tid, {
+                                        deleted: false,
+                                        name: tabsData[tid].name,
+                                        content: tabsData[tid].content,
+                                        is_secret: !!tabsData[tid].is_secret
+                                    });
+                                    lastSentByMeTabs[tid] = tabsData[tid].content;
+                                }
+                                await db.collection("workspaces").doc(currentToken).set(fallbackPayload, { merge: true });
+                            } else {
+                                throw upErr;
                             }
-                            if (payload.polls) fallbackPayload.polls = payload.polls;
-                            if (payload.expires_at) fallbackPayload.expires_at = payload.expires_at;
-                            for (let tid in tabsData) {
-                                fallbackPayload.tabs[tid] = serializeTabContent(tid);
-                                sentContents.set(tid, tabsData[tid].content);
-                                lastSentByMeTabs[tid] = tabsData[tid].content;
-                            }
-                            await db.collection("workspaces").doc(currentToken).set(fallbackPayload, { merge: true });
                         }
                     }
-                    sentContents.forEach((sentVal, tid) => {
-                        if (sentVal === null) {
+
+                    // Write confirmed — now clear only the snapshotted dirty flags that weren't modified mid-flight
+                    if (wasPollsDirty) isPollsDirty = false;
+                    if (wasTabOrderDirty) isTabOrderDirty = false;
+                    if (pendingTimerMins && timerMinutes === pendingTimerMins) timerMinutes = null;
+
+                    sentTabSnapshots.forEach((snap, tid) => {
+                        if (snap.deleted) {
                             delete lastSyncedServerTabs[tid];
                             dirtyTabIds.delete(tid);
+                            deletedTabIds.delete(tid);
                         } else {
-                            lastSyncedServerTabs[tid] = { content: sentVal };
-                            if (tabsData[tid] && tabsData[tid].content === sentVal) {
+                            lastSyncedServerTabs[tid] = { content: snap.content };
+                            const cur = tabsData[tid];
+                            if (cur && cur.content === snap.content && cur.name === snap.name && !!cur.is_secret === snap.is_secret) {
                                 dirtyTabIds.delete(tid);
                             }
                         }
                     });
                     lastSavedTabsJSON = JSON.stringify(tabsData);
-                    if (dirtyTabIds.size === 0) {
+                    if (dirtyTabIds.size === 0 && !isTabOrderDirty) {
                         tabsContentDirty = false;
                     }
                     isCloudQuotaExceeded = false;
@@ -6704,22 +8094,30 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     setTimeout(hideLoader, 200);
                 }
             } else {
+                dirtyTabIds.clear();
+                isPollsDirty = false;
+                isTabOrderDirty = false;
                 lastSavedTabsJSON = currentTabsJSON;
                 tabsContentDirty = false;
-                setSaveStatus('saved');
+                setSaveStatus('local');
             }
         } catch (e) {
             console.error("Error saving workspace:", e);
             hideLoader();
             setSaveStatus('error');
         } finally {
+            isSavingWorkspace = false;
             updateHUD();
+            if (pendingSaveAfterCurrent) {
+                pendingSaveAfterCurrent = false;
+                saveWorkspace();
+            }
         }
     }
 
-    // Heartbeat sync - only save if content is dirty
-    setInterval(() => {
-        if (!document.hidden && !isBurnMode && !isReadOnly && tabsContentDirty) {
+    // Heartbeat sync - only save if content is dirty (tracked for clean burn teardown)
+    let workspaceHeartbeatInterval = setInterval(() => {
+        if (!document.hidden && !isBurnMode && !isReadOnly && !isDuressUnlocked && (tabsContentDirty || dirtyTabIds.size > 0 || isPollsDirty || isTabOrderDirty)) {
             saveWorkspace();
         }
     }, 30000);
@@ -6775,7 +8173,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         const innerWrapWidth = Math.max(0, targetTextarea.clientWidth - padLeft - padRight);
 
         editorMirror.style.boxSizing = 'content-box';
-        editorMirror.style.width = `${innerWrapWidth}px`;
+        editorMirror.style.setProperty('width', `${innerWrapWidth}px`, 'important');
         editorMirror.style.padding = '0';
         editorMirror.style.border = 'none';
         editorMirror.style.margin = '0';
@@ -6818,6 +8216,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         return {
             top: Math.round(finalTop),
             left: Math.round(finalLeft),
+            localTop: Math.round(caretY),
             height: Math.round(lineHeight),
             visible: (caretY >= 0 && caretY <= targetTextarea.clientHeight)
         };
@@ -6826,7 +8225,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     function renderPeerCursor(peerId, pos, peerName = "Anon", tabId = null) {
         if (!cursorsContainer) return;
 
-        // Determine which textarea displays this tab
         let targetTextarea = null;
         if (tabId) {
             if (tabId === activeTabId && editor && editor.offsetParent !== null) {
@@ -6839,8 +8237,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         }
 
         let cursor = document.getElementById('cursor-' + peerId);
-
-        // If target tab is not currently visible on screen in either pane, hide cursor
         if (!targetTextarea) {
             if (cursor) cursor.style.display = 'none';
             return;
@@ -6864,15 +8260,13 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         cursor.style.height = `${coords.height}px`;
         cursor.style.opacity = coords.visible ? '1' : '0';
 
-        // Smart dynamic repositioning for the collaborator name badge:
-        // 1. If near the top boundary (line 1 or coords.top < 26px), flip badge below the cursor line so it is never clipped by the header/top edge
-        if (coords.top < 26) {
+        // Flip badge below line when near top of the textarea (handles 38px Pane headers in 2-Note View)
+        if ((typeof coords.localTop === 'number' ? coords.localTop : coords.top) < 28) {
             cursor.classList.add('tag-below');
         } else {
             cursor.classList.remove('tag-below');
         }
 
-        // 2. If near the right edge of the screen/container, flip badge to right-align so it never bleeds off-screen
         const containerWidth = cursorsContainer.clientWidth || window.innerWidth;
         const approxBadgeWidth = Math.max(45, (peerName.length * 8) + 16);
         if (coords.left + approxBadgeWidth > containerWidth - 10) {
@@ -6905,7 +8299,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     let cursorBroadcastTimeout = null;
     function syncMyCursor(forceCloud = false) {
-        if (!currentToken || isBurnMode || isReadOnly) return;
+        if (!currentToken || isBurnMode || isReadOnly || isDuressUnlocked) return;
         
         const isPane2Active = (multiNoteMode === 2 && document.activeElement === multiPane2Editor);
         const activeEditorForCursor = isPane2Active ? multiPane2Editor : editor;
@@ -6921,6 +8315,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             timestamp: Date.now(),
             pubKey: myPublicKeyJwk,
             deviceInstanceId: myDeviceInstanceId,
+            tabInstanceId: myTabInstanceId,
             deviceSig: myDeviceSig,
             isMobile: isMobileDevice,
             typing: isCurrentlyTyping
@@ -6932,38 +8327,37 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             cursorData.speaking = true;
         }
         if (isLaserActive && localLaser.visible && localLaser.inBounds && localLaser.x !== null) {
-            cursorData.laser = {
-                active: true,
-                x: Math.round(localLaser.x),
-                y: Math.round(localLaser.y),
-                color: getPeerColor(myDeviceId).color,
-                name: myUsername || 'Collaborator',
-                tabId: activeTabForCursor,
-                timestamp: Date.now()
-            };
+            const laserTabId = localLaser.paneTabId || activeTabForCursor;
+            const laserTabObj = tabsData[laserTabId];
+            if (!laserTabObj || !laserTabObj.is_secret || laserTabObj.secret_pass) {
+                const hasValidNorm = typeof localLaser.nx === 'number' && typeof localLaser.ny === 'number';
+                cursorData.laser = {
+                    active: true,
+                    x: hasValidNorm ? +localLaser.nx.toFixed(4) : +(localLaser.x / Math.max(1, laserCssWidth)).toFixed(4),
+                    y: hasValidNorm ? +localLaser.ny.toFixed(4) : +(localLaser.y / Math.max(1, laserCssHeight)).toFixed(4),
+                    normalized: true,
+                    color: getPeerColor(myDeviceId).color,
+                    name: myUsername || 'Collaborator',
+                    tabId: laserTabId,
+                    timestamp: Date.now()
+                };
+            }
         }
 
-        // Always broadcast cursor to local open tabs immediately (zero network cost)
         broadcastLocalSync({
             type: 'cursor_presence',
             senderId: myDeviceId,
             cursor: cursorData
         });
 
-        // Never write cloud presence if this tab/webview is backgrounded, hidden, or prerendering
-        // (prevents mobile QR scanner preview webviews from keeping a 2nd ghost user alive in Firestore)
         if (document.hidden || document.visibilityState === 'hidden' || document.prerendering) {
             return;
         }
 
-        // For Firestore cloud broadcast:
         if (!db || isCloudQuotaExceeded) return;
         const now = Date.now();
-        const hasRemotePeers = Object.keys(peerCursorsData).length > 0;
+        const hasRemotePeers = Object.keys(peerCursorsData).some(id => id !== myDeviceId && peerCursorsData[id] && !peerCursorsData[id].isLocalTab);
         
-        // Responsive throttling:
-        // - Remote peers active: throttle cursor updates to once every 350ms for live tracking
-        // - Alone or background: heartbeat update every 2.5 seconds to keep presence fresh
         const minInterval = hasRemotePeers ? 350 : 2500;
         const elapsed = now - lastFirestoreCursorSync;
 
@@ -6985,22 +8379,24 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
         const updatePayload = {};
         updatePayload[`cursors.${myDeviceId}`] = cursorData;
-        db.collection("workspaces").doc(currentToken).update(updatePayload).catch(err => {
-            // Fallback to set with merge if document or field structure needs initialization
-            if (currentToken && !isBurnMode && !document.hidden && document.visibilityState !== 'hidden') {
+        db.collection("workspaces").doc(currentToken).update(updatePayload).catch(() => {
+            if (currentToken && !isBurnMode && !isReadOnly && !isDuressUnlocked && !document.hidden && document.visibilityState !== 'hidden') {
                 db.collection("workspaces").doc(currentToken).set({ cursors: { [myDeviceId]: cursorData } }, { merge: true }).catch(() => {});
             }
         });
     }
 
-    function updateHUD() {
-        if (!editor) return;
-        const text = (glitchInterval ? currentGlitchOriginal : editor.value) || '';
+    function updateHUD(targetEditor = null) {
+        const activeEd = targetEditor || (multiNoteMode === 2 && lastFocusedPane === 2 && multiPane2Editor ? multiPane2Editor : editor);
+        if (!activeEd) return;
+        const text = (activeEd === editor && glitchInterval)
+            ? currentGlitchOriginal
+            : (activeEd === multiPane2Editor && glitchIntervalPane2 ? currentGlitchOriginalPane2 : activeEd.value) || '';
         if (hudChars) hudChars.innerText = text.length;
         const words = text.trim() ? text.trim().split(/\s+/).length : 0;
         if (hudWords) hudWords.innerText = words;
         if (hudRead) hudRead.innerText = Math.max(1, Math.ceil(words / 200));
-        updateTaskProgress();
+        updateTaskProgress(activeEd);
     }
 
     function showLoader() { if (loader) loader.classList.add('visible'); }
@@ -7010,30 +8406,101 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     window.addEventListener('offline', () => {
         if (loaderText) loaderText.textContent = "Offline (Buffered Locally)";
         if (loader) loader.classList.add('offline', 'visible');
+        setSaveStatus('error');
         showToast("You are offline. Edits are saved locally.", 'info');
     });
 
-    window.addEventListener('online', () => {
+    window.addEventListener('online', async () => {
         if (loaderText) loaderText.textContent = "Back Online! Syncing...";
         if (loader) loader.classList.remove('offline');
-        saveWorkspace();
-        if (!document.hidden && document.visibilityState !== 'hidden') {
-            syncMyCursor(true);
+        if (!isReadOnly && !isBurnMode && !isDuressUnlocked) {
+            await saveWorkspace();
+            if (!document.hidden && document.visibilityState !== 'hidden') {
+                syncMyCursor(true);
+            }
+            if (!isCloudQuotaExceeded && hudSaveStatus && hudSaveStatus.classList.contains('saved')) {
+                showToast("Reconnected! Notes synchronized.", 'success');
+            }
         }
-        showToast("Reconnected! Notes synchronized.", 'success');
         setTimeout(() => {
             if (loader) loader.classList.remove('visible');
             if (loaderText) loaderText.textContent = "Syncing...";
         }, 2000);
     });
 
+    // --- Undo-Preserving Tab / Shift+Tab Multi-Line Indentation ---
+    function handleTextareaTabIndent(ta, isShift) {
+        if (!ta || isReadOnly || isBurnMode || ta.readOnly) return false;
+        const start = ta.selectionStart;
+        const end = ta.selectionEnd;
+        const value = ta.value;
+
+        if (!isShift) {
+            if (start === end) {
+                insertTextPreservingUndo(ta, start, end, "  ");
+                ta.selectionStart = ta.selectionEnd = start + 2;
+                return true;
+            }
+            const lineStart = value.lastIndexOf('\n', start - 1) + 1;
+            const selectedBlock = value.substring(lineStart, end);
+            const lines = selectedBlock.split('\n');
+            const indented = lines.map(l => "  " + l).join('\n');
+            insertTextPreservingUndo(ta, lineStart, end, indented);
+            ta.selectionStart = start + 2;
+            ta.selectionEnd = lineStart + indented.length;
+            return true;
+        } else {
+            const lineStart = value.lastIndexOf('\n', start - 1) + 1;
+            if (start === end) {
+                if (value.startsWith("  ", lineStart)) {
+                    insertTextPreservingUndo(ta, lineStart, lineStart + 2, "");
+                    ta.selectionStart = ta.selectionEnd = Math.max(lineStart, start - 2);
+                    return true;
+                } else if (value.startsWith("\t", lineStart) || value.startsWith(" ", lineStart)) {
+                    insertTextPreservingUndo(ta, lineStart, lineStart + 1, "");
+                    ta.selectionStart = ta.selectionEnd = Math.max(lineStart, start - 1);
+                    return true;
+                }
+                return false;
+            }
+            const selectedBlock = value.substring(lineStart, end);
+            const lines = selectedBlock.split('\n');
+            let firstRemoved = 0;
+            let changed = false;
+            const unindented = lines.map((l, idx) => {
+                if (l.startsWith("  ")) {
+                    if (idx === 0) firstRemoved = 2;
+                    changed = true;
+                    return l.slice(2);
+                } else if (l.startsWith("\t") || l.startsWith(" ")) {
+                    if (idx === 0) firstRemoved = 1;
+                    changed = true;
+                    return l.slice(1);
+                }
+                return l;
+            }).join('\n');
+            if (!changed) return false;
+            insertTextPreservingUndo(ta, lineStart, end, unindented);
+            ta.selectionStart = Math.max(lineStart, start - firstRemoved);
+            ta.selectionEnd = lineStart + unindented.length;
+            return true;
+        }
+    }
+
     // --- Editor Event Handlers ---
     if (editor) {
+        editor.addEventListener('focus', () => {
+            lastFocusedPane = 1;
+            updateHUD(editor);
+        });
+
         editor.addEventListener('input', () => {
-            if (isBurnMode) return;
+            if (isBurnMode || isReadOnly) return;
             if (tabsData[activeTabId] && tabsData[activeTabId].is_secret && !tabsData[activeTabId].secret_pass) return;
+            lastFocusedPane = 1;
             if (tabsData[activeTabId]) tabsData[activeTabId].content = editor.value;
             if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId && multiPane2Editor && multiPane2Editor.value !== editor.value) {
+                if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
                 multiPane2Editor.value = editor.value;
                 if (multiPanePreviews.pane2) updateMultiPanePreview(2);
             }
@@ -7050,9 +8517,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             setSaveStatus('saving');
             clearTimeout(typingResetTimeout);
             typingResetTimeout = setTimeout(() => { isTyping = false; typingTabId = null; }, 500);
-            updateHUD();
+            updateHUD(editor);
             recordKeystrokeForWpm();
-            updateTaskProgress();
             if (isMarkdown || isSplitMode) updatePreview();
             syncMyCursor();
             if (isFocusMode) scheduleFocusDimmingUpdate();
@@ -7068,35 +8534,38 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
         editor.addEventListener('keydown', (e) => {
             if (glitchInterval) stopCipherGlitchAnimation();
+            lastFocusedPane = 1;
             const keyType = e.key === ' ' ? 'space' : (e.key === 'Enter' ? 'enter' : (e.key === 'Backspace' ? 'backspace' : 'key'));
             playMechanicalSound(keyType);
+
+            const modKey = isMacPlatform ? (e.metaKey && !e.ctrlKey) : (e.ctrlKey && !e.metaKey);
+            if (modKey && !e.altKey && !e.shiftKey && !isReadOnly && !isBurnMode && !editor.readOnly) {
+                const k = e.key.toLowerCase();
+                if (k === 'b') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (typeof applyTextFormat === 'function') applyTextFormat('bold', editor);
+                    return;
+                }
+                if (k === 'i') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (typeof applyTextFormat === 'function') applyTextFormat('italic', editor);
+                    return;
+                }
+            }
 
             // Indent / Unindent with Tab Key (skip if slash command popup is open)
             if (e.key === 'Tab' && !slashActive) {
                 if (isReadOnly || isBurnMode || editor.readOnly) return;
                 e.preventDefault();
-                const start = editor.selectionStart;
-                const end = editor.selectionEnd;
-                const value = editor.value;
-
-                if (!e.shiftKey) {
-                    // Insert 2 spaces
-                    editor.value = value.substring(0, start) + "  " + value.substring(end);
-                    editor.selectionStart = editor.selectionEnd = start + 2;
-                } else {
-                    // Shift+Tab Unindent
-                    const before = value.substring(0, start);
-                    const lineStart = before.lastIndexOf('\n') + 1;
-                    if (value.substring(lineStart, lineStart + 2) === "  ") {
-                        editor.value = value.substring(0, lineStart) + value.substring(lineStart + 2);
-                        editor.selectionStart = editor.selectionEnd = Math.max(lineStart, start - 2);
-                    }
-                }
+                if (!handleTextareaTabIndent(editor, e.shiftKey)) return;
                 if (tabsData[activeTabId]) tabsData[activeTabId].content = editor.value;
-            if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId && multiPane2Editor && multiPane2Editor.value !== editor.value) {
-                multiPane2Editor.value = editor.value;
-                if (multiPanePreviews.pane2) updateMultiPanePreview(2);
-            }
+                if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId && multiPane2Editor && multiPane2Editor.value !== editor.value) {
+                    if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
+                    multiPane2Editor.value = editor.value;
+                    if (multiPanePreviews.pane2) updateMultiPanePreview(2);
+                }
                 tabsContentDirty = true;
                 dirtyTabIds.add(activeTabId);
                 broadcastLocalSync({
@@ -7105,7 +8574,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     content: editor.value,
                     senderId: myDeviceId
                 });
-                updateHUD();
+                updateHUD(editor);
                 if (isMarkdown || isSplitMode) updatePreview();
                 syncMyCursor();
                 if (isFocusMode) scheduleFocusDimmingUpdate();
@@ -7122,22 +8591,23 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     if (item.type && item.type.indexOf('image') !== -1) {
                         e.preventDefault();
                         const blob = item.getAsFile();
-                        if (blob) handleImageFile(blob);
+                        if (blob) handleImageFile(blob, editor);
                         return;
                     }
                 }
             }
         });
 
-        // Zero-Knowledge Encrypted Image Drag and Drop
+        // Zero-Knowledge Encrypted Image Drag and Drop (supports multiple images)
         editor.addEventListener('drop', (e) => {
             if (isReadOnly || isBurnMode || editor.readOnly) return;
             if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                const file = e.dataTransfer.files[0];
-                if (file.type && file.type.startsWith('image/')) {
+                const files = Array.from(e.dataTransfer.files);
+                const allImages = files.every(f => f.type && f.type.startsWith('image/'));
+                if (allImages) {
                     e.preventDefault();
                     e.stopPropagation();
-                    handleImageFile(file);
+                    files.forEach(file => handleImageFile(file, editor));
                 }
             }
         });
@@ -7150,12 +8620,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
         editor.addEventListener('click', () => {
             if (isBurnMode) return;
+            lastFocusedPane = 1;
             syncMyCursor();
             if (isFocusMode) scheduleFocusDimmingUpdate();
         });
 
         editor.addEventListener('touchend', () => {
             if (isBurnMode) return;
+            lastFocusedPane = 1;
             setTimeout(() => {
                 syncMyCursor();
                 if (isFocusMode) scheduleFocusDimmingUpdate();
@@ -7171,7 +8643,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     document.addEventListener('selectionchange', () => {
         if ((document.activeElement === editor || document.activeElement === multiPane2Editor) && !isBurnMode) {
             syncMyCursor();
-            if (isFocusMode) scheduleFocusDimmingUpdate();
+            if (isFocusMode && document.activeElement === editor) scheduleFocusDimmingUpdate();
         }
     });
 
@@ -7233,21 +8705,45 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     // --- Quick Copy Button ---
     if (copyBtn) {
         copyBtn.addEventListener('click', async () => {
-            if (glitchInterval) stopCipherGlitchAnimation();
-            if (editor) await copyToClipboard(editor.value, "Note content copied to clipboard!");
+            const usePane2 = multiNoteMode === 2 && lastFocusedPane === 2 && multiPane2Editor && multiPaneTabs.pane2;
+            const targetTid = usePane2 ? multiPaneTabs.pane2 : activeTabId;
+            const targetTab = tabsData[targetTid];
+            if (targetTab && targetTab.is_secret && !targetTab.secret_pass) {
+                showToast("Unlock this secret tab before copying.", "warning");
+                return;
+            }
+            if (targetTab && targetTab.name && targetTab.name.endsWith('.draw')) {
+                showToast("Whiteboards cannot be copied as text — use Export PNG instead.", "info");
+                return;
+            }
+            if (usePane2) {
+                if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
+                await copyToClipboard(multiPane2Editor.value, "Note content copied to clipboard!");
+            } else {
+                if (glitchInterval) stopCipherGlitchAnimation();
+                if (editor) await copyToClipboard(editor.value, "Note content copied to clipboard!");
+            }
         });
     }
 
     // --- Direct Share Modal Trigger ---
     if (shareBtn) {
         shareBtn.addEventListener('click', () => {
+            if (typeof closeAllDropdowns === 'function') closeAllDropdowns();
+            if (isBurnMode || isDuressUnlocked) {
+                showToast("Sharing is disabled in this mode.", "warning");
+                return;
+            }
             updateShareLinks();
             if (shareModal) shareModal.classList.remove('hidden');
         });
     }
 
-    if (copyEditLink) copyEditLink.addEventListener('click', () => shareEditLink && copyToClipboard(shareEditLink.value, "Full Access link copied!"));
-    if (copyViewLink) copyViewLink.addEventListener('click', () => shareViewLink && copyToClipboard(shareViewLink.value, "Read-Only link copied!"));
+    if (copyEditLink) copyEditLink.addEventListener('click', () => {
+        if (isReadOnly) return;
+        if (shareEditLink && shareEditLink.value) copyToClipboard(shareEditLink.value, "Full Access link copied!");
+    });
+    if (copyViewLink) copyViewLink.addEventListener('click', () => shareViewLink && shareViewLink.value && copyToClipboard(shareViewLink.value, "Read-Only link copied!"));
 
     // --- Self-Destruct Burn Notes ---
     const burnLinkModal = document.getElementById('burn-link-modal');
@@ -7258,17 +8754,17 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     const burnClearNoteBtn = document.getElementById('burn-clear-note-btn');
     const doneBurnModalBtn = document.getElementById('done-burn-modal-btn');
 
-    function openBurnLinkModal(url, isWholeNote) {
+    function openBurnLinkModal(url, isWholeNote, copiedOk = true) {
         if (!burnLinkModal) return;
         if (burnNoteUrlInput) {
             burnNoteUrlInput.value = url;
         }
         if (burnCopyFeedback) {
-            burnCopyFeedback.innerText = "🔥 Link copied to your clipboard!";
-            burnCopyFeedback.style.color = "#00fff9";
+            burnCopyFeedback.innerText = copiedOk ? "🔥 Link copied to your clipboard!" : "Click Copy or press Ctrl+C / Cmd+C to copy";
+            burnCopyFeedback.style.color = copiedOk ? "#00fff9" : "#ffb000";
         }
         if (burnClearNoteBtn) {
-            burnClearNoteBtn.style.display = isWholeNote ? 'inline-block' : 'none';
+            burnClearNoteBtn.style.display = (isWholeNote && !isReadOnly && !isBurnMode && !isDuressUnlocked) ? 'inline-block' : 'none';
         }
         burnLinkModal.classList.remove('hidden');
         if (burnNoteUrlInput) {
@@ -7293,6 +8789,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     if (burnClearNoteBtn) {
         burnClearNoteBtn.addEventListener('click', () => {
+            if (isReadOnly || isBurnMode || isDuressUnlocked) return;
+            if (tabsData[activeTabId] && tabsData[activeTabId].is_secret && !tabsData[activeTabId].secret_pass) return;
             if (glitchInterval) stopCipherGlitchAnimation();
             if (editor) editor.value = '';
             if (activeTabId && tabsData[activeTabId]) {
@@ -7304,11 +8802,12 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 tabsContentDirty = true;
             }
             if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId && multiPane2Editor) {
+                if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
                 multiPane2Editor.value = '';
                 if (multiPanePreviews.pane2) updateMultiPanePreview(2);
             }
             if (isMarkdown || isSplitMode) updatePreview();
-            updateHUD();
+            updateHUD(editor);
             broadcastLocalSync({
                 type: 'tab_content',
                 tid: activeTabId,
@@ -7323,12 +8822,24 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     if (burnBtn) {
         burnBtn.addEventListener('click', async () => {
+            if (isBurnMode || isDuressUnlocked) {
+                showToast("Burn notes cannot be created in this mode.", "warning");
+                return;
+            }
+            if (tabsData[activeTabId] && tabsData[activeTabId].is_secret && !tabsData[activeTabId].secret_pass) {
+                showToast("Unlock this secret tab before creating a burn note.", "warning");
+                return;
+            }
             if (glitchInterval) stopCipherGlitchAnimation();
             if (!db && typeof firebase !== 'undefined' && firebase.firestore) {
                 db = firebase.firestore();
             }
             if (!db || !navigator.onLine) {
                 showToast("Burn Notes require an active internet connection.", "error");
+                return;
+            }
+            if (typeof CryptoJS === 'undefined' || !QP) {
+                showToast("Encryption engine unavailable. Refusing to send unencrypted burn note.", "error", 5000);
                 return;
             }
             let content = '';
@@ -7352,35 +8863,31 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
             try {
                 showToast("🔥 Creating self-destruct note...", "info", 1500);
-                const burnId = 'bn' + Math.random().toString(36).substring(2, 14) + Math.random().toString(36).substring(2, 14);
-                const burnKey = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
-                let encryptedContent = content;
-                if (typeof CryptoJS !== 'undefined') {
-                    encryptedContent = CryptoJS.AES.encrypt(content, burnKey).toString();
-                }
-                if (db) {
-                    await db.collection("burn_notes").doc(burnId).set({
-                        content: encryptedContent,
-                        created_at: firebase.firestore.FieldValue.serverTimestamp()
-                    });
-                }
-                const burnUrl = `${window.location.origin}${window.location.pathname}?burn=${burnId}#${burnKey}`;
+                const burnId = 'bn' + generateCryptoRandom(24);
+                const burnKey = generateCryptoRandom(32);
+                const encryptedContent = QP.sealFast('QPBRN1:' + content, burnKey, 'burn');
+                await db.collection("burn_notes").doc(burnId).set({
+                    content: encryptedContent,
+                    created_at: firebase.firestore.FieldValue.serverTimestamp()
+                });
+                const burnUrl = `${getAppBaseUrl()}?burn=${encodeURIComponent(burnId)}#${burnKey}`;
                 
-                await copyToClipboard(burnUrl, "🔥 Burn Link Copied! Send it to your recipient.");
+                const copiedOk = await copyToClipboard(burnUrl, "🔥 Burn Link Copied! Send it to your recipient.");
                 
-                if (selection && editor) {
-                    editor.value = editor.value.substring(0, start) + editor.value.substring(end);
+                if (selection && editor && !isReadOnly && !isBurnMode && !isDuressUnlocked) {
+                    insertTextPreservingUndo(editor, start, end, '');
                     if (activeTabId && tabsData[activeTabId]) {
                         tabsData[activeTabId].content = editor.value;
                         dirtyTabIds.add(activeTabId);
                         tabsContentDirty = true;
                     }
                     if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId && multiPane2Editor) {
+                        if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
                         multiPane2Editor.value = editor.value;
                         if (multiPanePreviews.pane2) updateMultiPanePreview(2);
                     }
                     if (isMarkdown || isSplitMode) updatePreview();
-                    updateHUD();
+                    updateHUD(editor);
                     broadcastLocalSync({
                         type: 'tab_content',
                         tid: activeTabId,
@@ -7391,7 +8898,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 }
 
                 // Display the Burn Note Modal with the URL, copy button, and clear options
-                openBurnLinkModal(burnUrl, !selection);
+                openBurnLinkModal(burnUrl, !selection && !isReadOnly, copiedOk);
             } catch (e) {
                 console.error("Burn note link generation error:", e);
                 showToast("Failed to create burn link.", 'error');
@@ -7401,7 +8908,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     // --- Instant Burn Workspace Right Away ---
     async function instantBurnWorkspace() {
-        if (!currentToken || isBurnMode || isReadOnly) return;
+        if (!currentToken || isBurnMode || isReadOnly || isDuressUnlocked) return;
 
         const confirmed = await showCustomConfirm(
             "💥 Burn Workspace Right Away?",
@@ -7412,40 +8919,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         showToast("🔥 Shredding workspace data...", "warning", 2000);
 
         try {
-            if (db && currentToken) {
-                // Overwrite document with wiped state (no merge) so all ciphertext is eradicated
-                await db.collection("workspaces").doc(currentToken).set({
-                    burned: true,
-                    burned_at: Date.now(),
-                    tabs: {},
-                    cursors: {},
-                    dms: {},
-                    polls: {},
-                    wormhole: null
-                });
+            const tokenToBurn = currentToken;
+            if (db && tokenToBurn) {
+                await purgeWorkspaceCloudData(tokenToBurn);
             }
-
-            // Clear local storage and active tab cache
-            try {
-                localStorage.removeItem(`qp_cached_${currentToken}`);
-                localStorage.removeItem(`qp_active_tab_${currentToken}`);
-                localStorage.removeItem(`quickpad_cached_tabs_${currentToken}`);
-                localStorage.removeItem(`quickpad_active_tab_${currentToken}`);
-                localStorage.removeItem(`quickpad_tab_order_${currentToken}`);
-                localStorage.removeItem('quickpad_last_active_hash');
-            } catch (e) {}
-
-            // Reset URL hash to origin so refreshing does not reload a dead token
-            window.history.replaceState({}, '', window.location.origin + window.location.pathname);
-
-            // Render Zero-Trace screen immediately
-            document.body.innerHTML = `
-                <div style='height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#050811;color:#fff;'>
-                    <div class='splash-badge' style='margin-bottom:15px;color:#ff0055;border-color:rgba(255,0,85,0.4);'>ZERO-TRACE ACTIVE</div>
-                    <h1 class='glitch-text' data-text='WORKSPACE BURNED' style='color:#ff0055;text-shadow:0 0 24px rgba(255,0,85,0.6);margin-bottom:20px;'>WORKSPACE BURNED</h1>
-                    <p style='color:#94a3b8;font-family:monospace;margin-bottom:30px;max-width:400px;text-align:center;'>This workspace has been permanently eradicated. All ciphertext, tabs, and keys were shredded from the server.</p>
-                    <button onclick="if(window.createNewWorkspace){window.createNewWorkspace();}else{try{localStorage.removeItem('quickpad_last_active_hash');}catch(e){};var t=(Math.random().toString(36).substring(2,12)+'_'+Math.random().toString(36).substring(2,12)+'_'+Math.random().toString(36).substring(2,12));try{localStorage.setItem('quickpad_last_active_hash',t);}catch(e){};window.location.href=window.location.origin+window.location.pathname+'#'+t;}" class="btn primary-action" style="font-size:1.05rem;padding:12px 28px;border-radius:10px;cursor:pointer;">Create New Pad</button>
-                </div>`;
+            teardownBurnedWorkspace(
+                tokenToBurn,
+                "This workspace has been permanently eradicated. All ciphertext, tabs, strokes, and keys were shredded from the server."
+            );
         } catch (err) {
             console.error("Instant burn error:", err);
             showToast("Failed to burn workspace.", "error");
@@ -7487,23 +8968,58 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 key = tokenKey.substring(lastIdx + 1);
             }
 
-            const docSnap = await db.collection("burn_notes").doc(token).get();
-            if (docSnap.exists) { 
-                let content = docSnap.data().content;
-                if (key && content && content.startsWith("U2FsdGVkX1") && typeof CryptoJS !== 'undefined') {
+            const docRef = db.collection("burn_notes").doc(token);
+            const result = await db.runTransaction(async (tx) => {
+                const docSnap = await tx.get(docRef);
+                if (!docSnap.exists) {
+                    return { status: 'missing' };
+                }
+                const rawContent = docSnap.data().content;
+                const isEncrypted = typeof rawContent === 'string' && !!(QP && QP.isSealedValue(rawContent));
+                // A body that starts like ciphertext but has a broken shape is
+                // reported as a bad key instead of being deleted as plaintext.
+                const isBrokenCiphertext = typeof rawContent === 'string' && !isEncrypted &&
+                    (rawContent.startsWith('QPV3S:') || rawContent.startsWith('QPV3P:') || rawContent.startsWith('U2FsdGVkX1'));
+                if (isEncrypted) {
+                    if (!key) {
+                        return { status: 'missing_key' };
+                    }
+                    if (typeof CryptoJS === 'undefined' || !QP) {
+                        return { status: 'no_crypto' };
+                    }
                     try {
-                        const bytes = CryptoJS.AES.decrypt(content, key);
-                        const dec = bytes.toString(CryptoJS.enc.Utf8);
-                        if (dec) content = dec;
-                    } catch(e) {
-                        console.error("AES Decryption error:", e);
+                        const dec = QP.openSealedValue(rawContent, key, 'burn');
+                        if (!dec) return { status: 'bad_key' };
+                        const plain = dec.startsWith('QPBRN1:') ? dec.slice(7) : dec;
+                        tx.delete(docRef);
+                        return { status: 'ok', content: plain };
+                    } catch (e) {
+                        return { status: 'bad_key' };
                     }
                 }
+                if (isBrokenCiphertext) return { status: 'bad_key' };
+                tx.delete(docRef);
+                return { status: 'ok', content: rawContent || '' };
+            });
+
+            if (result.status === 'ok') {
                 if (editor) {
-                    editor.value = content; 
-                    showToast("🔥 Self-Destruct Activated: this note has been wiped from the server.", 'error', 7000);
+                    editor.value = result.content;
+                    editor.style.color = '';
                 }
-                await db.collection("burn_notes").doc(token).delete(); 
+                showToast("🔥 Self-Destruct Activated: this note has been wiped from the server.", 'error', 7000);
+            } else if (result.status === 'missing_key' || result.status === 'bad_key') {
+                if (editor) {
+                    editor.value = "🔒 Missing or invalid decryption key.\n\nThis self-destruct note was NOT destroyed because the full decryption link (#key fragment) was missing or invalid. Please reopen the complete URL.";
+                    editor.style.color = "#ffb000";
+                }
+                showToast("Invalid or missing decryption key — note was preserved.", "warning", 6000);
+            } else if (result.status === 'no_crypto') {
+                if (editor) {
+                    editor.value = "⚠️ Decryption engine unavailable. Reload the page with an active connection — the note was NOT destroyed.";
+                    editor.style.color = "#ffb000";
+                }
+                showToast("Encryption library failed to load — note was preserved.", "error", 6000);
             } else {
                 if (editor) {
                     editor.value = "🔥 Note not found or already burned.\n\nThis self-destruct note has already been opened and permanently destroyed from the server.";
@@ -7525,9 +9041,22 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     if (timerBtn) {
         timerBtn.addEventListener('click', async () => {
-            const mins = await showCustomPrompt("Auto-Destruct Timer", "Enter lifetime in minutes (0 to disable):", "15");
+            if (isReadOnly || isBurnMode || isDuressUnlocked) {
+                showToast("Cannot change auto-destruct timer in this mode.", "warning");
+                return;
+            }
+            const mins = await showCustomPrompt("Auto-Destruct Timer", "Enter lifetime in minutes (1–43200, or 0 to disable):", "15");
             if (mins === null) return;
-            const parsed = parseInt(mins);
+            const trimmed = String(mins).trim();
+            if (!/^\d+$/.test(trimmed)) {
+                showToast("Please enter a whole number of minutes (0 to disable).", "error");
+                return;
+            }
+            const parsed = parseInt(trimmed, 10);
+            if (parsed > 43200) {
+                showToast("Maximum timer duration is 43,200 minutes (30 days).", "warning");
+                return;
+            }
             if (parsed > 0) {
                 timerMinutes = parsed;
                 timerBtn.innerHTML = `⏳ ${parsed}m`;
@@ -7535,9 +9064,19 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 showToast(`Auto-destruct set for ${parsed} minutes`, 'info');
             } else {
                 timerMinutes = null;
-                if (countdownInterval) clearInterval(countdownInterval);
-                if (db) await db.collection("workspaces").doc(currentToken).set({ expires_at: null }, { merge: true });
-                timerBtn.innerHTML = '⏳ Set Timer';
+                if (countdownInterval) {
+                    clearInterval(countdownInterval);
+                    countdownInterval = null;
+                }
+                try {
+                    if (db && currentToken) {
+                        await db.collection("workspaces").doc(currentToken).set({ expires_at: null }, { merge: true });
+                    }
+                } catch (e) {
+                    showToast("Failed to clear cloud timer.", "error");
+                    return;
+                }
+                timerBtn.innerHTML = '⏳ Set Self-Destruct Timer';
                 if (hudTimerBadge) hudTimerBadge.classList.add('hidden');
                 showToast("Auto-destruct timer disabled", 'info');
             }
@@ -7545,11 +9084,26 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     }
 
 
-    if (infoBtn) infoBtn.addEventListener('click', () => infoModal && infoModal.classList.remove('hidden'));
+    if (infoBtn) infoBtn.addEventListener('click', () => {
+        if (typeof closeAllDropdowns === 'function') closeAllDropdowns();
+        if (infoModal) infoModal.classList.remove('hidden');
+    });
 
     // Zen Mode
-    if (zenBtn) zenBtn.addEventListener('click', () => document.body.classList.add('zen-mode'));
-    if (zenExitBtn) zenExitBtn.addEventListener('click', () => document.body.classList.remove('zen-mode'));
+    if (zenBtn) zenBtn.addEventListener('click', () => {
+        document.body.classList.add('zen-mode');
+        requestAnimationFrame(() => {
+            if (typeof updateAllVisiblePeerCursors === 'function') updateAllVisiblePeerCursors();
+            if (isFocusMode) scheduleFocusDimmingUpdate();
+        });
+    });
+    if (zenExitBtn) zenExitBtn.addEventListener('click', () => {
+        document.body.classList.remove('zen-mode');
+        requestAnimationFrame(() => {
+            if (typeof updateAllVisiblePeerCursors === 'function') updateAllVisiblePeerCursors();
+            if (isFocusMode) scheduleFocusDimmingUpdate();
+        });
+    });
 
     // --- Merge Conflict Resolution ---
     if (closeMerge) closeMerge.addEventListener('click', () => {
@@ -7578,11 +9132,13 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 if (glitchInterval) stopCipherGlitchAnimation();
                 editor.value = mergedContent;
                 if (isMarkdown || isSplitMode) updatePreview();
-                updateHUD();
+                updateHUD(editor);
             }
             if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeMergeTabId && multiPane2Editor) {
+                if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
                 multiPane2Editor.value = mergedContent;
                 if (multiPanePreviews.pane2) updateMultiPanePreview(2);
+                if (lastFocusedPane === 2) updateHUD(multiPane2Editor);
             }
             broadcastLocalSync({
                 type: 'tab_content',
@@ -7600,65 +9156,125 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     // --- Zero-Knowledge & Privacy Inspector Engine ---
     function updatePrivacyInspector() {
         if (!privacyInspectorModal || privacyInspectorModal.classList.contains('hidden')) return;
+        const activeTab = tabsData[activeTabId];
+        const isDraw = !!(activeTab && activeTab.name && activeTab.name.endsWith('.draw'));
+        const isLockedSecret = !!(activeTab && activeTab.is_secret && !activeTab.secret_pass);
+        const isUnlockedSecret = !!(activeTab && activeTab.is_secret && activeTab.secret_pass);
 
-        // 1. Get current active note plaintext
+        // 1. Get current active note plaintext (never inspect scrambled glitch animation text)
         let plain = '';
-        const isDraw = activeTabId && tabsData[activeTabId] && tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw');
-        if (isDraw) {
-            plain = (tabsData[activeTabId] && tabsData[activeTabId].content) ? `[HTML5 Canvas Drawing: Base64 Encrypted PNG Image (${tabsData[activeTabId].content.length} characters)]` : '[Blank Neon Whiteboard Canvas]';
-        } else if (editor) {
-            plain = editor.value || (tabsData[activeTabId] ? tabsData[activeTabId].content : '');
+        let plainDisplay = '';
+        if (isLockedSecret) {
+            plainDisplay = '[🔒 Locked Secret Tab — Encrypted in RAM & Cloud. Unlock with tab password to inspect plaintext.]';
+        } else if (isDraw) {
+            const drawLen = (activeTab && activeTab.content) ? activeTab.content.length : 0;
+            plain = activeTab && activeTab.content ? activeTab.content : '';
+            plainDisplay = drawLen > 0
+                ? `[HTML5 Canvas Drawing: Base64 Encrypted Image (${drawLen} characters)]`
+                : '[Blank Neon Whiteboard Canvas]';
+        } else {
+            plain = glitchInterval
+                ? (currentGlitchOriginal || '')
+                : ((editor ? editor.value : '') || (activeTab ? activeTab.content : '') || '');
+            plainDisplay = plain.trim()
+                ? (plain.length > 8000 ? plain.slice(0, 8000) + '\n... [truncated for display]' : plain)
+                : '(Note is currently empty - start typing to see live AES encryption)';
         }
 
-        const plainDisplay = plain.trim() ? plain : '(Note is currently empty - start typing to see live AES encryption)';
         if (inspectorPlaintextView) inspectorPlaintextView.innerText = plainDisplay;
-        if (inspectorPlainLength) inspectorPlainLength.innerText = `${plain.length} chars`;
+        if (inspectorPlainLength) {
+            inspectorPlainLength.innerText = isLockedSecret ? 'Locked' : `${plain.length} chars`;
+        }
 
-        // 2. Generate or extract actual live ciphertext
+        // 2. Extract actual last wire ciphertext or compute real AES-256 ciphertext (never fabricate fake ciphertext/salt)
         let ciphertext = '';
-        if (vaultPassword && typeof CryptoJS !== 'undefined') {
+        let cipherNote = '';
+        const cachedWire = (activeTabId && lastWireCiphertext && lastWireCiphertext[activeTabId]) ? lastWireCiphertext[activeTabId] : '';
+        if (isLockedSecret) {
+            ciphertext = cachedWire || (activeTab && activeTab.encrypted_blob) || '';
+            if (!ciphertext) cipherNote = '(Locked secret tab ciphertext awaiting cloud sync)';
+        } else if (cachedWire && !dirtyTabIds.has(activeTabId)) {
+            ciphertext = cachedWire;
+        } else if (vaultPassword && typeof CryptoJS !== 'undefined' && QP) {
             try {
-                const rawToEncrypt = plain.trim() ? plain : 'QuickPad Zero-Knowledge Handshake Verification';
-                ciphertext = CryptoJS.AES.encrypt(rawToEncrypt, vaultPassword).toString();
-            } catch(e) {
-                ciphertext = 'U2FsdGVkX1[Error generating cipher stream]';
+                if (isUnlockedSecret) {
+                    // Secret tabs travel directly as QPSEC2:QPV3P (passphrase-derived), never double-wrapped in the vault key.
+                    ciphertext = encryptSecretTabContent(plain, activeTab.secret_pass) || (activeTab && activeTab.encrypted_blob) || '';
+                    if (!ciphertext) cipherNote = '(Secret tab ciphertext pending next encrypted save)';
+                } else {
+                    const innerPayload = plain.trim() ? plain : 'QuickPad Zero-Knowledge Handshake Verification';
+                    ciphertext = sealWorkspaceContent(innerPayload) || '';
+                }
+            } catch (e) {
+                cipherNote = '[Error generating AES-256 cipher stream]';
             }
         } else {
-            ciphertext = 'U2FsdGVkX1' + (currentToken || 'workspace_token_active');
+            cipherNote = '(Encryption engine unavailable or no active vault key)';
         }
 
-        if (inspectorCiphertextView) inspectorCiphertextView.innerText = ciphertext;
-        if (inspectorCipherLength) inspectorCipherLength.innerText = `${ciphertext.length} bytes`;
+        const cipherDisplay = ciphertext
+            ? (ciphertext.length > 8000 ? ciphertext.slice(0, 8000) + '\n... [truncated for display]' : ciphertext)
+            : cipherNote;
 
-        // 3. Extract OpenSSL 8-Byte Salt & Hex Preview
-        let saltHex = '0x4E 0x2A 0x88 0x1F 0x90 0xBC 0x5D 0x33 (64-bit random)';
-        let cipherSampleHex = '0x7B 0x99 0x21 0xFA 0x04 0x82...';
+        if (inspectorCiphertextView) inspectorCiphertextView.innerText = cipherDisplay;
+        if (inspectorCipherLength) {
+            inspectorCipherLength.innerText = ciphertext
+                ? `${ciphertext.length} bytes${isUnlockedSecret ? ' (QPV3P Secret)' : ''}`
+                : 'N/A';
+        }
 
-        if (ciphertext.startsWith('U2FsdGVkX1')) {
+        // 3. Real envelope parameters from the actual ciphertext on the wire
+        let saltHex = 'Unavailable (no active ciphertext)';
+        let cipherSampleHex = 'Unavailable';
+        let cipherFormat = 'None';
+        const hexBytes = (u8) => Array.from(u8).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' 0x');
+
+        if (ciphertext && typeof ciphertext === 'string') {
             try {
-                const binStr = atob(ciphertext);
-                const bytes = new Uint8Array(binStr.length);
-                for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-                
-                if (bytes.length >= 16) {
-                    const saltBytes = bytes.slice(8, 16);
-                    saltHex = '0x' + Array.from(saltBytes).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' 0x');
+                let body = ciphertext;
+                let nested = false;
+                if (body.startsWith('QPSEC2:')) { body = body.slice(7); nested = true; }
+                if (body.startsWith('QPV3S:') || body.startsWith('QPV3P:')) {
+                    const isPass = body.startsWith('QPV3P:');
+                    const parts = body.slice(6).split(':');
+                    const offset = isPass ? 1 : 0;
+                    const saltBytes = new Uint8Array(base64ToArrayBuffer(parts[offset]));
+                    const ivBytes = new Uint8Array(base64ToArrayBuffer(parts[offset + 1]));
+                    const ctBytes = new Uint8Array(base64ToArrayBuffer(parts[offset + 2]));
+                    cipherFormat = isPass
+                        ? `QPV3P — PBKDF2-SHA256 (${parts[0]} iterations) + AES-256-CBC + HMAC-SHA256`
+                        : 'QPV3S — SHA-512 key schedule + AES-256-CBC + HMAC-SHA256';
+                    if (nested) cipherFormat = 'Nested ' + cipherFormat;
+                    saltHex = '0x' + hexBytes(saltBytes);
+                    cipherSampleHex = 'IV 0x' + hexBytes(ivBytes) + ` · ${ctBytes.length} byte payload`;
+                } else if (ciphertext.startsWith('U2FsdGVkX1')) {
+                    const binStr = atob(ciphertext);
+                    const bytes = new Uint8Array(binStr.length);
+                    for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+                    cipherFormat = 'Legacy OpenSSL — EVP_BytesToKey(MD5, 1 iteration)';
+                    if (bytes.length >= 16) saltHex = '0x' + hexBytes(bytes.slice(8, 16));
+                    if (bytes.length > 16) {
+                        cipherSampleHex = '0x' + hexBytes(bytes.slice(16, Math.min(28, bytes.length))) + `... (${bytes.length - 16} bytes payload)`;
+                    }
                 }
-                if (bytes.length > 16) {
-                    const sampleBytes = bytes.slice(16, Math.min(28, bytes.length));
-                    cipherSampleHex = '0x' + Array.from(sampleBytes).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' 0x') + `... (${bytes.length - 16} bytes payload)`;
-                }
-            } catch(err) {}
+            } catch (err) {
+                saltHex = 'Unavailable';
+                cipherSampleHex = 'Unable to parse bytes';
+            }
         }
 
         if (inspectorSaltHex) inspectorSaltHex.innerText = saltHex;
         if (inspectorCipherHex) inspectorCipherHex.innerText = cipherSampleHex;
+        lastCipherFormat = cipherFormat;
+        if (inspectorFormatLabel) inspectorFormatLabel.innerText = cipherFormat;
     }
 
     function openPrivacyInspector() {
         if (!privacyInspectorModal) return;
-        document.querySelectorAll('.dropdown-group').forEach(g => g.classList.remove('active'));
-        document.querySelectorAll('.dropdown-menu').forEach(m => m.classList.remove('show'));
+        if (typeof closeAllDropdowns === 'function') closeAllDropdowns();
+        if (typeof closeVoiceMaskModal === 'function' && voiceMaskModal && !voiceMaskModal.classList.contains('hidden')) {
+            closeVoiceMaskModal();
+        }
         allModals.forEach(m => m && m.classList.add('hidden'));
 
         privacyInspectorModal.classList.remove('hidden');
@@ -7684,44 +9300,60 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     if (copyInspectionLogBtn) {
         copyInspectionLogBtn.addEventListener('click', async () => {
-            const isDraw = activeTabId && tabsData[activeTabId] && tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw');
-            const plain = isDraw ? `[Canvas Drawing: PNG Base64 (${tabsData[activeTabId].content ? tabsData[activeTabId].content.length : 0} chars)]` : (editor ? editor.value : '');
-            let ciphertext = '';
-            if (vaultPassword && typeof CryptoJS !== 'undefined') {
+            const activeTab = tabsData[activeTabId];
+            const isDraw = !!(activeTab && activeTab.name && activeTab.name.endsWith('.draw'));
+            const isLockedSecret = !!(activeTab && activeTab.is_secret && !activeTab.secret_pass);
+            const isUnlockedSecret = !!(activeTab && activeTab.is_secret && activeTab.secret_pass);
+            const plainLen = isLockedSecret
+                ? 0
+                : (isDraw ? ((activeTab && activeTab.content) ? activeTab.content.length : 0) : ((glitchInterval ? currentGlitchOriginal : (editor ? editor.value : '')) || '').length);
+
+            let ciphertext = (activeTabId && lastWireCiphertext && lastWireCiphertext[activeTabId]) ? lastWireCiphertext[activeTabId] : '';
+            if (!ciphertext && isLockedSecret && activeTab && activeTab.encrypted_blob) {
+                ciphertext = activeTab.encrypted_blob;
+            } else if (!ciphertext && vaultPassword && typeof CryptoJS !== 'undefined' && QP) {
                 try {
-                    ciphertext = CryptoJS.AES.encrypt(plain || 'QuickPad Audit', vaultPassword).toString();
-                } catch(e) {}
+                    const plain = isDraw ? (activeTab.content || '') : ((glitchInterval ? currentGlitchOriginal : (editor ? editor.value : '')) || 'QuickPad Audit');
+                    ciphertext = isUnlockedSecret
+                        ? (encryptSecretTabContent(plain, activeTab.secret_pass) || (activeTab && activeTab.encrypted_blob) || '')
+                        : (sealWorkspaceContent(plain) || '');
+                } catch (e) {}
             }
 
-            const salt = inspectorSaltHex ? inspectorSaltHex.innerText : 'Unknown';
+            const salt = inspectorSaltHex ? inspectorSaltHex.innerText : 'Unavailable';
             const timestamp = new Date().toISOString();
-            const keyFragment = window.location.hash ? window.location.hash : '#[Decryption key in hash fragment]';
+            const hashLen = window.location.hash ? Math.max(0, window.location.hash.length - 1) : 0;
+            const redactedFragment = hashLen > 0
+                ? `#[REDACTED — ${hashLen} chars, kept strictly in client browser URL hash]`
+                : '#[No hash key in URL]';
 
             const logReport = `=====================================================
 QUICKPAD ZERO-KNOWLEDGE CRYPTOGRAPHIC AUDIT REPORT
 =====================================================
 Timestamp: ${timestamp}
 Workspace Token: ${currentToken}
-Decryption Key Storage: Client URL Hash (${keyFragment})
+Decryption Key Storage: Client URL Hash (${redactedFragment})
 Key Isolation Standard: RFC 3986 §3.5 (Never sent across HTTP/WS)
-Encryption Standard: AES-256 (Cipher-Block Chaining / CBC)
-OpenSSL Header: U2FsdGVkX1 ("Salted__" magic header)
+Encryption Standard: ${isUnlockedSecret || isLockedSecret ? 'QPSEC2 / QPV3P (PBKDF2-SHA256 + AES-256-CBC + HMAC-SHA256)' : 'QPV3S (SHA-512 + AES-256-CBC + HMAC-SHA256)'}
+Envelope: ${lastCipherFormat}
 Random Derivation Salt: ${salt}
-Active Document Type: ${isDraw ? 'Neon Whiteboard Canvas (.draw)' : (tabsData[activeTabId] ? tabsData[activeTabId].name : 'Text Note')}
+Active Document Type: ${isDraw ? 'Neon Whiteboard Canvas (.draw)' : (activeTab ? activeTab.name : 'Text Note')}
 
-[PLAIN-TEXT SAMPLE (LOCAL MEMORY ONLY)]
-${plain.substring(0, 150)}${plain.length > 150 ? '... [TRUNCATED FOR LOG]' : ''}
+[PLAIN-TEXT METADATA (REDACTED FOR SAFETY)]
+Local RAM Payload Length: ${isLockedSecret ? 'Locked (0 bytes decrypted)' : `${plainLen} characters (omitted from exported log)`}
 
 [ACTUAL WIRE CIPHERTEXT SENT TO SERVER]
-${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
+${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' : '')) : '(No ciphertext generated yet)'}
 
 [SECURITY AUDIT VERIFICATION]
-1. Plaintext Sent to Central Relay: 0 BYTES
-2. Cryptographic Salt Uniqueness: Generated per-note in browser RAM
-3. Key Access: Client-Side Only (Zero-Knowledge)
+1. Note bodies and tab names sent to relay: ciphertext only (0 plaintext bytes)
+2. Integrity: HMAC-SHA256 verified before every decryption
+3. Key Access: Client-Side Only (Redacted from Audit Export)
+4. Metadata still visible to the relay: workspace id, timestamps, tab count,
+   collaborator display name, avatar and cursor position.
 =====================================================`;
 
-            await copyToClipboard(logReport, "Cryptographic Audit Log copied to clipboard!");
+            await copyToClipboard(logReport, "Redacted Cryptographic Audit Log copied to clipboard!");
         });
     }
 
@@ -7733,8 +9365,12 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         modal.addEventListener('click', (e) => {
             if (e.target === modal) {
                 modal.classList.add('hidden');
+                if (modal === mergeModal) activeMergeTabId = null;
                 if (modal === voiceMaskModal && typeof closeVoiceMaskModal === 'function') {
                     closeVoiceMaskModal();
+                }
+                if (modal === stegModal && typeof closeStegModalClean === 'function') {
+                    closeStegModalClean();
                 }
                 if (modal === customDialogModal && customDialogResolve) {
                     customDialogResolve(null);
@@ -7750,13 +9386,30 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
     if (closeCollaborators) closeCollaborators.addEventListener('click', () => collaboratorsModal && collaboratorsModal.classList.add('hidden'));
     if (closeCardModal) closeCardModal.addEventListener('click', () => cardExportModal && cardExportModal.classList.add('hidden'));
     if (closeVoiceMask) closeVoiceMask.addEventListener('click', () => { if (typeof closeVoiceMaskModal === 'function') closeVoiceMaskModal(); });
+    const closeCmdPaletteBtn = document.getElementById('close-cmd-palette');
+    if (closeCmdPaletteBtn) closeCmdPaletteBtn.addEventListener('click', () => { if (typeof closeCmdPalette === 'function') closeCmdPalette(); else if (cmdPaletteModal) cmdPaletteModal.classList.add('hidden'); });
 
     // --- Find & Replace Engine ---
     let currentFindMatches = [];
     let currentMatchIndex = -1;
 
-    function executeFind(jumpToNext = true) {
+    function isActiveTabSearchable() {
+        const activeTab = tabsData[activeTabId];
+        if (!activeTab) return true;
+        if (activeTab.is_secret && !activeTab.secret_pass) return false;
+        if (activeTab.name && activeTab.name.endsWith('.draw')) return false;
+        return true;
+    }
+
+    function executeFind(jumpToNext = true, options = {}) {
+        const { resetIndex = false, stealFocus = false } = options;
         if (!findInput || !editor) return;
+        if (!isActiveTabSearchable()) {
+            currentFindMatches = [];
+            currentMatchIndex = -1;
+            if (findMatchCount) findMatchCount.innerText = "0/0";
+            return;
+        }
         if (glitchInterval) stopCipherGlitchAnimation();
         const query = findInput.value;
         if (!query) {
@@ -7781,65 +9434,110 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             currentMatchIndex = -1;
             if (findMatchCount) findMatchCount.innerText = "0/0";
         } else {
-            if (jumpToNext) {
+            if (resetIndex || currentMatchIndex < 0 || currentMatchIndex >= currentFindMatches.length) {
+                currentMatchIndex = 0;
+            } else if (jumpToNext) {
                 currentMatchIndex = (currentMatchIndex + 1) % currentFindMatches.length;
             } else {
                 currentMatchIndex = (currentMatchIndex - 1 + currentFindMatches.length) % currentFindMatches.length;
             }
-            highlightCurrentMatch();
+            highlightCurrentMatch(stealFocus);
         }
     }
 
-    function highlightCurrentMatch() {
+    function highlightCurrentMatch(stealFocus = false) {
         if (currentMatchIndex < 0 || currentMatchIndex >= currentFindMatches.length || !editor) return;
         const match = currentFindMatches[currentMatchIndex];
         if (findMatchCount) findMatchCount.innerText = `${currentMatchIndex + 1}/${currentFindMatches.length}`;
-        editor.focus();
-        editor.setSelectionRange(match.start, match.end);
+        const prevActive = document.activeElement;
+        const prevSelStart = (prevActive && (prevActive === findInput || prevActive === replaceInput)) ? prevActive.selectionStart : null;
+        const prevSelEnd = (prevActive && (prevActive === findInput || prevActive === replaceInput)) ? prevActive.selectionEnd : null;
+
+        try {
+            editor.setSelectionRange(match.start, match.end);
+            // Scroll editor so the matched line is centered without stealing focus from find/replace inputs
+            if (typeof getCaretCoordinates === 'function') {
+                const coords = getCaretCoordinates(editor, match.start);
+                if (coords && typeof coords.localTop === 'number') {
+                    const targetScroll = Math.max(0, coords.localTop - Math.floor(editor.clientHeight * 0.35));
+                    editor.scrollTop = targetScroll;
+                }
+            }
+        } catch (e) {}
+
+        if (stealFocus) {
+            editor.focus();
+        } else if (prevActive && (prevActive === findInput || prevActive === replaceInput) && document.activeElement !== prevActive) {
+            prevActive.focus({ preventScroll: true });
+            if (prevSelStart !== null && prevSelEnd !== null) {
+                try { prevActive.setSelectionRange(prevSelStart, prevSelEnd); } catch (e) {}
+            }
+        }
     }
 
     function toggleFindBar() {
         if (!findReplaceBar || !editor) return;
         if (glitchInterval) stopCipherGlitchAnimation();
+        const opening = findReplaceBar.classList.contains('hidden');
+        if (opening && !isActiveTabSearchable()) {
+            showToast("Find & Replace is only available for unlocked text notes.", "info");
+            return;
+        }
         findReplaceBar.classList.toggle('hidden');
         if (!findReplaceBar.classList.contains('hidden')) {
             const selected = editor.value.substring(editor.selectionStart, editor.selectionEnd);
-            if (selected && findInput) findInput.value = selected;
+            if (selected && !selected.includes('\n') && findInput) findInput.value = selected;
             if (findInput) {
                 findInput.focus();
                 findInput.select();
             }
-            executeFind();
+            executeFind(true, { resetIndex: true, stealFocus: false });
         } else {
             editor.focus();
         }
     }
 
     if (findToggleBtn) findToggleBtn.addEventListener('click', toggleFindBar);
-    if (findCloseBtn) findCloseBtn.addEventListener('click', () => findReplaceBar && findReplaceBar.classList.add('hidden'));
+    if (findCloseBtn) findCloseBtn.addEventListener('click', () => {
+        if (findReplaceBar) findReplaceBar.classList.add('hidden');
+        if (editor) editor.focus();
+    });
 
     if (findInput) {
-        findInput.addEventListener('input', () => executeFind(true));
+        findInput.addEventListener('input', () => executeFind(true, { resetIndex: true, stealFocus: false }));
         findInput.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
                 e.preventDefault();
-                executeFind(!e.shiftKey);
+                executeFind(!e.shiftKey, { resetIndex: false, stealFocus: false });
             }
         });
     }
 
-    if (findNextBtn) findNextBtn.addEventListener('click', () => executeFind(true));
-    if (findPrevBtn) findPrevBtn.addEventListener('click', () => executeFind(false));
+    if (findNextBtn) findNextBtn.addEventListener('click', () => executeFind(true, { resetIndex: false, stealFocus: false }));
+    if (findPrevBtn) findPrevBtn.addEventListener('click', () => executeFind(false, { resetIndex: false, stealFocus: false }));
 
     if (replaceBtn) {
         replaceBtn.addEventListener('click', () => {
-            if (isReadOnly || isBurnMode || !editor || editor.readOnly) return;
+            if (isReadOnly || isBurnMode || !editor || editor.readOnly || !isActiveTabSearchable()) return;
             if (glitchInterval) stopCipherGlitchAnimation();
-            if (currentMatchIndex < 0 || currentMatchIndex >= currentFindMatches.length || !replaceInput) return;
-            const match = currentFindMatches[currentMatchIndex];
+            const query = findInput ? findInput.value : '';
+            if (!query || !replaceInput) return;
+
+            if (currentMatchIndex < 0 || currentMatchIndex >= currentFindMatches.length) {
+                executeFind(true, { resetIndex: true, stealFocus: false });
+                if (currentMatchIndex < 0 || currentMatchIndex >= currentFindMatches.length) return;
+            }
+
+            let match = currentFindMatches[currentMatchIndex];
+            // Guard against stale match ranges if editor was edited while Find bar stayed open
+            if (editor.value.substring(match.start, match.end).toLowerCase() !== query.toLowerCase()) {
+                executeFind(true, { resetIndex: true, stealFocus: false });
+                if (currentMatchIndex < 0 || currentMatchIndex >= currentFindMatches.length) return;
+                match = currentFindMatches[currentMatchIndex];
+            }
+
             const repl = replaceInput.value;
-            const val = editor.value;
-            editor.value = val.substring(0, match.start) + repl + val.substring(match.end);
+            insertTextPreservingUndo(editor, match.start, match.end, repl);
             const nextSearchPos = match.start + repl.length;
             if (tabsData[activeTabId]) {
                 tabsData[activeTabId].content = editor.value;
@@ -7847,11 +9545,12 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                 tabsContentDirty = true;
             }
             if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId && multiPane2Editor && multiPane2Editor.value !== editor.value) {
+                if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
                 multiPane2Editor.value = editor.value;
                 if (multiPanePreviews.pane2) updateMultiPanePreview(2);
             }
             if (isMarkdown || isSplitMode) updatePreview();
-            updateHUD();
+            updateHUD(editor);
             broadcastLocalSync({
                 type: 'tab_content',
                 tid: activeTabId,
@@ -7859,16 +9558,13 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                 senderId: myDeviceId
             });
             // Recompute matches and select the first match at or after nextSearchPos
-            const query = findInput ? findInput.value : '';
             currentFindMatches = [];
-            if (query) {
-                let pos = 0;
-                const lowerQuery = query.toLowerCase();
-                const lowerText = editor.value.toLowerCase();
-                while ((pos = lowerText.indexOf(lowerQuery, pos)) !== -1) {
-                    currentFindMatches.push({ start: pos, end: pos + query.length });
-                    pos += query.length;
-                }
+            let pos = 0;
+            const lowerQuery = query.toLowerCase();
+            const lowerText = editor.value.toLowerCase();
+            while ((pos = lowerText.indexOf(lowerQuery, pos)) !== -1) {
+                currentFindMatches.push({ start: pos, end: pos + query.length });
+                pos += query.length;
             }
             if (currentFindMatches.length === 0) {
                 currentMatchIndex = -1;
@@ -7876,7 +9572,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             } else {
                 const nextIdx = currentFindMatches.findIndex(m => m.start >= nextSearchPos);
                 currentMatchIndex = nextIdx !== -1 ? nextIdx : 0;
-                highlightCurrentMatch();
+                highlightCurrentMatch(false);
             }
             saveWorkspace();
         });
@@ -7884,34 +9580,44 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     if (replaceAllBtn) {
         replaceAllBtn.addEventListener('click', () => {
-            if (isReadOnly || isBurnMode || !findInput || !editor || editor.readOnly || !replaceInput) return;
+            if (isReadOnly || isBurnMode || !findInput || !editor || editor.readOnly || !replaceInput || !isActiveTabSearchable()) return;
             if (glitchInterval) stopCipherGlitchAnimation();
             const query = findInput.value;
             if (!query) return;
             const repl = replaceInput.value;
             const escapedQuery = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
             const regex = new RegExp(escapedQuery, 'gi');
-            editor.value = editor.value.replace(regex, () => repl);
+            let count = 0;
+            const newValue = editor.value.replace(regex, () => {
+                count++;
+                return repl;
+            });
+            if (count === 0) {
+                showToast("No matches found to replace.", "info");
+                return;
+            }
+            insertTextPreservingUndo(editor, 0, editor.value.length, newValue);
             if (tabsData[activeTabId]) {
                 tabsData[activeTabId].content = editor.value;
                 dirtyTabIds.add(activeTabId);
                 tabsContentDirty = true;
             }
             if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId && multiPane2Editor && multiPane2Editor.value !== editor.value) {
+                if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
                 multiPane2Editor.value = editor.value;
                 if (multiPanePreviews.pane2) updateMultiPanePreview(2);
             }
             if (isMarkdown || isSplitMode) updatePreview();
-            updateHUD();
+            updateHUD(editor);
             broadcastLocalSync({
                 type: 'tab_content',
                 tid: activeTabId,
                 content: editor.value,
                 senderId: myDeviceId
             });
-            executeFind();
+            executeFind(true, { resetIndex: true, stealFocus: false });
             saveWorkspace();
-            showToast("All instances replaced", 'success');
+            showToast(`Replaced ${count} occurrence${count === 1 ? '' : 's'}`, 'success');
         });
     }
 
@@ -7925,7 +9631,9 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         document.body.appendChild(a);
         a.click();
         a.remove();
-        URL.revokeObjectURL(url);
+        setTimeout(() => {
+            try { URL.revokeObjectURL(url); } catch (e) {}
+        }, 4000);
         showToast(`Downloaded ${filename}`, 'success');
     }
 
@@ -7933,6 +9641,14 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         exportMdBtn.addEventListener('click', () => {
             if (glitchInterval) stopCipherGlitchAnimation();
             const tab = tabsData[activeTabId] || { name: 'note.md' };
+            if (tab.is_secret && !tab.secret_pass) {
+                showToast("Unlock this secret tab before exporting.", "warning");
+                return;
+            }
+            if (tab.name && tab.name.endsWith('.draw')) {
+                showToast("Use the Whiteboard PNG export or PNG Card exporter for .draw canvases.", "info");
+                return;
+            }
             const fname = tab.name.endsWith('.md') ? tab.name : `${tab.name.replace(/\.[^/.]+$/, "")}.md`;
             if (editor) downloadFile(fname, editor.value, 'text/markdown');
         });
@@ -7942,35 +9658,48 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         exportTxtBtn.addEventListener('click', () => {
             if (glitchInterval) stopCipherGlitchAnimation();
             const tab = tabsData[activeTabId] || { name: 'note.txt' };
+            if (tab.is_secret && !tab.secret_pass) {
+                showToast("Unlock this secret tab before exporting.", "warning");
+                return;
+            }
+            if (tab.name && tab.name.endsWith('.draw')) {
+                showToast("Use the Whiteboard PNG export or PNG Card exporter for .draw canvases.", "info");
+                return;
+            }
             const fname = tab.name.endsWith('.txt') ? tab.name : `${tab.name.replace(/\.[^/.]+$/, "")}.txt`;
             if (editor) downloadFile(fname, editor.value, 'text/plain');
         });
     }
 
     if (exportJsonBtn) {
-        exportJsonBtn.addEventListener('click', () => {
+        exportJsonBtn.addEventListener('click', async () => {
             if (glitchInterval) stopCipherGlitchAnimation();
-            let sanitizedTabs = tabsData;
             try {
-                sanitizedTabs = JSON.parse(serializeTabsForLocalCache(tabsData));
-            } catch(e) {}
-            const backup = {
-                version: "4.6",
-                exported_at: new Date().toISOString(),
-                tab_order: tabOrder,
-                tabs: sanitizedTabs
-            };
-            downloadFile(`quickpad-backup-${Date.now()}.json`, JSON.stringify(backup, null, 2), 'application/json');
+                // Always strip plaintext secret_pass and preserve secret tab encryption envelopes
+                const sanitizedTabs = await buildSanitizedTabsSnapshot(tabsData);
+                const backup = {
+                    version: "4.7",
+                    exported_at: new Date().toISOString(),
+                    tab_order: tabOrder.filter(tid => !!sanitizedTabs[tid]),
+                    tabs: sanitizedTabs
+                };
+                downloadFile(`quickpad-backup-${Date.now()}.json`, JSON.stringify(backup, null, 2), 'application/json');
+            } catch (e) {
+                showToast('Backup could not be prepared.', 'error');
+            }
         });
     }
 
     // --- Document Importer (Word .docx, PDF, RTF, Markdown, Code, Text, Backups) ---
     async function extractTextFromPdf(file) {
         if (!window.pdfjsLib) {
+            try { await loadScriptOnce('vendor/pdf.min.js'); } catch (e) {}
+        }
+        if (!window.pdfjsLib) {
             throw new Error("PDF processing engine not available");
         }
         try {
-            pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+            pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
         } catch(e) {}
         const arrayBuffer = await file.arrayBuffer();
         const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
@@ -8000,12 +9729,110 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     function extractTextFromRtf(rtfString) {
         if (!rtfString) return '';
-        return rtfString
-            .replace(/\\(par|line)\b\s?/g, '\n')
-            .replace(/\{\\\*(?:\{[^{}]*\}|[^{}])*\}|\{\\(?:fonttbl|colortbl|stylesheet|info)\b(?:\{[^{}]*\}|[^{}])*\}/g, '')
-            .replace(/[{}]|\\[a-zA-Z]+(-?\d+)?\s?/g, '')
-            .replace(/\n\s*\n/g, '\n\n')
-            .trim();
+        const ignoredDestinations = new Set([
+            'fonttbl', 'colortbl', 'stylesheet', 'info', 'pict', 'object',
+            'header', 'footer', 'headerl', 'headerr', 'footerl', 'footerr',
+            'fldinst', 'listtable', 'listoverridetable', 'revtbl', 'rsidtbl',
+            'themedata', 'colorschememapping', 'datastore', 'latentstyles'
+        ]);
+        const stack = [];
+        let skipGroup = false;
+        let ucSkip = 1;
+        let out = '';
+        let i = 0;
+        const len = rtfString.length;
+
+        while (i < len) {
+            const ch = rtfString[i];
+            if (ch === '{') {
+                stack.push({ skip: skipGroup, uc: ucSkip });
+                i++;
+            } else if (ch === '}') {
+                const prev = stack.pop();
+                if (prev) {
+                    skipGroup = prev.skip;
+                    ucSkip = prev.uc;
+                }
+                i++;
+            } else if (ch === '\\') {
+                i++;
+                if (i >= len) break;
+                const next = rtfString[i];
+                if (next === '\\' || next === '{' || next === '}') {
+                    if (!skipGroup) out += next;
+                    i++;
+                } else if (next === '*') {
+                    skipGroup = true;
+                    i++;
+                } else if (next === '~') {
+                    if (!skipGroup) out += ' ';
+                    i++;
+                } else if (next === '-' || next === '_') {
+                    if (!skipGroup) out += '-';
+                    i++;
+                } else if (next === '\n' || next === '\r') {
+                    if (!skipGroup) out += '\n';
+                    i++;
+                } else if (next === "'") {
+                    const hex = rtfString.slice(i + 1, i + 3);
+                    if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+                        if (!skipGroup) out += String.fromCharCode(parseInt(hex, 16));
+                        i += 3;
+                    } else {
+                        i++;
+                    }
+                } else if (/[a-zA-Z]/.test(next)) {
+                    let word = '';
+                    while (i < len && /[a-zA-Z]/.test(rtfString[i])) {
+                        word += rtfString[i++];
+                    }
+                    let paramStr = '';
+                    if (i < len && (rtfString[i] === '-' || /[0-9]/.test(rtfString[i]))) {
+                        if (rtfString[i] === '-') paramStr += rtfString[i++];
+                        while (i < len && /[0-9]/.test(rtfString[i])) {
+                            paramStr += rtfString[i++];
+                        }
+                    }
+                    if (i < len && rtfString[i] === ' ') i++;
+
+                    if (ignoredDestinations.has(word)) {
+                        skipGroup = true;
+                    } else if (word === 'uc' && paramStr !== '') {
+                        ucSkip = Math.max(0, parseInt(paramStr, 10) || 0);
+                    } else if (word === 'u' && paramStr !== '') {
+                        let code = parseInt(paramStr, 10);
+                        if (code < 0) code += 65536;
+                        if (!skipGroup && !isNaN(code)) out += String.fromCharCode(code);
+                        // Skip replacement fallback characters after \uN
+                        for (let s = 0; s < ucSkip && i < len; s++) {
+                            if (rtfString[i] === '\\' && rtfString[i + 1] === "'") {
+                                i += 4;
+                            } else if (rtfString[i] !== '{' && rtfString[i] !== '}') {
+                                i++;
+                            }
+                        }
+                    } else if (!skipGroup) {
+                        if (word === 'par' || word === 'line') out += '\n';
+                        else if (word === 'tab') out += '\t';
+                        else if (word === 'emdash') out += '—';
+                        else if (word === 'endash') out += '–';
+                        else if (word === 'lquote') out += '‘';
+                        else if (word === 'rquote') out += '’';
+                        else if (word === 'ldblquote') out += '“';
+                        else if (word === 'rdblquote') out += '”';
+                        else if (word === 'bullet') out += '•';
+                    }
+                } else {
+                    i++;
+                }
+            } else if (ch === '\r' || ch === '\n') {
+                i++;
+            } else {
+                if (!skipGroup) out += ch;
+                i++;
+            }
+        }
+        return out.replace(/\n{3,}/g, '\n\n').trim();
     }
 
     async function processAndImportFile(file) {
@@ -8023,47 +9850,108 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             return;
         }
 
+        const maxRawBytes = (lowerName.endsWith('.pdf') || lowerName.endsWith('.docx') || lowerName.endsWith('.json'))
+            ? 5 * 1024 * 1024
+            : 1024 * 1024;
+        if (file.size > maxRawBytes) {
+            showToast(`"${filename}" exceeds the ${Math.round(maxRawBytes / (1024 * 1024))} MB import limit.`, 'error', 5000);
+            return;
+        }
+
         try {
             let content = '';
 
             // 1. QuickPad JSON Backup
             if (lowerName.endsWith('.json')) {
                 const text = await file.text();
+                let isWorkspaceBackup = false;
+                let parsed = null;
                 try {
-                    const parsed = JSON.parse(text);
-                    if (parsed.tabs && typeof parsed.tabs === 'object' && Object.keys(parsed.tabs).length > 0) {
-                        const overwrite = await showCustomConfirm("Restore Workspace", `"${filename}" contains a multi-tab workspace backup. Restore these tabs into your workspace?`);
-                        if (overwrite) {
-                            Object.keys(tabsData).forEach(tid => dirtyTabIds.add(tid));
-                            tabsData = parsed.tabs;
-                            tabOrder = Array.isArray(parsed.tab_order) ? parsed.tab_order : Object.keys(tabsData);
-                            ensureTabOrder();
-                            activeTabId = tabOrder[0] || Object.keys(tabsData)[0] || 'main';
-                            Object.keys(tabsData).forEach(tid => dirtyTabIds.add(tid));
-                            tabsContentDirty = true;
-                            isTabOrderDirty = true;
-                            renderTabs();
-                            switchTab(activeTabId, true);
-                            if (multiNoteMode === 2) {
-                                updateMultiPaneSelectors();
-                                loadMultiPaneContent(2);
-                            }
-                            broadcastLocalSync({
-                                type: 'tabs_structure',
-                                tabs: tabsData,
-                                tab_order: tabOrder,
-                                senderId: myDeviceId
-                            });
-                            saveWorkspace();
-                            showToast(`Workspace restored from "${filename}"`, 'success');
-                            return;
-                        }
+                    parsed = JSON.parse(text);
+                    isWorkspaceBackup = !!(
+                        parsed &&
+                        typeof parsed === 'object' &&
+                        !Array.isArray(parsed) &&
+                        parsed.tabs &&
+                        typeof parsed.tabs === 'object' &&
+                        !Array.isArray(parsed.tabs) &&
+                        Object.keys(parsed.tabs).length > 0
+                    );
+                } catch (e) {
+                    isWorkspaceBackup = false;
+                }
+
+                if (isWorkspaceBackup) {
+                    const overwrite = await showCustomConfirm("Restore Workspace", `"${filename}" contains a multi-tab workspace backup. Restore these tabs into your workspace?`);
+                    if (!overwrite) {
+                        showToast("Workspace restore canceled.", "info");
+                        return;
                     }
-                } catch(e) {}
+                    const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+                    const sanitizedImportedTabs = {};
+                    for (const rawTid of Object.keys(parsed.tabs)) {
+                        if (FORBIDDEN_KEYS.has(rawTid) || !rawTid || rawTid.length > 80) continue;
+                        const rawTab = parsed.tabs[rawTid];
+                        if (!rawTab || typeof rawTab !== 'object' || Array.isArray(rawTab)) continue;
+                        const safeName = typeof rawTab.name === 'string' && rawTab.name.trim() ? rawTab.name.trim().slice(0, 64) : 'Untitled';
+                        const isSec = !!rawTab.is_secret;
+                        const encBlob = isSec
+                            ? (typeof rawTab.encrypted_blob === 'string' ? rawTab.encrypted_blob : (typeof rawTab.content === 'string' && isSecretEnvelope(rawTab.content) ? rawTab.content : ''))
+                            : '';
+                        sanitizedImportedTabs[rawTid] = {
+                            name: safeName,
+                            content: isSec ? '' : (typeof rawTab.content === 'string' ? rawTab.content : ''),
+                            encrypted_blob: isSec ? encBlob : undefined,
+                            is_encrypted: !!rawTab.is_encrypted,
+                            is_secret: isSec,
+                            secret_pass: null
+                        };
+                    }
+                    const importedIds = Object.keys(sanitizedImportedTabs);
+                    if (importedIds.length === 0) {
+                        showToast("Backup file contained no valid tabs.", "error");
+                        return;
+                    }
+                    // Track removed old tabs so Firestore deletes stale keys cleanly
+                    Object.keys(tabsData).forEach(oldTid => {
+                        if (!sanitizedImportedTabs[oldTid]) deletedTabIds.add(oldTid);
+                    });
+                    tabsData = sanitizedImportedTabs;
+                    const validOrder = Array.isArray(parsed.tab_order)
+                        ? parsed.tab_order.filter(id => typeof id === 'string' && !!tabsData[id])
+                        : [];
+                    tabOrder = validOrder.length > 0 ? validOrder : importedIds;
+                    ensureTabOrder();
+                    activeTabId = tabOrder[0] || importedIds[0];
+                    importedIds.forEach(tid => {
+                        deletedTabIds.delete(tid);
+                        dirtyTabIds.add(tid);
+                    });
+                    tabsContentDirty = true;
+                    isTabOrderDirty = true;
+                    renderTabs();
+                    switchTab(activeTabId, true);
+                    if (multiNoteMode === 2) {
+                        updateMultiPaneSelectors();
+                        loadMultiPaneContent(2);
+                    }
+                    broadcastLocalSync({
+                        type: 'tabs_structure',
+                        tabs: tabsData,
+                        tab_order: tabOrder,
+                        senderId: myDeviceId
+                    });
+                    saveWorkspace();
+                    showToast(`Workspace restored from "${filename}"`, 'success');
+                    return;
+                }
                 content = text;
             }
             // 2. Microsoft Word Document (.docx)
             else if (lowerName.endsWith('.docx')) {
+                if (!window.mammoth) {
+                    try { await loadScriptOnce('vendor/mammoth.browser.min.js'); } catch (e) {}
+                }
                 if (window.mammoth) {
                     showToast(`Extracting Word document "${filename}"...`, 'info', 2000);
                     const arrayBuffer = await file.arrayBuffer();
@@ -8088,12 +9976,21 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                 content = await file.text();
             }
 
-            // Check if current tab is blank and unedited
+            if (content.length > 512000) {
+                showToast(`"${filename}" extracted text (${Math.round(content.length / 1024)} KB) exceeds the 512 KB note sync limit.`, 'error', 5000);
+                return;
+            }
+
+            // Check if current tab is blank, unlocked, non-drawing, and unedited
             const activeTab = tabsData[activeTabId];
-            const isCurrentTabEmpty = activeTab && (!activeTab.content || !activeTab.content.trim()) && (activeTab.name === 'main.txt' || activeTab.name === 'main' || activeTab.name === 'Untitled');
+            const isCurrentTabEmpty = activeTab &&
+                !activeTab.is_secret &&
+                !(activeTab.name && activeTab.name.endsWith('.draw')) &&
+                (!activeTab.content || !activeTab.content.trim()) &&
+                (activeTab.name === 'main.txt' || activeTab.name === 'main' || activeTab.name === 'Untitled');
 
             if (isCurrentTabEmpty) {
-                activeTab.name = filename;
+                activeTab.name = makeUniqueTabName(filename, activeTabId);
                 activeTab.content = content;
                 renderTabs();
                 switchTab(activeTabId, true);
@@ -8107,13 +10004,14 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                     senderId: myDeviceId
                 });
                 saveWorkspace();
-                showToast(`Opened "${filename}" for editing`, 'success');
+                showToast(`Opened "${activeTab.name}" for editing`, 'success');
             } else {
                 const tid = generateToken();
-                tabsData[tid] = { name: filename, content: content, is_encrypted: false };
+                const uniqueName = makeUniqueTabName(filename);
+                tabsData[tid] = { name: uniqueName, content: content, is_encrypted: false, is_secret: false };
                 ensureTabOrder();
                 renderTabs();
-                switchTab(tid);
+                switchTab(tid, true);
                 tabsContentDirty = true;
                 dirtyTabIds.add(tid);
                 isTabOrderDirty = true;
@@ -8124,7 +10022,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                     senderId: myDeviceId
                 });
                 saveWorkspace();
-                showToast(`Imported "${filename}" into new tab`, 'success');
+                showToast(`Imported "${uniqueName}" into new tab`, 'success');
             }
         } catch (err) {
             console.error("Document import error:", err);
@@ -8161,29 +10059,21 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         }
     });
 
-    // --- Automatic Guide Upgrader (v4.6 Pro) ---
-    function upgradeExistingGuideTabs() {
-        if (!tabsData || typeof tabsData !== 'object' || isReadOnly) return false;
+    // --- Automatic Guide Upgrader (v4.7 Pro — Non-Destructive) ---
+    async function upgradeExistingGuideTabs() {
+        if (!tabsData || typeof tabsData !== 'object' || isReadOnly || isBurnMode || isDuressUnlocked) return false;
         let upgraded = false;
         for (let tid in tabsData) {
             const tab = tabsData[tid];
-            if (!tab || typeof tab.content !== 'string') continue;
+            if (!tab || typeof tab.content !== 'string' || tab.is_secret || (tab.name && tab.name.endsWith('.draw'))) continue;
+            if (!tab.content.trim()) continue;
 
-            const isGuideTab = (tab.name === 'Guide ⚡' || tab.name === 'Guide');
             const hasOlderGuideHeader = /^#\s*⚡?\s*Welcome to QuickPad v[0-9]+(\.[0-9]+)?(\s*Pro)?/im.test(tab.content);
-            const hasExactV46 = tab.content.includes('# ⚡ Welcome to QuickPad v4.6 Pro');
+            const hasExactV47 = tab.content.includes('# ⚡ Welcome to QuickPad v4.7 Pro');
 
-            if (isGuideTab && !hasExactV46 && (hasOlderGuideHeader || !tab.content.trim())) {
-                tab.name = 'Guide ⚡';
-                tab.content = WELCOME_CHECKLIST_TEMPLATE;
-                dirtyTabIds.add(tid);
-                upgraded = true;
-            } else if (hasOlderGuideHeader && !hasExactV46) {
-                if (isGuideTab || !tab.content.includes('2-Note Split View')) {
-                    tab.content = WELCOME_CHECKLIST_TEMPLATE;
-                } else {
-                    tab.content = tab.content.replace(/^#\s*⚡?\s*Welcome to QuickPad v[0-9]+(\.[0-9]+)?(\s*Pro)?/im, '# ⚡ Welcome to QuickPad v4.6 Pro');
-                }
+            // Only update the header version line non-destructively so user edits/checklists are never wiped
+            if (hasOlderGuideHeader && !hasExactV47) {
+                tab.content = tab.content.replace(/^#\s*⚡?\s*Welcome to QuickPad v[0-9]+(\.[0-9]+)?(\s*Pro)?/im, '# ⚡ Welcome to QuickPad v4.7 Pro');
                 dirtyTabIds.add(tid);
                 upgraded = true;
             }
@@ -8194,15 +10084,13 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             if (editor && tabsData[activeTabId] && !(tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw')) && !tabsData[activeTabId].is_secret) {
                 editor.value = tabsData[activeTabId].content || '';
                 if (typeof updatePreview === 'function') updatePreview();
-                if (typeof updateHUD === 'function') updateHUD();
+                if (typeof updateHUD === 'function') updateHUD(editor);
             }
             if (multiNoteMode === 2 && multiPaneTabs && multiPaneTabs.pane2 && tabsData[multiPaneTabs.pane2] && multiPane2Editor) {
                 loadMultiPaneContent(2);
             }
             if (currentToken) {
-                try {
-                    localStorage.setItem('quickpad_cached_tabs_' + currentToken, serializeTabsForLocalCache(tabsData));
-                } catch(e){}
+                await persistTabsCache(currentToken);
             }
         }
         return upgraded;
@@ -8210,18 +10098,22 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     // --- Interactive Example Note & Guide Loader ---
     function loadExampleGuide() {
+        if (isReadOnly || isBurnMode) {
+            showToast("Cannot load Example Guide in Read-Only mode.", "warning");
+            return;
+        }
         if (glitchInterval) stopCipherGlitchAnimation();
         const activeTab = tabsData[activeTabId];
-        // If active tab is clean and empty, load right into active tab
-        if (activeTab && (!activeTab.content || !activeTab.content.trim()) && (activeTab.name === 'main.txt' || activeTab.name === 'main' || activeTab.name === 'Untitled')) {
-            activeTab.name = 'Guide ⚡';
+        // If active tab is clean, unlocked, non-drawing, and empty, load right into active tab
+        if (activeTab && !activeTab.is_secret && !(activeTab.name && activeTab.name.endsWith('.draw')) && (!activeTab.content || !activeTab.content.trim()) && (activeTab.name === 'main.txt' || activeTab.name === 'main' || activeTab.name === 'Untitled')) {
+            activeTab.name = makeUniqueTabName('Guide ⚡', activeTabId);
             activeTab.content = WELCOME_CHECKLIST_TEMPLATE;
             if (editor) editor.value = WELCOME_CHECKLIST_TEMPLATE;
             triggerCipherGlitchAnimation(WELCOME_CHECKLIST_TEMPLATE);
             dirtyTabIds.add(activeTabId);
             isTabOrderDirty = true;
             renderTabs();
-            updateHUD();
+            updateHUD(editor);
             updatePreview();
             tabsContentDirty = true;
             broadcastLocalSync({
@@ -8231,12 +10123,13 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                 senderId: myDeviceId
             });
             saveWorkspace();
-            showToast("Example Guide (v4.6 Pro) loaded into workspace", "success");
+            showToast("Example Guide (v4.7 Pro) loaded into workspace", "success");
         } else {
-            // Check if a Guide tab already exists
+            // Only match an explicit non-secret Guide tab (never clobber user notes that merely mention QuickPad)
             let existingGuideTid = null;
             for (let tid in tabsData) {
-                if (tabsData[tid].name === 'Guide ⚡' || tabsData[tid].name === 'Guide' || (tabsData[tid].content && tabsData[tid].content.includes('Welcome to QuickPad'))) {
+                const t = tabsData[tid];
+                if (t && !t.is_secret && (t.name === 'Guide ⚡' || t.name === 'Guide')) {
                     existingGuideTid = tid;
                     break;
                 }
@@ -8247,10 +10140,10 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                 dirtyTabIds.add(existingGuideTid);
                 tabsContentDirty = true;
                 isTabOrderDirty = true;
-                switchTab(existingGuideTid);
+                switchTab(existingGuideTid, true);
                 renderTabs();
                 updatePreview();
-                updateHUD();
+                updateHUD(editor);
                 broadcastLocalSync({
                     type: 'tabs_structure',
                     tabs: tabsData,
@@ -8258,17 +10151,18 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                     senderId: myDeviceId
                 });
                 saveWorkspace();
-                showToast("Updated and switched to Example Guide (v4.6 Pro)", "success");
+                showToast("Updated and switched to Example Guide (v4.7 Pro)", "success");
             } else {
                 const guideTid = 'guide_' + Date.now();
                 tabsData[guideTid] = {
-                    name: 'Guide ⚡',
+                    name: makeUniqueTabName('Guide ⚡'),
                     content: WELCOME_CHECKLIST_TEMPLATE,
-                    is_encrypted: false
+                    is_encrypted: false,
+                    is_secret: false
                 };
                 ensureTabOrder();
                 renderTabs();
-                switchTab(guideTid);
+                switchTab(guideTid, true);
                 tabsContentDirty = true;
                 dirtyTabIds.add(guideTid);
                 isTabOrderDirty = true;
@@ -8279,7 +10173,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                     senderId: myDeviceId
                 });
                 saveWorkspace();
-                showToast("Opened Example Guide (v4.6 Pro) in a new tab", "success");
+                showToast("Opened Example Guide (v4.7 Pro) in a new tab", "success");
             }
         }
     }
@@ -8300,8 +10194,8 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             return;
         }
         try {
-            let savedPriv = localStorage.getItem('quickpad_priv_' + currentToken);
-            let savedPub = localStorage.getItem('quickpad_pub_' + currentToken);
+            let savedPriv = safeStorageGet('quickpad_priv_' + currentToken, null);
+            let savedPub = safeStorageGet('quickpad_pub_' + currentToken, null);
             if (savedPriv && savedPub) {
                 try {
                     myPrivateKey = await window.crypto.subtle.importKey("jwk", JSON.parse(savedPriv), { name: "RSA-OAEP", hash: "SHA-256" }, true, ["decrypt"]);
@@ -8313,8 +10207,8 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                 myPrivateKey = keyPair.privateKey;
                 myPublicKeyJwk = await window.crypto.subtle.exportKey("jwk", keyPair.publicKey);
                 const privJwk = await window.crypto.subtle.exportKey("jwk", myPrivateKey);
-                localStorage.setItem('quickpad_priv_' + currentToken, JSON.stringify(privJwk));
-                localStorage.setItem('quickpad_pub_' + currentToken, JSON.stringify(myPublicKeyJwk));
+                safeStorageSet('quickpad_priv_' + currentToken, JSON.stringify(privJwk));
+                safeStorageSet('quickpad_pub_' + currentToken, JSON.stringify(myPublicKeyJwk));
             }
         } catch(err) {
             console.warn("RSA key generation skipped:", err);
@@ -8323,8 +10217,10 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     async function encryptDM(text, receiverPubJwk) {
         if (!receiverPubJwk) throw new Error("Receiver has no public key");
-        const randomPass = Math.random().toString(36).slice(-10) + Math.random().toString(36).slice(-10);
-        const textCipher = CryptoJS.AES.encrypt(text, randomPass).toString();
+        if (!myPublicKeyJwk) throw new Error("Local RSA key not initialized");
+        if (typeof CryptoJS === 'undefined' || !QP) throw new Error("AES engine unavailable");
+        const randomPass = generateCryptoRandom(32);
+        const textCipher = QP.sealFast(text, randomPass, 'dm');
         const passBuffer = new TextEncoder().encode(randomPass);
         const receiverPubKey = await window.crypto.subtle.importKey("jwk", receiverPubJwk, { name: "RSA-OAEP", hash: "SHA-256" }, true, ["encrypt"]);
         const encPassReceiverBuf = await window.crypto.subtle.encrypt({ name: "RSA-OAEP" }, receiverPubKey, passBuffer);
@@ -8335,15 +10231,21 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     async function decryptDM(dmObj, isSender) {
         try {
+            if (!myPrivateKey || typeof CryptoJS === 'undefined') return "[Decryption Unavailable]";
             const encPassBase64 = isSender ? dmObj.encPassSender : dmObj.encPassReceiver;
             const passBuffer = base64ToArrayBuffer(encPassBase64);
             const decPassBuf = await window.crypto.subtle.decrypt({ name: "RSA-OAEP" }, myPrivateKey, passBuffer);
             const randomPass = new TextDecoder().decode(decPassBuf);
+            if (QP && QP.isEnvelope(dmObj.textCipher)) {
+                const dec = QP.openFast(dmObj.textCipher, randomPass, 'dm');
+                return dec === null ? "[Decryption Failed]" : dec;
+            }
             return CryptoJS.AES.decrypt(dmObj.textCipher, randomPass).toString(CryptoJS.enc.Utf8);
         } catch (e) { return "[Decryption Failed]"; }
     }
 
     function playMessageNotificationSound() {
+        if (isPanicActive) return;
         try {
             const ctx = getAudioContext();
             if (!ctx) return;
@@ -8384,12 +10286,16 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             showToast("Peer DMs require HTTPS or Localhost for RSA encryption.", 'error');
             return;
         }
+        if (isBurnMode || isDuressUnlocked) {
+            showToast("Direct messages are disabled in this mode.", 'warning');
+            return;
+        }
         activeChatId = cid;
         unreadMessages[cid] = 0;
         const chatKey = [myDeviceId, activeChatId].sort().join('_');
         const msgs = (globalDms && globalDms[chatKey]) ? globalDms[chatKey] : [];
         if (msgs.length > 0) {
-            localStorage.setItem('quickpad_read_' + chatKey, msgs[msgs.length - 1].timestamp);
+            safeStorageSet('quickpad_read_' + chatKey, String(msgs[msgs.length - 1].timestamp));
         }
         if (dmTitle) dmTitle.innerText = name; 
         if (dmWindow) {
@@ -8409,65 +10315,91 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     function renderCollaboratorsModal() {
         if (!collaboratorsList) return;
-        let html = '';
+        collaboratorsList.innerHTML = '';
         if (!currentActiveUsers || currentActiveUsers.size === 0 || (currentActiveUsers.size === 1 && currentActiveUsers.has(myDeviceId))) {
-            html = `
+            collaboratorsList.innerHTML = `
                 <div style="text-align:center;padding:24px 12px;color:var(--text-muted);">
                     <div style="font-size:2rem;margin-bottom:8px;">🏝️</div>
                     <div style="font-weight:600;color:var(--text-color);margin-bottom:4px;">Solo Session</div>
                     <p style="font-size:0.8rem;margin:0;">Share your QuickPad link using the <b>🔗 Share</b> button above to invite collaborators.</p>
                 </div>
             `;
-        } else {
-            currentActiveUsers.forEach((user, cid) => {
-                const isMe = cid === myDeviceId;
-                let avatarContent = '👤';
-                if (user.avatar && (user.avatar.startsWith('http://') || user.avatar.startsWith('https://') || user.avatar.startsWith('data:'))) {
-                    avatarContent = `<img src="${escapeHtml(user.avatar)}" alt="${escapeHtml(user.name)}" style="width:100%;height:100%;object-fit:cover;" onerror="this.parentNode.innerText='👤'">`;
-                } else if (user.avatar) {
-                    avatarContent = escapeHtml(user.avatar);
-                }
-                const colorObj = getPeerColor(cid);
-                const unreadCount = unreadMessages[cid] || 0;
-                const unread = unreadCount > 0 ? `<span class="peer-unread-dot" style="position:relative;display:inline-block;margin-left:6px;vertical-align:middle;"></span>` : '';
-                
-                html += `
-                    <div class="collaborator-item">
-                        <div class="collaborator-info">
-                            <div class="collaborator-avatar" style="border-color:${colorObj.color}">${avatarContent}</div>
-                            <div>
-                                <div class="collaborator-name" style="color:${colorObj.color}">${escapeHtml(user.name)}${isMe ? ' (You)' : ''}${unread}</div>
-                                <div class="collaborator-status">🟢 Active in workspace</div>
-                            </div>
-                        </div>
-                        ${!isMe ? `<button class="btn-dm-user" data-cid="${escapeHtml(cid)}" data-name="${escapeHtml(user.name)}" style="${unreadCount > 0 ? 'border-color:#ff0055;color:#ff0055;font-weight:700;' : ''}">💬 Chat${unreadCount > 0 ? ` (${unreadCount})` : ''}</button>` : `<span style="font-size:0.75rem;color:var(--text-muted);">Current User</span>`}
-                    </div>
-                `;
-            });
+            return;
         }
-        collaboratorsList.innerHTML = html;
 
-        collaboratorsList.querySelectorAll('.btn-dm-user').forEach(btn => {
-            const cid = btn.getAttribute('data-cid');
-            const name = btn.getAttribute('data-name');
-            const triggerDm = (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                window.openChat(cid, name);
-            };
-            btn.addEventListener('click', triggerDm);
-            btn.addEventListener('touchend', triggerDm);
+        currentActiveUsers.forEach((user, cid) => {
+            const isMe = cid === myDeviceId;
+            const colorObj = getPeerColor(cid);
+            const unreadCount = unreadMessages[cid] || 0;
+
+            const item = document.createElement('div');
+            item.className = 'collaborator-item';
+
+            const info = document.createElement('div');
+            info.className = 'collaborator-info';
+
+            const avDiv = document.createElement('div');
+            avDiv.className = 'collaborator-avatar';
+            avDiv.style.borderColor = colorObj.color;
+            renderAvatarIntoElement(avDiv, user.avatar, user.name);
+            info.appendChild(avDiv);
+
+            const metaDiv = document.createElement('div');
+            const nameDiv = document.createElement('div');
+            nameDiv.className = 'collaborator-name';
+            nameDiv.style.color = colorObj.color;
+            nameDiv.textContent = `${user.name}${isMe ? ' (You)' : ''}`;
+            if (unreadCount > 0) {
+                const dot = document.createElement('span');
+                dot.className = 'peer-unread-dot';
+                dot.style.position = 'relative';
+                dot.style.display = 'inline-block';
+                dot.style.marginLeft = '6px';
+                dot.style.verticalAlign = 'middle';
+                nameDiv.appendChild(dot);
+            }
+            const statusDiv = document.createElement('div');
+            statusDiv.className = 'collaborator-status';
+            statusDiv.textContent = '🟢 Active in workspace';
+            metaDiv.appendChild(nameDiv);
+            metaDiv.appendChild(statusDiv);
+            info.appendChild(metaDiv);
+            item.appendChild(info);
+
+            if (!isMe) {
+                const dmBtn = document.createElement('button');
+                dmBtn.className = 'btn-dm-user';
+                dmBtn.type = 'button';
+                dmBtn.textContent = `💬 Chat${unreadCount > 0 ? ` (${unreadCount})` : ''}`;
+                if (unreadCount > 0) {
+                    dmBtn.style.borderColor = '#ff0055';
+                    dmBtn.style.color = '#ff0055';
+                    dmBtn.style.fontWeight = '700';
+                }
+                dmBtn.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    window.openChat(cid, user.name);
+                });
+                item.appendChild(dmBtn);
+            } else {
+                const span = document.createElement('span');
+                span.style.fontSize = '0.75rem';
+                span.style.color = 'var(--text-muted)';
+                span.textContent = 'Current User';
+                item.appendChild(span);
+            }
+
+            collaboratorsList.appendChild(item);
         });
     }
 
     if (onlineCountBadge) {
-        const toggleCollaborators = (e) => {
+        onlineCountBadge.addEventListener('click', (e) => {
             e.stopPropagation();
             renderCollaboratorsModal();
             if (collaboratorsModal) collaboratorsModal.classList.remove('hidden');
-        };
-        onlineCountBadge.addEventListener('click', toggleCollaborators);
-        onlineCountBadge.addEventListener('touchend', toggleCollaborators);
+        });
     }
 
     if (closeDm) closeDm.addEventListener('click', () => {
@@ -8477,19 +10409,19 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
     });
 
     async function sendDM() {
-        if (!activeChatId || !dmInput || !dmInput.value.trim() || !db) return;
+        if (!activeChatId || !dmInput || !dmInput.value.trim() || !db || isBurnMode || isDuressUnlocked) return;
         const text = dmInput.value.trim();
-        dmInput.value = '';
-        let receiverPubKey = peerCursorsData[activeChatId]?.pubKey;
-        if (!receiverPubKey) {
+        const receiverPubKey = peerCursorsData[activeChatId]?.pubKey;
+        if (!receiverPubKey || !myPublicKeyJwk) {
             showToast("Recipient is initializing secure key exchange...", 'error');
             return;
         }
+        dmInput.value = '';
         
         try {
             const encData = await encryptDM(text, receiverPubKey);
             const chatKey = [myDeviceId, activeChatId].sort().join('_');
-            const dmObj = { id: Date.now().toString() + Math.random().toString(36).slice(2), sender: myDeviceId, timestamp: Date.now(), ...encData };
+            const dmObj = { id: Date.now().toString() + '_' + generateCryptoRandom(12), sender: myDeviceId, timestamp: Date.now(), ...encData };
             
             // Broadcast instantly to local open tabs
             broadcastLocalSync({
@@ -8509,15 +10441,17 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             // Persist to Firestore
             await db.collection("workspaces").doc(currentToken).set({ dms: { [chatKey]: firebase.firestore.FieldValue.arrayUnion(dmObj) } }, { merge: true });
         } catch (e) {
+            if (dmInput && !dmInput.value) dmInput.value = text;
             showToast("Failed to encrypt and send DM.", 'error');
         }
     }
 
     if (dmSend) dmSend.addEventListener('click', sendDM);
-    if (dmInput) dmInput.addEventListener('keydown', (e) => { if(e.key === 'Enter') sendDM(); });
+    if (dmInput) dmInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sendDM(); } });
 
     let knownNotifiedMessageIds = new Set();
     let isInitialDmSync = true;
+    let chatRenderSeq = 0;
 
     function calculateUnread(dmsObj) {
         let hasNewIncomingMessage = false;
@@ -8538,11 +10472,11 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
                 if (isChatActiveAndVisible) {
                     if (msgs.length > 0) {
-                        localStorage.setItem('quickpad_read_' + key, msgs[msgs.length - 1].timestamp);
+                        safeStorageSet('quickpad_read_' + key, String(msgs[msgs.length - 1].timestamp));
                     }
                     unreadMessages[otherCid] = 0;
                 } else {
-                    const lastRead = parseInt(localStorage.getItem('quickpad_read_' + key)) || 0;
+                    const lastRead = parseInt(safeStorageGet('quickpad_read_' + key, '0'), 10) || 0;
                     unreadMessages[otherCid] = msgs.filter(m => m.timestamp > lastRead && m.sender !== myDeviceId).length;
                 }
 
@@ -8567,7 +10501,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
         if (isInitialDmSync) {
             isInitialDmSync = false;
-        } else if (hasNewIncomingMessage && newestSenderCid) {
+        } else if (hasNewIncomingMessage && newestSenderCid && !isPanicActive) {
             // Play notification chime and show toast
             playMessageNotificationSound();
             const senderName = peerCursorsData[newestSenderCid]?.name || 'Collaborator';
@@ -8584,9 +10518,11 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     async function renderChat() {
         if (!activeChatId || !dmMessages) return;
-        const chatKey = [myDeviceId, activeChatId].sort().join('_');
-        const msgs = globalDms[chatKey] || [];
-        if (msgs.length > 0) localStorage.setItem('quickpad_read_' + chatKey, msgs[msgs.length - 1].timestamp);
+        const seq = ++chatRenderSeq;
+        const targetChatId = activeChatId;
+        const chatKey = [myDeviceId, targetChatId].sort().join('_');
+        const msgs = (globalDms[chatKey] || []).slice();
+        if (msgs.length > 0) safeStorageSet('quickpad_read_' + chatKey, String(msgs[msgs.length - 1].timestamp));
         
         let html = '';
         for (let msg of msgs) {
@@ -8594,13 +10530,15 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             if (!decText) {
                 const isSender = msg.sender === myDeviceId;
                 decText = await decryptDM(msg, isSender);
-                if (decText && decText !== "[Decryption Failed]") {
+                if (seq !== chatRenderSeq || activeChatId !== targetChatId) return;
+                if (decText && decText !== "[Decryption Failed]" && decText !== "[Decryption Unavailable]") {
                     decryptedCache[msg.id] = decText;
                 }
             }
             const cls = msg.sender === myDeviceId ? 'sent' : 'received';
             html += `<div class="dm-msg ${cls}">${escapeHtml(decText || "[Decryption Failed]")}</div>`;
         }
+        if (seq !== chatRenderSeq || activeChatId !== targetChatId) return;
         if (dmMessages.innerHTML !== html) {
             dmMessages.innerHTML = html;
             dmMessages.scrollTop = dmMessages.scrollHeight;
@@ -8610,45 +10548,58 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
     // --- Matrix Screensaver Engine ---
     let matrixCtx = matrixCanvas ? matrixCanvas.getContext('2d') : null;
     let matrixIntervalId = null;
+    let matrixStopTimer = null;
     let isScreensaverActive = false;
     let idleTimer = null;
     let matrixDrops = [];
+    let lastMouseIdleReset = 0;
 
     ssMenuBtns.forEach(btn => {
-        btn.classList.toggle('active', parseInt(btn.dataset.time) === screensaverTimeoutMins);
+        btn.classList.toggle('active', parseInt(btn.dataset.time, 10) === screensaverTimeoutMins);
         btn.addEventListener('click', (e) => {
-            screensaverTimeoutMins = parseInt(e.target.dataset.time);
-            localStorage.setItem('quickpad_screensaver_time', screensaverTimeoutMins);
-            ssMenuBtns.forEach(b => b.classList.toggle('active', parseInt(b.dataset.time) === screensaverTimeoutMins));
+            screensaverTimeoutMins = parseInt(e.target.dataset.time, 10);
+            safeStorageSet('quickpad_screensaver_time', String(screensaverTimeoutMins));
+            ssMenuBtns.forEach(b => b.classList.toggle('active', parseInt(b.dataset.time, 10) === screensaverTimeoutMins));
             resetIdleTimer();
             showToast(screensaverTimeoutMins === 0 ? "Screensaver disabled" : `Screensaver set to ${screensaverTimeoutMins}m`, 'info');
         });
     });
 
-    function startScreensaver() {
-        if (screensaverTimeoutMins === 0 || !matrixCanvas || !matrixCtx) return;
-        isScreensaverActive = true;
+    function resizeMatrixCanvas() {
+        if (!matrixCanvas || !isScreensaverActive) return;
+        const fontSize = 16;
         matrixCanvas.width = window.innerWidth;
         matrixCanvas.height = window.innerHeight;
-        matrixCanvas.style.opacity = 1;
+        const columns = Math.max(1, Math.ceil(matrixCanvas.width / fontSize));
+        matrixDrops = new Array(columns).fill(1);
+    }
+
+    function startScreensaver() {
+        if (screensaverTimeoutMins === 0 || !matrixCanvas || !matrixCtx || isPanicActive || document.hidden) return;
+        if (matrixStopTimer) {
+            clearTimeout(matrixStopTimer);
+            matrixStopTimer = null;
+        }
+        isScreensaverActive = true;
+        resizeMatrixCanvas();
+        matrixCanvas.classList.add('active');
+        matrixCanvas.style.opacity = '1';
         
         const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ@#$%^&*'.split('');
         const fontSize = 16;
-        const columns = matrixCanvas.width / fontSize;
-        matrixDrops = [];
-        for(let x = 0; x < columns; x++) matrixDrops[x] = 1;
-        let color = getComputedStyle(document.body).getPropertyValue('--primary-color').trim() || '#00fff9';
+        const color = getComputedStyle(document.body).getPropertyValue('--primary-color').trim() || '#00fff9';
         
         if (matrixIntervalId) clearInterval(matrixIntervalId);
         matrixIntervalId = setInterval(() => {
+            if (!isScreensaverActive || document.hidden) return;
             matrixCtx.fillStyle = 'rgba(5, 8, 16, 0.06)';
             matrixCtx.fillRect(0, 0, matrixCanvas.width, matrixCanvas.height);
             matrixCtx.fillStyle = color;
             matrixCtx.font = fontSize + 'px monospace';
-            for(let i = 0; i < matrixDrops.length; i++) {
+            for (let i = 0; i < matrixDrops.length; i++) {
                 const text = chars[Math.floor(Math.random() * chars.length)];
                 matrixCtx.fillText(text, i * fontSize, matrixDrops[i] * fontSize);
-                if(matrixDrops[i] * fontSize > matrixCanvas.height && Math.random() > 0.975) matrixDrops[i] = 0;
+                if (matrixDrops[i] * fontSize > matrixCanvas.height && Math.random() > 0.975) matrixDrops[i] = 0;
                 matrixDrops[i]++;
             }
         }, 33);
@@ -8656,31 +10607,91 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     function stopScreensaver() {
         isScreensaverActive = false;
-        if (matrixCanvas) matrixCanvas.style.opacity = 0;
+        if (matrixCanvas) {
+            matrixCanvas.style.opacity = '0';
+        }
+        if (matrixStopTimer) clearTimeout(matrixStopTimer);
         if (matrixIntervalId) {
-            setTimeout(() => { clearInterval(matrixIntervalId); matrixIntervalId = null; }, 1500);
+            matrixStopTimer = setTimeout(() => {
+                matrixStopTimer = null;
+                if (!isScreensaverActive) {
+                    if (matrixIntervalId) { clearInterval(matrixIntervalId); matrixIntervalId = null; }
+                    if (matrixCanvas) matrixCanvas.classList.remove('active');
+                }
+            }, 1500);
+        } else if (matrixCanvas) {
+            matrixCanvas.classList.remove('active');
         }
     }
 
-    function resetIdleTimer() {
+    function resetIdleTimer(evt) {
+        if (evt && evt.type === 'mousemove' && !isScreensaverActive) {
+            const now = Date.now();
+            if (now - lastMouseIdleReset < 1000) return;
+            lastMouseIdleReset = now;
+        }
         if (isScreensaverActive) stopScreensaver();
         clearTimeout(idleTimer);
         if (screensaverTimeoutMins > 0) idleTimer = setTimeout(startScreensaver, screensaverTimeoutMins * 60000);
     }
 
-    ['mousemove', 'keydown', 'touchstart', 'scroll', 'click'].forEach(evt => window.addEventListener(evt, resetIdleTimer));
+    window.addEventListener('resize', resizeMatrixCanvas);
+    ['mousemove', 'keydown', 'touchstart', 'scroll', 'click'].forEach(evt => window.addEventListener(evt, resetIdleTimer, { passive: true }));
     resetIdleTimer();
 
     // =========================================================================
     // 1. COLLABORATOR LASER POINTER & PRESENTER SPOTLIGHT ENGINE
     // =========================================================================
+    let laserCssWidth = 1;
+    let laserCssHeight = 1;
+
+    function getLaserPaneBox(tabId) {
+        const w = Math.max(1, laserCssWidth);
+        const h = Math.max(1, laserCssHeight);
+        if (multiNoteMode === 2) {
+            const mainEl = document.getElementById('workspace-main');
+            const mainRect = mainEl ? mainEl.getBoundingClientRect() : null;
+            const isPane2Target = (tabId && multiPaneTabs.pane2 === tabId && multiPaneTabs.pane2 !== activeTabId);
+            const targetEl = isPane2Target
+                ? ((multiPanePreviews.pane2 && multiPane2Preview && !multiPane2Preview.classList.contains('hidden')) ? multiPane2Preview : multiPane2Editor)
+                : ((isMarkdown && preview && !preview.classList.contains('hidden')) ? preview : editor);
+            if (mainRect && targetEl) {
+                const r = targetEl.getBoundingClientRect();
+                if (r.width > 0 && r.height > 0) {
+                    return {
+                        left: r.left - mainRect.left,
+                        top: r.top - mainRect.top,
+                        width: r.width,
+                        height: r.height
+                    };
+                }
+            }
+            const isMobile = window.innerWidth <= 900;
+            if (isMobile) {
+                const halfH = Math.max(1, h / 2);
+                return isPane2Target
+                    ? { left: 0, top: halfH, width: w, height: halfH }
+                    : { left: 0, top: 0, width: w, height: halfH };
+            }
+            const halfW = Math.max(1, w / 2);
+            return isPane2Target
+                ? { left: halfW, top: 38, width: halfW, height: Math.max(1, h - 38) }
+                : { left: 0, top: 38, width: halfW, height: Math.max(1, h - 38) };
+        }
+        return { left: 0, top: 0, width: w, height: h };
+    }
+
     function initLaserCanvas() {
         if (!laserCanvas) return;
         laserCtx = laserCanvas.getContext('2d');
         const resizeLaser = () => {
-            if (laserCanvas && laserCanvas.parentElement) {
-                laserCanvas.width = laserCanvas.parentElement.clientWidth;
-                laserCanvas.height = laserCanvas.parentElement.clientHeight;
+            if (laserCanvas && laserCanvas.parentElement && laserCtx) {
+                const dpr = Math.min(window.devicePixelRatio || 1, 2);
+                laserCssWidth = Math.max(1, laserCanvas.parentElement.clientWidth);
+                laserCssHeight = Math.max(1, laserCanvas.parentElement.clientHeight);
+                laserCanvas.width = Math.round(laserCssWidth * dpr);
+                laserCanvas.height = Math.round(laserCssHeight * dpr);
+                laserCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
             }
         };
         resizeLaser();
@@ -8688,6 +10699,18 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         if (window.ResizeObserver && laserCanvas.parentElement) {
             new ResizeObserver(resizeLaser).observe(laserCanvas.parentElement);
         }
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) {
+                laserTrail = [];
+                if (laserAnimId) {
+                    cancelAnimationFrame(laserAnimId);
+                    laserAnimId = null;
+                }
+            } else if (isLaserActive || Object.keys(remoteLasers).length > 0) {
+                startLaserLoop();
+            }
+        });
 
         const main = document.getElementById('workspace-main');
         if (main) {
@@ -8705,21 +10728,23 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                 }
             });
 
-            // Touch support for mobile & tablet presentation
+            // Touch support for both Collaborator Laser and Presenter Spotlight
             main.addEventListener('touchstart', (e) => {
-                if (!isLaserActive || !e.touches || !e.touches[0]) return;
+                if ((!isLaserActive && !isSpotlightMode) || !e.touches || !e.touches[0]) return;
                 handleLaserTouch(e);
             }, { passive: true });
             main.addEventListener('touchmove', (e) => {
-                if (!isLaserActive || !e.touches || !e.touches[0]) return;
+                if ((!isLaserActive && !isSpotlightMode) || !e.touches || !e.touches[0]) return;
                 handleLaserTouch(e);
             }, { passive: true });
-            main.addEventListener('touchend', () => {
+            const endTouchLaser = () => {
                 if (isLaserActive) {
                     localLaser.inBounds = false;
                     broadcastLaser(true);
                 }
-            }, { passive: true });
+            };
+            main.addEventListener('touchend', endTouchLaser, { passive: true });
+            main.addEventListener('touchcancel', endTouchLaser, { passive: true });
         }
 
         if (hudLaserBtn) {
@@ -8731,8 +10756,6 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         if (spotlightToggleBtn) {
             spotlightToggleBtn.addEventListener('click', () => togglePresenterSpotlight());
         }
-
-        startLaserLoop();
     }
 
     function toggleLaserPointer(forcedState) {
@@ -8743,11 +10766,15 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
         if (isLaserActive) {
             if (localLaser.x === null && laserCanvas) {
-                localLaser.x = laserCanvas.width / 2;
-                localLaser.y = laserCanvas.height / 2;
+                localLaser.x = laserCssWidth / 2;
+                localLaser.y = laserCssHeight / 2;
+                localLaser.nx = 0.5;
+                localLaser.ny = 0.5;
+                localLaser.paneTabId = activeTabId;
             }
             localLaser.visible = true;
             localLaser.inBounds = true;
+            startLaserLoop();
             broadcastLaser(true);
             showToast("🔦 Laser Pointer Active! Click or move to point", 'info');
         } else {
@@ -8790,6 +10817,19 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         localLaser.visible = true;
         localLaser.inBounds = inBounds;
 
+        // Hit-test Pane 1 vs Pane 2 in 2-Note Split View and normalize coordinates to [0..1]
+        let targetTabId = activeTabId;
+        if (multiNoteMode === 2 && multiPaneTabs.pane2 && multiPaneTabs.pane2 !== activeTabId) {
+            const p2Box = getLaserPaneBox(multiPaneTabs.pane2);
+            if (x >= p2Box.left && x <= p2Box.left + p2Box.width && y >= p2Box.top && y <= p2Box.top + p2Box.height) {
+                targetTabId = multiPaneTabs.pane2;
+            }
+        }
+        const box = getLaserPaneBox(targetTabId);
+        localLaser.paneTabId = targetTabId;
+        localLaser.nx = Math.max(0, Math.min(1, (x - box.left) / Math.max(1, box.width)));
+        localLaser.ny = Math.max(0, Math.min(1, (y - box.top) / Math.max(1, box.height)));
+
         const now = Date.now();
         const lastPt = laserTrail[laserTrail.length - 1];
         if (!lastPt || Math.hypot(x - lastPt.x, y - lastPt.y) > 2) {
@@ -8797,22 +10837,26 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             if (laserTrail.length > 35) laserTrail.shift();
         }
 
+        startLaserLoop();
         broadcastLaser();
     }
 
     let laserSyncTimeout = null;
     let lastLaserBroadcast = 0;
     function broadcastLaser(immediate = false) {
-        if (!currentToken || isBurnMode || isReadOnly) return;
+        if (!currentToken || isBurnMode || isReadOnly || isDuressUnlocked) return;
         const now = Date.now();
 
-        const isPane2Active = (multiNoteMode === 2 && document.activeElement === multiPane2Editor);
-        const activeTabForLaser = (isPane2Active && multiPaneTabs.pane2) ? multiPaneTabs.pane2 : activeTabId;
+        const activeTabForLaser = localLaser.paneTabId || ((multiNoteMode === 2 && lastFocusedPane === 2 && multiPaneTabs.pane2) ? multiPaneTabs.pane2 : activeTabId);
+        const tabObj = tabsData[activeTabForLaser];
+        if (tabObj && tabObj.is_secret && !tabObj.secret_pass) return;
 
+        const hasValidNorm = typeof localLaser.nx === 'number' && typeof localLaser.ny === 'number';
         const laserData = (isLaserActive && localLaser.visible && localLaser.inBounds && localLaser.x !== null) ? {
             active: true,
-            x: Math.round(localLaser.x),
-            y: Math.round(localLaser.y),
+            x: hasValidNorm ? +localLaser.nx.toFixed(4) : +(localLaser.x / Math.max(1, laserCssWidth)).toFixed(4),
+            y: hasValidNorm ? +localLaser.ny.toFixed(4) : +(localLaser.y / Math.max(1, laserCssHeight)).toFixed(4),
+            normalized: true,
             color: getPeerColor(myDeviceId).color,
             name: myUsername || 'Collaborator',
             tabId: activeTabForLaser,
@@ -8831,9 +10875,9 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         });
 
         if (!db || isCloudQuotaExceeded) return;
-        const hasRemotePeers = Object.keys(peerCursorsData).length > 0;
-        if (!hasRemotePeers) return; // Zero Firestore writes if alone in room
-        const laserInterval = 120; // 8.3 updates/sec with 60fps interpolation yields silky-smooth cross-device motion
+        const hasRemotePeers = Object.keys(peerCursorsData).some(id => id !== myDeviceId && peerCursorsData[id] && !peerCursorsData[id].isLocalTab);
+        if (!hasRemotePeers) return; // Zero Firestore writes if alone or only local tabs are open
+        const laserInterval = 120;
         if (!immediate && now - lastLaserBroadcast < laserInterval) {
             if (!laserSyncTimeout) {
                 laserSyncTimeout = setTimeout(() => {
@@ -8853,24 +10897,35 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
     }
 
     function startLaserLoop() {
-        if (laserAnimId) cancelAnimationFrame(laserAnimId);
+        if (laserAnimId || document.hidden) return;
         function renderLaserFrame() {
+            if (document.hidden) {
+                laserAnimId = null;
+                return;
+            }
+            let keepAnimating = false;
+
             if (laserCtx && laserCanvas) {
-                laserCtx.clearRect(0, 0, laserCanvas.width, laserCanvas.height);
+                laserCtx.clearRect(0, 0, laserCssWidth, laserCssHeight);
                 const now = Date.now();
 
                 // 1. Draw local laser pointer
-                if (isLaserActive) {
-                    const targetOp = (localLaser.visible && localLaser.inBounds && localLaser.x !== null) ? 1 : 0;
+                if (isLaserActive || localLaser.opacity > 0.01 || laserTrail.length > 0) {
+                    const targetOp = (isLaserActive && localLaser.visible && localLaser.inBounds && localLaser.x !== null) ? 1 : 0;
                     localLaser.opacity += (targetOp - localLaser.opacity) * 0.25;
+                    if (localLaser.opacity < 0.008 && targetOp === 0) localLaser.opacity = 0;
+
+                    while (laserTrail.length > 0 && (now - laserTrail[0].time > 650)) {
+                        laserTrail.shift();
+                    }
+
+                    if (isLaserActive || localLaser.opacity > 0.01 || laserTrail.length > 0) {
+                        keepAnimating = true;
+                    }
 
                     if (localLaser.opacity > 0.01 && localLaser.x !== null && localLaser.y !== null) {
                         const myColor = getPeerColor(myDeviceId).color;
 
-                        // Motion trail ribbon
-                        while (laserTrail.length > 0 && (now - laserTrail[0].time > 650)) {
-                            laserTrail.shift();
-                        }
                         if (laserTrail.length > 1) {
                             laserCtx.save();
                             laserCtx.lineCap = 'round';
@@ -8897,7 +10952,6 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                             laserCtx.restore();
                         }
 
-                        // Stationary persistent laser diode head (Never vanishes while pointing!)
                         drawLaserHead(localLaser.x, localLaser.y, myColor, localLaser.opacity, now);
                     }
                 }
@@ -8906,31 +10960,36 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                 for (let cid in remoteLasers) {
                     const rLaser = remoteLasers[cid];
                     if (rLaser && rLaser.active && (now - rLaser.lastUpdate < 8000)) {
-                        // Tab isolation check: Only render remote laser if receiver is viewing the note tab where laser is active
+                        keepAnimating = true;
                         const laserTabId = rLaser.tabId || (peerCursorsData[cid] ? peerCursorsData[cid].tabId : 'main');
+                        const targetTab = tabsData[laserTabId];
+                        if (targetTab && targetTab.is_secret && !targetTab.secret_pass) continue;
+
                         const isVisibleInPane1 = (laserTabId === activeTabId);
                         const isVisibleInPane2 = (multiNoteMode === 2 && multiPaneTabs.pane2 === laserTabId);
                         if (!isVisibleInPane1 && !isVisibleInPane2) {
                             continue;
                         }
 
-                        // Smooth position interpolation
-                        const prevX = rLaser.x;
-                        const prevY = rLaser.y;
+                        // Interpolate in source space, then map normalized coords into target pane pixels
                         rLaser.x += (rLaser.targetX - rLaser.x) * 0.35;
                         rLaser.y += (rLaser.targetY - rLaser.y) * 0.35;
 
-                        // Continuously build smooth trail ribbon along interpolation trajectory
-                        if (!rLaser.trail) rLaser.trail = [];
-                        if (Math.hypot(rLaser.x - prevX, rLaser.y - prevY) > 1.2) {
-                            const lastPt = rLaser.trail[rLaser.trail.length - 1];
-                            if (!lastPt || Math.hypot(rLaser.x - lastPt.x, rLaser.y - lastPt.y) > 2) {
-                                rLaser.trail.push({ x: rLaser.x, y: rLaser.y, time: now });
-                                if (rLaser.trail.length > 35) rLaser.trail.shift();
-                            }
+                        let drawX = rLaser.x;
+                        let drawY = rLaser.y;
+                        if (rLaser.normalized) {
+                            const box = getLaserPaneBox(laserTabId);
+                            drawX = box.left + (Math.max(0, Math.min(1, rLaser.x)) * box.width);
+                            drawY = box.top + (Math.max(0, Math.min(1, rLaser.y)) * box.height);
                         }
 
-                        // Prune & draw remote trail
+                        if (!rLaser.trail) rLaser.trail = [];
+                        const lastPt = rLaser.trail[rLaser.trail.length - 1];
+                        if (!lastPt || Math.hypot(drawX - lastPt.x, drawY - lastPt.y) > 2) {
+                            rLaser.trail.push({ x: drawX, y: drawY, time: now });
+                            if (rLaser.trail.length > 35) rLaser.trail.shift();
+                        }
+
                         if (rLaser.trail && rLaser.trail.length > 0) {
                             while (rLaser.trail.length > 0 && (now - rLaser.trail[0].time > 650)) {
                                 rLaser.trail.shift();
@@ -8959,19 +11018,21 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                             }
                         }
 
-                        // Remote diode head
-                        drawLaserHead(rLaser.x, rLaser.y, rLaser.color, 1, now);
-
-                        // Floating name tag badge
-                        drawLaserBadge(rLaser.x, rLaser.y, rLaser.name, rLaser.color);
+                        drawLaserHead(drawX, drawY, rLaser.color, 1, now);
+                        drawLaserBadge(drawX, drawY, rLaser.name, rLaser.color);
                     } else if (rLaser && (now - rLaser.lastUpdate >= 8000)) {
                         delete remoteLasers[cid];
                     }
                 }
             }
-            laserAnimId = requestAnimationFrame(renderLaserFrame);
+
+            if (keepAnimating) {
+                laserAnimId = requestAnimationFrame(renderLaserFrame);
+            } else {
+                laserAnimId = null;
+            }
         }
-        renderLaserFrame();
+        laserAnimId = requestAnimationFrame(renderLaserFrame);
     }
 
     function drawLaserHead(x, y, color, opacity, now) {
@@ -9032,8 +11093,8 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         const padX = 8;
         const badgeW = textWidth + (padX * 2);
         const badgeH = 20;
-        const badgeX = x - (badgeW / 2);
-        const badgeY = y - 28;
+        const badgeX = Math.max(4, Math.min(laserCssWidth - badgeW - 4, x - (badgeW / 2)));
+        const badgeY = Math.max(4, y - 28);
 
         // Rounded badge background
         laserCtx.fillStyle = 'rgba(10, 15, 29, 0.92)';
@@ -9083,22 +11144,62 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         if (closeRunnerBtn) closeRunnerBtn.addEventListener('click', () => toggleCodeRunner(false));
     }
 
-    function toggleCodeRunner(forceState) {
-        if (!codeRunnerDrawer) return;
-        const willShow = typeof forceState === 'boolean' ? forceState : codeRunnerDrawer.classList.contains('hidden');
-        codeRunnerDrawer.classList.toggle('hidden', !willShow);
-        if (willShow) {
-            updateCodeRunnerBadge();
-            runCodeSandbox();
+    let activeJsSandboxFrame = null;
+    let activeJsSandboxTimer = null;
+    let jsSandboxMsgCount = 0;
+    const ALLOWED_CONSOLE_LEVELS = new Set(['log', 'info', 'warn', 'error', 'return']);
+
+    function teardownCodeSandboxes() {
+        if (activeJsSandboxTimer) {
+            clearTimeout(activeJsSandboxTimer);
+            activeJsSandboxTimer = null;
+        }
+        if (activeJsSandboxFrame) {
+            try { activeJsSandboxFrame.remove(); } catch (e) {}
+            activeJsSandboxFrame = null;
+        }
+        if (sandboxIframe) {
+            try {
+                sandboxIframe.removeAttribute('srcdoc');
+                sandboxIframe.src = 'about:blank';
+            } catch (e) {}
         }
     }
 
-    let activeJsSandboxFrame = null;
-    let activeJsSandboxTimer = null;
+    function getActiveCodeRunnerTarget() {
+        const usePane2 = multiNoteMode === 2 && lastFocusedPane === 2 && multiPaneTabs.pane2 && tabsData[multiPaneTabs.pane2] && multiPane2Editor;
+        const tid = usePane2 ? multiPaneTabs.pane2 : activeTabId;
+        const tab = tabsData[tid];
+        const ed = usePane2 ? multiPane2Editor : editor;
+        return { tid, tab, ed, usePane2 };
+    }
+
+    function toggleCodeRunner(forceState) {
+        if (!codeRunnerDrawer) return;
+        const willShow = typeof forceState === 'boolean' ? forceState : codeRunnerDrawer.classList.contains('hidden');
+        if (willShow) {
+            const { tab } = getActiveCodeRunnerTarget();
+            if (tab && tab.is_secret && !tab.secret_pass) {
+                showToast("Unlock this secret tab before running code.", "warning");
+                return;
+            }
+            if (tab && tab.name && tab.name.endsWith('.draw')) {
+                showToast("Code Runner cannot execute whiteboard (.draw) tabs.", "info");
+                return;
+            }
+            codeRunnerDrawer.classList.remove('hidden');
+            updateCodeRunnerBadge();
+            runCodeSandbox();
+        } else {
+            codeRunnerDrawer.classList.add('hidden');
+            teardownCodeSandboxes();
+        }
+    }
 
     function updateCodeRunnerBadge() {
-        if (!runnerModeBadge || !tabsData[activeTabId]) return;
-        const name = tabsData[activeTabId].name.toLowerCase();
+        const { tab } = getActiveCodeRunnerTarget();
+        if (!runnerModeBadge || !tab) return;
+        const name = (tab.name || '').toLowerCase();
         if (name.endsWith('.js')) {
             runnerModeBadge.innerText = 'JavaScript';
             if (sandboxIframeContainer) sandboxIframeContainer.classList.add('hidden');
@@ -9116,87 +11217,129 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     function appendConsoleEntry(level, text) {
         if (!consoleOutput) return;
+        const safeLevel = ALLOWED_CONSOLE_LEVELS.has(level) ? level : 'log';
+        const rawStr = String(text ?? '');
+        const safeText = rawStr.length > 4000 ? rawStr.slice(0, 4000) + '... [truncated]' : rawStr;
+
         const entry = document.createElement('div');
-        entry.className = `console-log-entry console-${level}`;
-        const time = new Date().toLocaleTimeString();
-        entry.innerHTML = `<span class="console-time">[${time}]</span> <span class="console-msg">${escapeHtml(text)}</span>`;
+        entry.className = `console-log-entry console-${safeLevel}`;
+        const timeSpan = document.createElement('span');
+        timeSpan.className = 'console-time';
+        timeSpan.textContent = `[${new Date().toLocaleTimeString()}]`;
+        const msgSpan = document.createElement('span');
+        msgSpan.className = 'console-msg';
+        msgSpan.textContent = safeText;
+        entry.appendChild(timeSpan);
+        entry.appendChild(document.createTextNode(' '));
+        entry.appendChild(msgSpan);
         consoleOutput.appendChild(entry);
+
+        while (consoleOutput.childNodes.length > 200) {
+            consoleOutput.removeChild(consoleOutput.firstChild);
+        }
         consoleOutput.scrollTop = consoleOutput.scrollHeight;
     }
 
+    // Isolated runner lives in its own document so the app can keep a strict
+    // script-src 'self' CSP (srcdoc/blob iframes would inherit it).
+    let sandboxRunSeq = 0;
+    function bootSandboxFrame(frame) {
+        return new Promise((resolve) => {
+            if (!frame) { resolve(false); return; }
+            let settled = false;
+            const onMsg = (e) => {
+                if (e.source !== frame.contentWindow) return;
+                if (e.data && e.data.qpType === 'ready') {
+                    settled = true;
+                    window.removeEventListener('message', onMsg);
+                    resolve(true);
+                }
+            };
+            window.addEventListener('message', onMsg);
+            frame.src = 'sandbox.html?r=' + generateCryptoRandom(8);
+            setTimeout(() => {
+                if (!settled) { window.removeEventListener('message', onMsg); resolve(false); }
+            }, 2000);
+        });
+    }
+
     function runCodeSandbox() {
-        if (!editor || !tabsData[activeTabId]) return;
-        if (glitchInterval) stopCipherGlitchAnimation();
-        const code = editor.value || '';
-        const name = tabsData[activeTabId].name.toLowerCase();
+        const { tab, ed, usePane2 } = getActiveCodeRunnerTarget();
+        if (!ed || !tab) return;
+        if (tab.is_secret && !tab.secret_pass) {
+            showToast("Unlock this secret tab before running code.", "warning");
+            return;
+        }
+        if (tab.name && tab.name.endsWith('.draw')) {
+            showToast("Code Runner cannot execute whiteboard (.draw) tabs.", "info");
+            return;
+        }
+        if (usePane2) {
+            if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
+        } else {
+            if (glitchInterval) stopCipherGlitchAnimation();
+        }
+        const code = ed.value || '';
+        const name = (tab.name || '').toLowerCase();
         updateCodeRunnerBadge();
 
         if (name.endsWith('.html') || name.endsWith('.svg')) {
+            teardownCodeSandboxes();
             if (sandboxIframe) {
-                sandboxIframe.srcdoc = code;
-                appendConsoleEntry('info', `Rendered ${name} in live sandbox.`);
+                jsSandboxMsgCount = 0;
+                const styleTag = '<style>html,body{margin:0;padding:12px;background:#0b0f19;color:#e2e8f0;font:13px/1.5 ui-monospace,monospace;}svg{max-width:100%;height:auto;}</style>';
+                let docHtml = code;
+                if (name.endsWith('.svg')) {
+                    docHtml = `<!DOCTYPE html><html><head>${styleTag}</head><body style="display:flex;align-items:center;justify-content:center;min-height:100vh;box-sizing:border-box;">${code}</body></html>`;
+                } else if (!/<html[\s>]/i.test(code)) {
+                    docHtml = `<!DOCTYPE html><html><head>${styleTag}</head><body>${code}</body></html>`;
+                }
+                const seq = ++sandboxRunSeq;
+                appendConsoleEntry('info', `Rendering ${tab.name} in isolated sandbox...`);
+                bootSandboxFrame(sandboxIframe).then((ready) => {
+                    if (seq !== sandboxRunSeq) return;
+                    if (!ready) { appendConsoleEntry('error', 'Sandbox failed to start.'); return; }
+                    try { sandboxIframe.contentWindow.postMessage({ qpType: 'html', html: docHtml }, '*'); } catch (e) {}
+                    appendConsoleEntry('info', `Rendered ${tab.name} in isolated sandbox.`);
+                });
             }
             return;
         }
 
-        appendConsoleEntry('info', `▶ Executing JavaScript (${new Date().toLocaleTimeString()})...`);
-        if (activeJsSandboxTimer) {
-            clearTimeout(activeJsSandboxTimer);
-            activeJsSandboxTimer = null;
-        }
-        if (activeJsSandboxFrame) {
-            try { activeJsSandboxFrame.remove(); } catch(e) {}
-            activeJsSandboxFrame = null;
-        }
+        appendConsoleEntry('info', `▶ Executing JavaScript (${tab.name})...`);
+        teardownCodeSandboxes();
+        jsSandboxMsgCount = 0;
+
         const frame = document.createElement('iframe');
         frame.style.display = 'none';
         frame.sandbox = 'allow-scripts';
         document.body.appendChild(frame);
         activeJsSandboxFrame = frame;
 
-        const safeCode = `
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <meta http-equiv="Content-Security-Policy" content="script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline';">
-            </head>
-            <body>
-            <script>
-                const _send = (lvl, args) => {
-                    try {
-                        const str = args.map(a => {
-                            if (typeof a === 'object' && a !== null) {
-                                try { return JSON.stringify(a, null, 2); } catch(e) { return String(a); }
-                            }
-                            return String(a);
-                        }).join(' ');
-                        window.parent.postMessage({ type: 'qp-console', level: lvl, text: str }, '*');
-                    } catch(e) {}
-                };
-                console.log = (...a) => _send('log', a);
-                console.info = (...a) => _send('info', a);
-                console.warn = (...a) => _send('warn', a);
-                console.error = (...a) => _send('error', a);
-                window.onerror = (msg, url, line) => { _send('error', ['[Line ' + line + '] ' + msg]); return true; };
-                try {
-                    const _res = eval(${JSON.stringify(code).replace(/<\/script/gi, '<\\/script')});
-                    if (_res !== undefined) _send('return', ['=> ' + _res]);
-                } catch(err) {
-                    _send('error', [err.toString()]);
-                }
-            <\/script>
-            </body>
-            </html>
-        `;
-        frame.srcdoc = safeCode;
+        bootSandboxFrame(frame).then((ready) => {
+            if (!ready || activeJsSandboxFrame !== frame) return;
+            try { frame.contentWindow.postMessage({ qpType: 'js', code: String(code) }, '*'); } catch (e) {}
+            clearTimeout(activeJsSandboxTimer);
+            activeJsSandboxTimer = setTimeout(() => {
+                try { frame.remove(); } catch (e) {}
+                if (activeJsSandboxFrame === frame) activeJsSandboxFrame = null;
+                activeJsSandboxTimer = null;
+            }, 3000);
+        });
         activeJsSandboxTimer = setTimeout(() => {
-            try { frame.remove(); } catch(e) {}
+            try { frame.remove(); } catch (e) {}
             if (activeJsSandboxFrame === frame) activeJsSandboxFrame = null;
-        }, 2500);
+            activeJsSandboxTimer = null;
+        }, 3000);
     }
 
     window.addEventListener('message', (e) => {
+        const validJs = activeJsSandboxFrame && e.source === activeJsSandboxFrame.contentWindow;
+        const validHtml = sandboxIframe && e.source === sandboxIframe.contentWindow;
+        if (!validJs && !validHtml) return;
         if (e.data && e.data.type === 'qp-console') {
+            if (jsSandboxMsgCount > 155) return;
+            jsSandboxMsgCount++;
             appendConsoleEntry(e.data.level, e.data.text);
         }
     });
@@ -9214,7 +11357,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         document.body.classList.toggle('typewriter-mode', isTypewriterMode);
         if (typewriterToggleBtn) typewriterToggleBtn.classList.toggle('active', isTypewriterMode);
         if (isTypewriterMode) {
-            centerCurrentEditorLine();
+            centerCurrentEditorLine(false);
             showToast("📜 Typewriter Scroll Active", 'info');
         } else {
             showToast("Typewriter Scroll off", 'info');
@@ -9234,8 +11377,8 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         const selStart = Math.min(editor.selectionStart || 0, editor.selectionEnd || 0);
         const selEnd = Math.max(editor.selectionStart || 0, editor.selectionEnd || 0);
 
-        // Replication of editor styling to mirror with exact inner client width
         const style = window.getComputedStyle(editor);
+        editorMirror.style.display = 'block';
         editorMirror.style.fontFamily = style.fontFamily;
         editorMirror.style.fontSize = style.fontSize;
         editorMirror.style.fontWeight = style.fontWeight;
@@ -9247,12 +11390,12 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         editorMirror.style.paddingRight = style.paddingRight;
         editorMirror.style.paddingBottom = style.paddingBottom;
         editorMirror.style.paddingLeft = style.paddingLeft;
+        editorMirror.style.borderStyle = 'solid';
         editorMirror.style.borderTopWidth = style.borderTopWidth;
         editorMirror.style.borderRightWidth = style.borderRightWidth;
         editorMirror.style.borderBottomWidth = style.borderBottomWidth;
         editorMirror.style.borderLeftWidth = style.borderLeftWidth;
-        // Use clientWidth so text wraps at exact same column as textarea (handles scrollbars perfectly)
-        editorMirror.style.width = `${editor.clientWidth}px`;
+        editorMirror.style.setProperty('width', `${editor.clientWidth}px`, 'important');
         editorMirror.style.boxSizing = 'border-box';
         editorMirror.style.whiteSpace = 'pre-wrap';
         editorMirror.style.wordBreak = 'break-word';
@@ -9261,15 +11404,14 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
         editorMirror.innerHTML = '';
 
-        // Target the active typing line where the cursor sits (or selection span)
         const textBefore = val.substring(0, selStart);
         if (textBefore) {
             editorMirror.appendChild(document.createTextNode(textBefore));
         }
 
+        // Zero-width start marker avoids duplicating the first selected character
         const startMarker = document.createElement('span');
-        const startChar = val.charAt(selStart);
-        startMarker.textContent = (startChar && startChar !== '\n') ? startChar : '\u200B';
+        startMarker.textContent = '\u200B';
         editorMirror.appendChild(startMarker);
 
         let endMarker = startMarker;
@@ -9277,8 +11419,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             const middle = val.substring(selStart, selEnd);
             if (middle) editorMirror.appendChild(document.createTextNode(middle));
             endMarker = document.createElement('span');
-            const endChar = val.charAt(selEnd);
-            endMarker.textContent = (endChar && endChar !== '\n') ? endChar : '\u200B';
+            endMarker.textContent = '\u200B';
             editorMirror.appendChild(endMarker);
         }
 
@@ -9291,7 +11432,13 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
     }
 
     function updateFocusDimming() {
-        if (!isFocusMode || !editor || editor.style.display === 'none') {
+        const activeTab = tabsData[activeTabId];
+        const isEditorHidden = !editor ||
+            editor.style.display === 'none' ||
+            (isMarkdown && !isSplitMode) ||
+            (activeTab && ((activeTab.name && activeTab.name.endsWith('.draw')) || (activeTab.is_secret && !activeTab.secret_pass)));
+
+        if (!isFocusMode || isEditorHidden) {
             if (focusLineIndicator) focusLineIndicator.style.opacity = '0';
             return;
         }
@@ -9301,10 +11448,17 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         editor.style.setProperty('--focus-height', `${height}px`);
 
         if (focusLineIndicator) {
-            focusLineIndicator.style.opacity = '1';
-            focusLineIndicator.style.top = `${top + (editor.offsetTop || 0)}px`;
-            focusLineIndicator.style.height = `${height}px`;
-            focusLineIndicator.style.left = `${Math.max(8, paddingLeft - 18)}px`;
+            const isInViewport = (top + height > 0) && (top < editor.clientHeight);
+            if (!isInViewport) {
+                focusLineIndicator.style.opacity = '0';
+            } else {
+                const clampedTop = Math.max(0, top);
+                const clampedHeight = Math.max(0, Math.min(top + height, editor.clientHeight) - clampedTop);
+                focusLineIndicator.style.opacity = '1';
+                focusLineIndicator.style.top = `${clampedTop + (editor.offsetTop || 0)}px`;
+                focusLineIndicator.style.height = `${clampedHeight}px`;
+                focusLineIndicator.style.left = `${Math.max(8, paddingLeft - 18)}px`;
+            }
         }
     }
 
@@ -9319,19 +11473,27 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             updateFocusDimming();
             showToast("🎯 Focus Dimming Active", 'info');
         } else {
-            editor.style.removeProperty('--focus-top');
-            editor.style.removeProperty('--focus-height');
+            if (editor) {
+                editor.style.removeProperty('--focus-top');
+                editor.style.removeProperty('--focus-height');
+            }
             if (focusLineIndicator) focusLineIndicator.style.opacity = '0';
             showToast("Focus Dimming off", 'info');
         }
     }
 
-    function centerCurrentEditorLine() {
-        if (!isTypewriterMode || !editor) return;
-        const coords = getCaretCoordinates(editor.selectionStart || 0);
-        const editorRect = editor.getBoundingClientRect();
-        const targetScroll = editor.scrollTop + coords.top - (editorRect.height / 2);
-        editor.scrollTo({ top: Math.max(0, targetScroll), behavior: 'smooth' });
+    function centerCurrentEditorLine(instant = false) {
+        if (!isTypewriterMode || !editor || editor.style.display === 'none') return;
+        // Do not fight the user while selecting a range of text
+        if (editor.selectionStart !== editor.selectionEnd) return;
+        const coords = getCaretCoordinates(editor, editor.selectionStart || 0);
+        if (!coords || typeof coords.localTop !== 'number') return;
+        const targetScroll = Math.max(0, coords.localTop - (editor.clientHeight / 2));
+        if (instant) {
+            editor.scrollTop = targetScroll;
+        } else {
+            editor.scrollTo({ top: targetScroll, behavior: 'smooth' });
+        }
     }
 
     // =========================================================================
@@ -9364,7 +11526,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             label: 'Meeting Agenda',
             hint: 'Template',
             icon: '📝',
-            snippet: '\n# 🗓️ Meeting Notes - ' + new Date().toLocaleDateString() + '\n**Attendees:** Anon\n\n## 🎯 Objectives\n- [ ] Align on release deliverables\n- [ ] Review pending PRs\n\n## 💬 Discussion Notes\n- \n\n## ⚡ Action Items\n- [ ] \n\n'
+            snippet: () => '\n# 🗓️ Meeting Notes - ' + new Date().toLocaleDateString() + '\n**Attendees:** Anon\n\n## 🎯 Objectives\n- [ ] Align on release deliverables\n- [ ] Review pending PRs\n\n## 💬 Discussion Notes\n- \n\n## ⚡ Action Items\n- [ ] \n\n'
         },
         {
             key: 'mermaid',
@@ -9408,30 +11570,48 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
         editor.addEventListener('input', (e) => {
             handleEditorSlashInput(e);
-            if (isTypewriterMode) centerCurrentEditorLine();
+            if (isTypewriterMode) centerCurrentEditorLine(true);
         });
 
         editor.addEventListener('click', () => {
-            if (isTypewriterMode) centerCurrentEditorLine();
+            if (isTypewriterMode) centerCurrentEditorLine(false);
             if (slashActive) closeSlashPopup();
         });
 
+        editor.addEventListener('blur', () => {
+            if (slashActive) {
+                setTimeout(() => {
+                    if (slashActive && document.activeElement !== editor) closeSlashPopup();
+                }, 120);
+            }
+        });
+
         editor.addEventListener('keyup', (e) => {
-            if (isTypewriterMode && (e.key.startsWith('Arrow') || e.key === 'Enter')) centerCurrentEditorLine();
+            if (isTypewriterMode && (e.key.startsWith('Arrow') || e.key === 'Enter')) centerCurrentEditorLine(false);
+            if (slashActive && (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End')) {
+                const pos = editor.selectionStart;
+                if (pos <= slashStartIndex || editor.value.charAt(slashStartIndex) !== '/') {
+                    closeSlashPopup();
+                }
+            }
         });
 
         editor.addEventListener('keydown', (e) => {
             if (slashActive) {
                 if (e.key === 'ArrowDown') {
                     e.preventDefault();
-                    slashSelectedIndex = (slashSelectedIndex + 1) % (slashFilteredTemplates.length || 1);
-                    renderSlashResults();
+                    if (slashFilteredTemplates.length > 0) {
+                        slashSelectedIndex = (slashSelectedIndex + 1) % slashFilteredTemplates.length;
+                        updateSlashSelectionUI();
+                    }
                     return;
                 }
                 if (e.key === 'ArrowUp') {
                     e.preventDefault();
-                    slashSelectedIndex = (slashSelectedIndex - 1 + (slashFilteredTemplates.length || 1)) % (slashFilteredTemplates.length || 1);
-                    renderSlashResults();
+                    if (slashFilteredTemplates.length > 0) {
+                        slashSelectedIndex = (slashSelectedIndex - 1 + slashFilteredTemplates.length) % slashFilteredTemplates.length;
+                        updateSlashSelectionUI();
+                    }
                     return;
                 }
                 if (e.key === 'Enter' || e.key === 'Tab') {
@@ -9439,14 +11619,27 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                         e.preventDefault();
                         insertSlashSnippet(slashFilteredTemplates[slashSelectedIndex]);
                         return;
+                    } else if (e.key === 'Tab') {
+                        closeSlashPopup();
                     }
                 }
                 if (e.key === 'Escape') {
                     e.preventDefault();
+                    e.stopPropagation();
                     closeSlashPopup();
                     return;
                 }
             }
+        });
+    }
+
+    function updateSlashSelectionUI() {
+        if (!slashItems) return;
+        const nodes = slashItems.querySelectorAll('.slash-item');
+        nodes.forEach((node, i) => {
+            const active = i === slashSelectedIndex;
+            node.classList.toggle('selected', active);
+            if (active) node.scrollIntoView({ block: 'nearest' });
         });
     }
 
@@ -9458,21 +11651,22 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         const charBefore = val.charAt(pos - 1);
         const charTwoBefore = pos > 1 ? val.charAt(pos - 2) : '\n';
 
-        if (charBefore === '/' && (pos === 1 || charTwoBefore === '\n' || charTwoBefore === ' ')) {
+        if (!slashActive && charBefore === '/' && (pos === 1 || charTwoBefore === '\n' || charTwoBefore === ' ' || charTwoBefore === '\t')) {
             slashActive = true;
             slashStartIndex = pos - 1;
             slashQuery = '';
+            slashSelectedIndex = 0;
             showSlashPopup(pos);
             return;
         }
 
         if (slashActive) {
-            if (pos < slashStartIndex) {
+            if (pos <= slashStartIndex || val.charAt(slashStartIndex) !== '/') {
                 closeSlashPopup();
                 return;
             }
             slashQuery = val.substring(slashStartIndex + 1, pos);
-            if (slashQuery.includes(' ') || slashQuery.includes('\n')) {
+            if (slashQuery.includes(' ') || slashQuery.includes('\n') || slashQuery.includes('\t')) {
                 closeSlashPopup();
                 return;
             }
@@ -9482,21 +11676,24 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     function showSlashPopup(pos) {
         if (!slashPopup || !editor) return;
-        const coords = getCaretCoordinates(pos);
+        renderSlashResults();
+        slashPopup.classList.remove('hidden');
+
+        const coords = getCaretCoordinates(editor, pos);
         const main = document.getElementById('workspace-main');
         const boundsW = main ? main.clientWidth : window.innerWidth;
         const boundsH = main ? main.clientHeight : window.innerHeight;
+        const popW = slashPopup.offsetWidth || 280;
+        const popH = slashPopup.offsetHeight || 280;
 
         let left = coords.left + 12;
         let top = coords.top + 26;
 
-        if (left + 290 > boundsW) left = Math.max(10, boundsW - 300);
-        if (top + 320 > boundsH) top = Math.max(10, top - 330);
+        if (left + popW > boundsW - 10) left = Math.max(10, boundsW - popW - 10);
+        if (top + popH > boundsH - 10) top = Math.max(10, coords.top - popH - 8);
 
         slashPopup.style.left = `${left}px`;
         slashPopup.style.top = `${top}px`;
-        slashPopup.classList.remove('hidden');
-        renderSlashResults();
     }
 
     function closeSlashPopup() {
@@ -9530,7 +11727,11 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             `;
             div.addEventListener('mouseenter', () => {
                 slashSelectedIndex = idx;
-                renderSlashResults();
+                const nodes = slashItems ? slashItems.querySelectorAll('.slash-item') : [];
+                nodes.forEach((n, i) => n.classList.toggle('selected', i === idx));
+            });
+            div.addEventListener('mousedown', (e) => {
+                e.preventDefault(); // Keep textarea focused and caret position intact
             });
             div.addEventListener('click', () => insertSlashSnippet(item));
             slashItems.appendChild(div);
@@ -9543,14 +11744,11 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             return;
         }
         if (glitchInterval) stopCipherGlitchAnimation();
-        const val = editor.value;
         const pos = editor.selectionStart;
         const snippetText = typeof template.snippet === 'function' ? template.snippet() : template.snippet;
 
-        const before = val.substring(0, slashStartIndex);
-        const after = val.substring(pos);
-        editor.value = before + snippetText + after;
-        const newPos = before.length + snippetText.length;
+        insertTextPreservingUndo(editor, slashStartIndex, pos, snippetText);
+        const newPos = slashStartIndex + snippetText.length;
         editor.selectionStart = editor.selectionEnd = newPos;
 
         closeSlashPopup();
@@ -9560,6 +11758,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             tabsContentDirty = true;
         }
         if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId && multiPane2Editor && multiPane2Editor.value !== editor.value) {
+            if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
             multiPane2Editor.value = editor.value;
             if (multiPanePreviews.pane2) updateMultiPanePreview(2);
         }
@@ -9570,7 +11769,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             senderId: myDeviceId
         });
         updatePreview();
-        updateHUD();
+        updateHUD(editor);
         saveWorkspace();
         editor.focus();
         showToast(`Inserted ${template.label}!`, 'success');
@@ -9581,14 +11780,20 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
     // =========================================================================
     let stegLoadedCarrierImg = null;
 
+    function closeStegModalClean() {
+        if (stegModal) stegModal.classList.add('hidden');
+        if (stegHidePass) stegHidePass.value = '';
+        if (stegRevealPass) stegRevealPass.value = '';
+    }
+
     function initSteganography() {
         if (stegOpenBtn) stegOpenBtn.addEventListener('click', () => {
             if (stegModal) {
                 stegModal.classList.remove('hidden');
-                drawStegMatrixPattern();
+                if (!stegLoadedCarrierImg) drawStegMatrixPattern();
             }
         });
-        if (closeSteg) closeSteg.addEventListener('click', () => stegModal && stegModal.classList.add('hidden'));
+        if (closeSteg) closeSteg.addEventListener('click', closeStegModalClean);
 
         if (stegTabHide && stegTabExtract) {
             stegTabHide.addEventListener('click', () => {
@@ -9605,8 +11810,17 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             });
         }
 
-        if (stegGenPatternBtn) stegGenPatternBtn.addEventListener('click', drawStegMatrixPattern);
+        if (stegGenPatternBtn) stegGenPatternBtn.addEventListener('click', () => drawStegMatrixPattern(false));
         if (stegLoadCurrentBtn) stegLoadCurrentBtn.addEventListener('click', () => {
+            const activeTab = tabsData[activeTabId];
+            if (activeTab && activeTab.is_secret && !activeTab.secret_pass) {
+                showToast("Unlock this secret tab before loading it into Steganography.", "warning");
+                return;
+            }
+            if (activeTab && activeTab.name && activeTab.name.endsWith('.draw')) {
+                showToast("Whiteboard (.draw) tabs cannot be loaded as text.", "info");
+                return;
+            }
             if (glitchInterval) stopCipherGlitchAnimation();
             if (stegHideText && editor) stegHideText.value = editor.value;
         });
@@ -9632,15 +11846,25 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                     showToast("Cannot modify workspace in Read-Only mode.", "error");
                     return;
                 }
+                const activeTab = tabsData[activeTabId];
+                if (activeTab && activeTab.is_secret && !activeTab.secret_pass) {
+                    showToast("Unlock this secret tab or open extracted text in a New Tab.", "warning");
+                    return;
+                }
+                if (activeTab && activeTab.name && activeTab.name.endsWith('.draw')) {
+                    showToast("Cannot overwrite a whiteboard (.draw) tab with text — use Open in New Tab.", "warning");
+                    return;
+                }
                 if (glitchInterval) stopCipherGlitchAnimation();
                 if (stegExtractedText && editor) {
-                    editor.value = stegExtractedText.value;
+                    insertTextPreservingUndo(editor, 0, editor.value.length, stegExtractedText.value);
                     if (tabsData[activeTabId]) {
                         tabsData[activeTabId].content = editor.value;
                         dirtyTabIds.add(activeTabId);
                         tabsContentDirty = true;
                     }
                     if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId && multiPane2Editor && multiPane2Editor.value !== editor.value) {
+                        if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
                         multiPane2Editor.value = editor.value;
                         if (multiPanePreviews.pane2) updateMultiPanePreview(2);
                     }
@@ -9651,9 +11875,9 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                         senderId: myDeviceId
                     });
                     updatePreview();
-                    updateHUD();
+                    updateHUD(editor);
                     saveWorkspace();
-                    if (stegModal) stegModal.classList.add('hidden');
+                    closeStegModalClean();
                     showToast("Extracted note inserted into editor!", 'success');
                 }
             });
@@ -9667,13 +11891,13 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                 }
                 if (stegExtractedText) {
                     const tid = generateToken();
-                    tabsData[tid] = { name: 'ghost-secret.txt', content: stegExtractedText.value, is_encrypted: false };
+                    tabsData[tid] = { name: makeUniqueTabName('ghost-secret.txt'), content: stegExtractedText.value, is_encrypted: false, is_secret: false };
                     ensureTabOrder();
                     dirtyTabIds.add(tid);
                     tabsContentDirty = true;
                     isTabOrderDirty = true;
                     renderTabs();
-                    switchTab(tid);
+                    switchTab(tid, true);
                     broadcastLocalSync({
                         type: 'tabs_structure',
                         tabs: tabsData,
@@ -9681,7 +11905,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                         senderId: myDeviceId
                     });
                     saveWorkspace();
-                    if (stegModal) stegModal.classList.add('hidden');
+                    closeStegModalClean();
                     showToast("Secret opened in new tab!", 'success');
                 }
             });
@@ -9705,6 +11929,12 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             stegCarrierDropzone.addEventListener('drop', (e) => {
                 if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
                     loadCarrierToCanvas(e.dataTransfer.files[0]);
+                }
+            });
+            stegCarrierDropzone.addEventListener('click', (e) => {
+                if (e.target.closest('label, button')) return;
+                if (e.target !== stegCarrierFile && stegCarrierFile) {
+                    stegCarrierFile.click();
                 }
             });
         }
@@ -9738,12 +11968,10 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         }
     }
 
-    function drawStegMatrixPattern(keepSize = false) {
-        if (!stegCanvas) return;
-        stegLoadedCarrierImg = null;
-        const ctx = stegCanvas.getContext('2d');
-        const w = keepSize ? stegCanvas.width : (stegCanvas.width = 400);
-        const h = keepSize ? stegCanvas.height : (stegCanvas.height = 300);
+    function drawStegMatrixPatternOnCanvas(targetCanvas, w, h) {
+        const ctx = targetCanvas.getContext('2d');
+        targetCanvas.width = w;
+        targetCanvas.height = h;
         
         const grad = ctx.createLinearGradient(0, 0, w, h);
         grad.addColorStop(0, '#0a0f1d');
@@ -9773,17 +12001,42 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         }
     }
 
+    function drawStegMatrixPattern(keepSize = false) {
+        if (!stegCanvas) return;
+        stegLoadedCarrierImg = null;
+        const w = keepSize ? (stegCanvas.width || 400) : 400;
+        const h = keepSize ? (stegCanvas.height || 300) : 300;
+        drawStegMatrixPatternOnCanvas(stegCanvas, w, h);
+    }
+
     function loadCarrierToCanvas(file) {
+        if (!file || (file.type && !file.type.startsWith('image/'))) {
+            showToast("Please select a valid image file as carrier.", 'error');
+            return;
+        }
         const reader = new FileReader();
+        reader.onerror = () => showToast("Failed to read carrier image file.", 'error');
         reader.onload = (e) => {
             const img = new Image();
+            img.onerror = () => showToast("Could not decode carrier image.", 'error');
             img.onload = () => {
                 if (!stegCanvas) return;
                 stegLoadedCarrierImg = img;
-                stegCanvas.width = Math.max(300, img.width);
-                stegCanvas.height = Math.max(200, img.height);
+                // Preserve aspect ratio and clamp to safe mobile/desktop canvas dimensions
+                let w = img.naturalWidth || img.width || 400;
+                let h = img.naturalHeight || img.height || 300;
+                const maxDim = 2048;
+                if (w > maxDim || h > maxDim) {
+                    const ratio = Math.min(maxDim / w, maxDim / h);
+                    w = Math.max(1, Math.round(w * ratio));
+                    h = Math.max(1, Math.round(h * ratio));
+                }
+                stegCanvas.width = w;
+                stegCanvas.height = h;
                 const ctx = stegCanvas.getContext('2d');
-                ctx.drawImage(img, 0, 0, stegCanvas.width, stegCanvas.height);
+                ctx.fillStyle = '#0a0f1d';
+                ctx.fillRect(0, 0, w, h);
+                ctx.drawImage(img, 0, 0, w, h);
                 showToast("Carrier image loaded!", 'info');
             };
             img.src = e.target.result;
@@ -9795,6 +12048,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
     function loadRevealPreview(file) {
         revealImageFile = file;
         const reader = new FileReader();
+        reader.onerror = () => showToast("Failed to read image file.", 'error');
         reader.onload = (e) => {
             if (stegRevealPreview) {
                 stegRevealPreview.src = e.target.result;
@@ -9805,7 +12059,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         reader.readAsDataURL(file);
     }
 
-    function encodeSteganography() {
+    async function encodeSteganography() {
         if (!stegCanvas || !stegHideText) return;
         const secret = stegHideText.value;
         if (!secret) {
@@ -9816,62 +12070,120 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         const pass = stegHidePass ? stegHidePass.value.trim() : '';
         let payload = secret;
         let isEncrypted = false;
-        if (pass && typeof CryptoJS !== 'undefined') {
-            payload = CryptoJS.AES.encrypt(secret, pass).toString();
+        if (pass) {
+            if (typeof CryptoJS === 'undefined' || !QP) {
+                showToast("Encryption engine unavailable. Refusing to embed unencrypted payload.", 'error', 5000);
+                return;
+            }
+            try {
+                // Fresh random salt per payload; the envelope carries it for decryption.
+                payload = await QP.sealPass('QPVAL1:' + secret, pass, QP.newSalt());
+            } catch (e) {
+                showToast("Encryption failed — refusing to embed unencrypted payload.", 'error', 5000);
+                return;
+            }
             isEncrypted = true;
         }
 
         const rawPayload = `QPSTEG1:${isEncrypted ? '1' : '0'}:${payload}`;
         const encoder = new TextEncoder();
         const payloadBytes = encoder.encode(rawPayload);
-        const totalBitsNeeded = (payloadBytes.length + 4) * 8;
 
-        const ctx = stegCanvas.getContext('2d');
-        let imgData = ctx.getImageData(0, 0, stegCanvas.width, stegCanvas.height);
-        const maxBits = imgData.width * imgData.height * 3;
-
-        if (totalBitsNeeded > maxBits) {
-            const scale = Math.ceil(Math.sqrt(totalBitsNeeded / maxBits) * 1.2);
-            stegCanvas.width *= scale;
-            stegCanvas.height *= scale;
-            if (stegLoadedCarrierImg) {
-                ctx.drawImage(stegLoadedCarrierImg, 0, 0, stegCanvas.width, stegCanvas.height);
-            } else {
-                drawStegMatrixPattern(true);
-            }
-            imgData = ctx.getImageData(0, 0, stegCanvas.width, stegCanvas.height);
+        if (payloadBytes.length > 2000000) {
+            showToast("Secret payload exceeds the 2 MB steganography limit.", 'error', 5000);
+            return;
         }
 
-        const data = imgData.data;
-        let bitIndex = 0;
+        const totalBitsNeeded = (payloadBytes.length + 4) * 8;
+        let outW = stegLoadedCarrierImg ? (stegLoadedCarrierImg.naturalWidth || stegLoadedCarrierImg.width || 400) : (stegCanvas.width || 400);
+        let outH = stegLoadedCarrierImg ? (stegLoadedCarrierImg.naturalHeight || stegLoadedCarrierImg.height || 300) : (stegCanvas.height || 300);
 
+        // Cap initial image size at 4096 while preserving aspect ratio
+        const MAX_STEG_DIM = 4096;
+        if (outW > MAX_STEG_DIM || outH > MAX_STEG_DIM) {
+            const down = Math.min(MAX_STEG_DIM / outW, MAX_STEG_DIM / outH);
+            outW = Math.max(1, Math.round(outW * down));
+            outH = Math.max(1, Math.round(outH * down));
+        }
+
+        const maxBits = outW * outH * 3;
+        if (totalBitsNeeded > maxBits) {
+            const scale = Math.sqrt(totalBitsNeeded / maxBits) * 1.15;
+            outW = Math.ceil(outW * scale);
+            outH = Math.ceil(outH * scale);
+            if (outW > MAX_STEG_DIM || outH > MAX_STEG_DIM) {
+                showToast("Payload too large to safely encode into a PNG image.", 'error', 5000);
+                return;
+            }
+        }
+
+        // Encode on a fresh offscreen canvas so preview canvas is never mutated or corrupted
+        const offCanvas = document.createElement('canvas');
+        offCanvas.width = outW;
+        offCanvas.height = outH;
+        const ctx = offCanvas.getContext('2d');
+        if (stegLoadedCarrierImg) {
+            ctx.fillStyle = '#0a0f1d';
+            ctx.fillRect(0, 0, outW, outH);
+            ctx.drawImage(stegLoadedCarrierImg, 0, 0, outW, outH);
+        } else {
+            drawStegMatrixPatternOnCanvas(offCanvas, outW, outH);
+        }
+
+        const imgData = ctx.getImageData(0, 0, outW, outH);
+        const data = imgData.data;
+
+        // Normalize alpha channel uniformly to 255 so LSB pixel writes remain completely invisible
+        for (let p = 3; p < data.length; p += 4) {
+            data[p] = 255;
+        }
+
+        let bitIndex = 0;
         const writeBit = (bit) => {
             const pixelIdx = Math.floor(bitIndex / 3) * 4;
             const channel = bitIndex % 3;
             data[pixelIdx + channel] = (data[pixelIdx + channel] & 0xFE) | (bit & 1);
-            data[pixelIdx + 3] = 255;
             bitIndex++;
         };
 
-        const len = payloadBytes.length;
+        const len = payloadBytes.length >>> 0;
         for (let b = 31; b >= 0; b--) {
-            writeBit((len >> b) & 1);
+            writeBit((len >>> b) & 1);
         }
 
         for (let i = 0; i < payloadBytes.length; i++) {
             const byte = payloadBytes[i];
             for (let b = 7; b >= 0; b--) {
-                writeBit((byte >> b) & 1);
+                writeBit((byte >>> b) & 1);
             }
         }
 
         ctx.putImageData(imgData, 0, 0);
 
-        const link = document.createElement('a');
-        link.download = `ghost-secret-${Date.now()}.png`;
-        link.href = stegCanvas.toDataURL('image/png');
-        link.click();
-        showToast("🔒 Secret encoded! Ghost PNG downloaded.", 'success');
+        const triggerDownload = (href, shouldRevoke) => {
+            const link = document.createElement('a');
+            link.download = `ghost-secret-${Date.now()}.png`;
+            link.href = href;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            if (shouldRevoke) {
+                setTimeout(() => { try { URL.revokeObjectURL(href); } catch (e) {} }, 4000);
+            }
+            showToast("🔒 Secret encoded! Ghost PNG downloaded.", 'success');
+        };
+
+        if (offCanvas.toBlob) {
+            offCanvas.toBlob((blob) => {
+                if (!blob) {
+                    triggerDownload(offCanvas.toDataURL('image/png'), false);
+                    return;
+                }
+                triggerDownload(URL.createObjectURL(blob), true);
+            }, 'image/png');
+        } else {
+            triggerDownload(offCanvas.toDataURL('image/png'), false);
+        }
     }
 
     function decodeSteganography() {
@@ -9881,15 +12193,17 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         }
 
         const reader = new FileReader();
+        reader.onerror = () => showToast("Failed to read Ghost PNG file.", 'error');
         reader.onload = (e) => {
             const img = new Image();
-            img.onload = () => {
+            img.onerror = () => showToast("Invalid or corrupted image file.", 'error');
+            img.onload = async () => {
                 const offCanvas = document.createElement('canvas');
-                offCanvas.width = img.width;
-                offCanvas.height = img.height;
+                offCanvas.width = img.naturalWidth || img.width;
+                offCanvas.height = img.naturalHeight || img.height;
                 const ctx = offCanvas.getContext('2d');
                 ctx.drawImage(img, 0, 0);
-                const imgData = ctx.getImageData(0, 0, img.width, img.height);
+                const imgData = ctx.getImageData(0, 0, offCanvas.width, offCanvas.height);
                 const data = imgData.data;
 
                 let bitIndex = 0;
@@ -9903,10 +12217,10 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
                 let len = 0;
                 for (let b = 31; b >= 0; b--) {
-                    len = (len << 1) | readBit();
+                    len = ((len << 1) | readBit()) >>> 0;
                 }
 
-                const maxPossibleBytes = Math.floor(((img.width * img.height * 3) - 32) / 8);
+                const maxPossibleBytes = Math.floor(((offCanvas.width * offCanvas.height * 3) - 32) / 8);
                 if (len <= 0 || len > maxPossibleBytes || len > 2000000) {
                     showToast("No QuickPad secret found in this image.", 'error');
                     return;
@@ -9936,18 +12250,23 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                 if (isEnc) {
                     const pass = stegRevealPass ? stegRevealPass.value.trim() : '';
                     if (!pass) {
-                        showToast("This secret is password-protected. Enter passphrase above.", 'warn');
+                        showToast("This secret is password-protected. Enter passphrase above.", 'warning');
+                        return;
+                    }
+                    if (typeof CryptoJS === 'undefined') {
+                        showToast("Decryption library unavailable.", 'error');
                         return;
                     }
                     try {
-                        const bytesDec = CryptoJS.AES.decrypt(secretCipher, pass);
-                        const decrypted = bytesDec.toString(CryptoJS.enc.Utf8);
+                        const decrypted = (QP && QP.isPassphraseEnvelope(secretCipher))
+                            ? await QP.openPass(secretCipher, pass)
+                            : CryptoJS.AES.decrypt(secretCipher, pass).toString(CryptoJS.enc.Utf8);
                         if (!decrypted) {
                             showToast("Incorrect decryption passphrase.", 'error');
                             return;
                         }
-                        secretCipher = decrypted;
-                    } catch(err) {
+                        secretCipher = decrypted.startsWith('QPVAL1:') ? decrypted.slice(7) : decrypted;
+                    } catch (err) {
                         showToast("Decryption failed. Check passphrase.", 'error');
                         return;
                     }
@@ -9972,6 +12291,49 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             { urls: 'stun:stun2.l.google.com:19302' }
         ]
     };
+
+    let activeWormholeTransferId = null;
+    let activeWormholeRemotePeer = null;
+    let isWormholeConfirmOpen = false;
+
+    function closeWormholeConnection() {
+        if (wormholeDataChannel) {
+            try { wormholeDataChannel.onopen = null; wormholeDataChannel.onmessage = null; wormholeDataChannel.onerror = null; wormholeDataChannel.onclose = null; wormholeDataChannel.close(); } catch (e) {}
+            wormholeDataChannel = null;
+        }
+        if (wormholePeerConn) {
+            try { wormholePeerConn.ondatachannel = null; wormholePeerConn.onconnectionstatechange = null; wormholePeerConn.close(); } catch (e) {}
+            wormholePeerConn = null;
+        }
+        incomingFileBuffer = [];
+        incomingReceivedBytes = 0;
+        isWormholeTransferring = false;
+        activeWormholeTransferId = null;
+        activeWormholeRemotePeer = null;
+        checkWormholeReady();
+    }
+
+    function waitForIceGathering(pc, timeoutMs = 2000) {
+        return new Promise((resolve) => {
+            if (!pc || pc.iceGatheringState === 'complete') {
+                resolve();
+                return;
+            }
+            let finished = false;
+            const done = () => {
+                if (finished) return;
+                finished = true;
+                clearTimeout(timer);
+                try { pc.removeEventListener('icegatheringstatechange', check); } catch (e) {}
+                resolve();
+            };
+            const check = () => {
+                if (pc.iceGatheringState === 'complete') done();
+            };
+            const timer = setTimeout(done, timeoutMs);
+            pc.addEventListener('icegatheringstatechange', check);
+        });
+    }
 
     function initWormhole() {
         if (wormholeOpenBtn) {
@@ -10046,6 +12408,13 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     function checkWormholeReady() {
         if (!wormholeSendBtn) return;
+
+        if (isWormholeTransferring) {
+            wormholeSendBtn.disabled = true;
+            wormholeSendBtn.classList.remove('ready-pulse');
+            wormholeSendBtn.innerText = "⚡ Transfer in Progress...";
+            return;
+        }
         
         let otherPeerCount = 0;
         currentActiveUsers.forEach((user, cid) => {
@@ -10092,23 +12461,30 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             const item = document.createElement('div');
             item.className = `wormhole-peer-item ${isSelected ? 'selected' : ''}`;
             const colorObj = getPeerColor(cid);
-            
-            const badgeHtml = isSelected
-                ? '<span class="wormhole-peer-check">✓ Selected</span>'
-                : '<span class="wormhole-peer-select-btn">Click to select</span>';
 
-            const isImgAvatar = user.avatar && (user.avatar.startsWith('http') || user.avatar.startsWith('data:'));
-            const avatarHtml = isImgAvatar
-                ? `<img src="${escapeHtml(user.avatar)}" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:50%;display:block;">`
-                : escapeHtml(user.avatar || '👤');
+            const info = document.createElement('div');
+            info.className = 'wormhole-peer-info';
 
-            item.innerHTML = `
-                <div class="wormhole-peer-info">
-                    <span class="wormhole-peer-avatar" style="border:1.5px solid ${colorObj.color};overflow:hidden;">${avatarHtml}</span>
-                    <span style="font-weight:600;color:${colorObj.color}">${escapeHtml(user.name)}</span>
-                </div>
-                ${badgeHtml}
-            `;
+            const av = document.createElement('span');
+            av.className = 'wormhole-peer-avatar';
+            av.style.border = `1.5px solid ${colorObj.color}`;
+            av.style.overflow = 'hidden';
+            renderAvatarIntoElement(av, user.avatar, user.name);
+
+            const nameSpan = document.createElement('span');
+            nameSpan.style.fontWeight = '600';
+            nameSpan.style.color = colorObj.color;
+            nameSpan.textContent = user.name || 'Collaborator';
+
+            info.appendChild(av);
+            info.appendChild(nameSpan);
+            item.appendChild(info);
+
+            const badge = document.createElement('span');
+            badge.className = isSelected ? 'wormhole-peer-check' : 'wormhole-peer-select-btn';
+            badge.textContent = isSelected ? '✓ Selected' : 'Click to select';
+            item.appendChild(badge);
+
             item.addEventListener('click', () => {
                 selectedWormholePeer = cid;
                 updateWormholePeersUI();
@@ -10126,6 +12502,11 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
     }
 
     async function startWormholeTransfer() {
+        if (isWormholeTransferring) return;
+        if (isBurnMode || isDuressUnlocked) {
+            showToast("P2P Wormhole is unavailable in this mode.", 'warning');
+            return;
+        }
         if (!selectedWormholeFile) {
             showToast("Please choose a file to beam first", 'info');
             if (wormholeFileInput) wormholeFileInput.click();
@@ -10152,82 +12533,110 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             return;
         }
 
+        const fileToSend = selectedWormholeFile;
+        const targetPeer = selectedWormholePeer;
+        const transferId = 'wh_' + generateCryptoRandom(16);
+
+        closeWormholeConnection();
+        isWormholeTransferring = true;
+        activeWormholeTransferId = transferId;
+        activeWormholeRemotePeer = targetPeer;
+        checkWormholeReady();
+
         if (wormholeProgressContainer) wormholeProgressContainer.classList.remove('hidden');
+        if (wormholeProgressFill) wormholeProgressFill.style.width = '0%';
+        if (wormholePercentage) wormholePercentage.innerText = '0%';
+        if (wormholeSpeedText) wormholeSpeedText.innerText = '0 KB/s';
         if (wormholeStatusText) wormholeStatusText.innerText = "Gathering P2P routes...";
-        if (wormholeSendBtn) wormholeSendBtn.disabled = true;
 
         try {
-            if (wormholePeerConn) {
-                try { wormholePeerConn.close(); } catch(e) {}
-            }
+            const pc = new RTCPeerConnection(rtcConfig);
+            const dc = pc.createDataChannel('fileTransfer', { ordered: true });
+            dc.binaryType = 'arraybuffer';
+            dc.bufferedAmountLowThreshold = 64 * 1024;
+            wormholePeerConn = pc;
+            wormholeDataChannel = dc;
 
-            wormholePeerConn = new RTCPeerConnection(rtcConfig);
-            wormholeDataChannel = wormholePeerConn.createDataChannel('fileTransfer', { ordered: true });
-            wormholeDataChannel.binaryType = 'arraybuffer';
-
-            wormholeDataChannel.onopen = () => {
-                if (wormholeStatusText) wormholeStatusText.innerText = `Connected! Beaming ${selectedWormholeFile.name}...`;
-                sendFileChunks(selectedWormholeFile, wormholeDataChannel);
+            let senderCompleted = false;
+            const finishSender = () => {
+                if (senderCompleted) return;
+                senderCompleted = true;
+                if (wormholeProgressFill) wormholeProgressFill.style.width = '100%';
+                if (wormholePercentage) wormholePercentage.innerText = '100%';
+                if (wormholeStatusText) wormholeStatusText.innerText = "File successfully beamed to peer!";
+                showToast(`⚡ ${fileToSend.name} beamed successfully!`, 'success');
+                setTimeout(() => closeWormholeConnection(), 500);
             };
 
-            wormholeDataChannel.onerror = (err) => {
+            dc.onopen = () => {
+                if (wormholeStatusText) wormholeStatusText.innerText = `Connected! Beaming ${fileToSend.name}...`;
+                sendFileChunks(fileToSend, dc, finishSender);
+            };
+
+            dc.onmessage = (ev) => {
+                if (ev.data === '__QP_EOF_ACK__') {
+                    finishSender();
+                }
+            };
+
+            dc.onerror = (err) => {
+                if (senderCompleted) return;
                 console.error("Wormhole DataChannel error:", err);
                 showToast("P2P DataChannel connection error", 'error');
-                if (wormholeSendBtn) wormholeSendBtn.disabled = false;
+                if (wormholeStatusText) wormholeStatusText.innerText = "Connection error";
+                closeWormholeConnection();
             };
 
-            const offer = await wormholePeerConn.createOffer();
-            await wormholePeerConn.setLocalDescription(offer);
-
-            // Wait for ICE gathering to complete so all candidates are cleanly embedded in the SDP
-            await new Promise((resolve) => {
-                if (wormholePeerConn.iceGatheringState === 'complete') {
-                    resolve();
-                } else {
-                    const check = () => {
-                        if (wormholePeerConn.iceGatheringState === 'complete') {
-                            wormholePeerConn.removeEventListener('icegatheringstatechange', check);
-                            resolve();
-                        }
-                    };
-                    wormholePeerConn.addEventListener('icegatheringstatechange', check);
-                    setTimeout(resolve, 2000);
+            pc.onconnectionstatechange = () => {
+                if (senderCompleted) return;
+                if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+                    showToast("P2P Wormhole peer disconnected.", 'error');
+                    if (wormholeStatusText) wormholeStatusText.innerText = "Peer disconnected";
+                    closeWormholeConnection();
                 }
-            });
+            };
 
-            // Send pure JSON payload so Firestore never throws serialization errors
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            await waitForIceGathering(pc, 2000);
+
             await sendWormholeSignal({
                 type: 'offer',
+                transferId: transferId,
                 sdp: {
-                    type: wormholePeerConn.localDescription.type,
-                    sdp: wormholePeerConn.localDescription.sdp
+                    type: pc.localDescription.type,
+                    sdp: pc.localDescription.sdp
                 },
-                to: selectedWormholePeer,
+                to: targetPeer,
                 fileMeta: {
-                    name: selectedWormholeFile.name,
-                    size: selectedWormholeFile.size,
-                    type: selectedWormholeFile.type || 'application/octet-stream'
+                    name: fileToSend.name,
+                    size: fileToSend.size,
+                    type: fileToSend.type || 'application/octet-stream'
                 }
             });
 
             if (wormholeStatusText) wormholeStatusText.innerText = "Beam invite sent! Waiting for peer acceptance...";
-        } catch(err) {
+        } catch (err) {
             console.error("Wormhole handshake error:", err);
             showToast("Failed to initiate P2P Wormhole", 'error');
             if (wormholeStatusText) wormholeStatusText.innerText = "Connection error";
-            if (wormholeSendBtn) wormholeSendBtn.disabled = false;
+            closeWormholeConnection();
         }
     }
 
     async function sendWormholeSignal(sigObj) {
-        if (!db || !currentToken) return;
-        sigObj.from = myDeviceId;
-        sigObj.timestamp = Date.now();
-        try {
-            await db.collection("workspaces").doc(currentToken).update({ wormhole: sigObj });
-        } catch(e) {
-            console.warn("Wormhole signal write warning:", e);
-        }
+        if (!db || !currentToken) throw new Error("Offline");
+        const { to, ...sensitiveFields } = sigObj;
+        const encPayload = sealWorkspaceContent(JSON.stringify(sensitiveFields));
+        if (!encPayload) throw new Error("Encryption unavailable");
+        const wireObj = {
+            from: myDeviceId,
+            to: to,
+            timestamp: Date.now(),
+            signalId: generateCryptoRandom(16),
+            encPayload: encPayload
+        };
+        await db.collection("workspaces").doc(currentToken).set({ wormhole: wireObj }, { merge: true });
     }
 
     async function clearWormholeSignal() {
@@ -10236,156 +12645,255 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             await db.collection("workspaces").doc(currentToken).update({
                 wormhole: firebase.firestore.FieldValue.delete()
             });
-        } catch(e) {}
+        } catch (e) {}
     }
 
-    async function handleIncomingWormholeSignal(sig) {
-        if (!sig || sig.from === myDeviceId) return;
-        if (sig.to && sig.to !== myDeviceId) return;
+    async function handleIncomingWormholeSignal(rawSig) {
+        if (!rawSig || rawSig.from === myDeviceId || isBurnMode || isDuressUnlocked) return;
+        if (rawSig.to && rawSig.to !== myDeviceId) return;
+
+        let sig = rawSig;
+        if (typeof rawSig.encPayload === 'string') {
+            const decJson = openWorkspaceContent(rawSig.encPayload);
+            if (!decJson) return;
+            try {
+                const parsed = JSON.parse(decJson);
+                if (!parsed || typeof parsed !== 'object') return;
+                sig = { ...parsed, from: rawSig.from, to: rawSig.to, timestamp: rawSig.timestamp, signalId: rawSig.signalId };
+            } catch (e) {
+                return;
+            }
+        }
 
         if (sig.type === 'offer') {
-            if (!sig.fileMeta) return;
-            const senderUser = currentActiveUsers.get(sig.from) || { name: 'Collaborator' };
-            const accept = await showCustomConfirm(
-                "⚡ P2P Wormhole File Beam",
-                `${senderUser.name} wants to beam you file:\n\n"${sig.fileMeta.name}" (${formatFileSize(sig.fileMeta.size)})\n\nAccept direct P2P transfer?`
-            );
-
-            if (!accept) {
-                await sendWormholeSignal({ type: 'reject', to: sig.from });
+            if (!sig.fileMeta || !sig.sdp) return;
+            if (isWormholeConfirmOpen || isWormholeTransferring) {
+                try {
+                    await sendWormholeSignal({ type: 'reject', to: sig.from, transferId: sig.transferId, reason: 'busy' });
+                } catch (e) {}
                 return;
             }
 
+            isWormholeConfirmOpen = true;
+            let accept = false;
+            try {
+                const senderUser = currentActiveUsers.get(sig.from) || { name: 'Collaborator' };
+                accept = await showCustomConfirm(
+                    "⚡ P2P Wormhole File Beam",
+                    `${senderUser.name} wants to beam you file:\n\n"${sig.fileMeta.name}" (${formatFileSize(sig.fileMeta.size)})\n\nAccept direct P2P transfer?`
+                );
+            } finally {
+                isWormholeConfirmOpen = false;
+            }
+
+            if (!accept) {
+                try {
+                    await sendWormholeSignal({ type: 'reject', to: sig.from, transferId: sig.transferId });
+                } catch (e) {}
+                return;
+            }
+
+            closeWormholeConnection();
+            isWormholeTransferring = true;
+            activeWormholeTransferId = sig.transferId || null;
+            activeWormholeRemotePeer = sig.from;
             incomingFileMeta = sig.fileMeta;
             incomingFileBuffer = [];
             incomingReceivedBytes = 0;
+            checkWormholeReady();
 
             if (wormholeModal) wormholeModal.classList.remove('hidden');
             if (wormholeProgressContainer) wormholeProgressContainer.classList.remove('hidden');
             if (wormholeStatusText) wormholeStatusText.innerText = `Connecting P2P channel for ${sig.fileMeta.name}...`;
             if (wormholeProgressFill) wormholeProgressFill.style.width = '0%';
             if (wormholePercentage) wormholePercentage.innerText = '0%';
+            if (wormholeSpeedText) wormholeSpeedText.innerText = '0 KB/s';
 
-            if (wormholePeerConn) {
-                try { wormholePeerConn.close(); } catch(e) {}
-            }
+            try {
+                const pc = new RTCPeerConnection(rtcConfig);
+                wormholePeerConn = pc;
+                const startTime = Date.now();
+                let completed = false;
 
-            wormholePeerConn = new RTCPeerConnection(rtcConfig);
-            const startTime = Date.now();
+                const completeReceive = (channel) => {
+                    if (completed) return;
+                    completed = true;
+                    if (wormholeProgressFill) wormholeProgressFill.style.width = '100%';
+                    if (wormholePercentage) wormholePercentage.innerText = '100%';
+                    if (wormholeStatusText) wormholeStatusText.innerText = "Transfer Complete! Saving file...";
 
-            wormholePeerConn.ondatachannel = (e) => {
-                const channel = e.channel;
-                channel.binaryType = 'arraybuffer';
+                    const blob = new Blob(incomingFileBuffer, { type: (incomingFileMeta && incomingFileMeta.type) || 'application/octet-stream' });
+                    incomingFileBuffer = []; // Free RAM immediately
 
-                channel.onmessage = (msgEvent) => {
-                    incomingFileBuffer.push(msgEvent.data);
-                    incomingReceivedBytes += msgEvent.data.byteLength;
-                    const pct = incomingFileMeta.size > 0
-                        ? Math.min(100, Math.round((incomingReceivedBytes / incomingFileMeta.size) * 100))
-                        : 100;
+                    const dl = document.createElement('a');
+                    const objUrl = URL.createObjectURL(blob);
+                    dl.href = objUrl;
+                    dl.download = (incomingFileMeta && incomingFileMeta.name) || 'received-file';
+                    document.body.appendChild(dl);
+                    dl.click();
+                    dl.remove();
+                    setTimeout(() => { try { URL.revokeObjectURL(objUrl); } catch (e) {} }, 4000);
 
-                    if (wormholeProgressFill) wormholeProgressFill.style.width = `${pct}%`;
-                    if (wormholePercentage) wormholePercentage.innerText = `${pct}%`;
+                    try {
+                        if (channel && channel.readyState === 'open') channel.send('__QP_EOF_ACK__');
+                    } catch (e) {}
 
-                    const elapsed = (Date.now() - startTime) / 1000;
-                    const speed = elapsed > 0 ? (incomingReceivedBytes / 1024 / elapsed).toFixed(0) : 0;
-                    if (wormholeSpeedText) wormholeSpeedText.innerText = `${speed} KB/s`;
+                    showToast(`⚡ File beamed successfully: ${dl.download}`, 'success');
+                    clearWormholeSignal();
+                    setTimeout(() => closeWormholeConnection(), 500);
+                };
 
-                    if (incomingReceivedBytes >= incomingFileMeta.size) {
-                        if (wormholeStatusText) wormholeStatusText.innerText = "Transfer Complete! Saving file...";
-                        const blob = new Blob(incomingFileBuffer, { type: incomingFileMeta.type || 'application/octet-stream' });
-                        const dl = document.createElement('a');
-                        dl.href = URL.createObjectURL(blob);
-                        dl.download = incomingFileMeta.name;
-                        document.body.appendChild(dl);
-                        dl.click();
-                        setTimeout(() => { dl.remove(); URL.revokeObjectURL(dl.href); }, 1000);
-                        showToast(`⚡ File beamed successfully: ${incomingFileMeta.name}`, 'success');
-                        clearWormholeSignal();
+                pc.onconnectionstatechange = () => {
+                    if (completed) return;
+                    if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+                        showToast("P2P Wormhole connection failed.", 'error');
+                        if (wormholeStatusText) wormholeStatusText.innerText = "Connection failed";
+                        closeWormholeConnection();
                     }
                 };
-            };
 
-            await wormholePeerConn.setRemoteDescription(new RTCSessionDescription(sig.sdp));
-            const answer = await wormholePeerConn.createAnswer();
-            await wormholePeerConn.setLocalDescription(answer);
+                pc.ondatachannel = (e) => {
+                    const channel = e.channel;
+                    wormholeDataChannel = channel;
+                    channel.binaryType = 'arraybuffer';
 
-            // Wait for answer ICE gathering
-            await new Promise((resolve) => {
-                if (wormholePeerConn.iceGatheringState === 'complete') {
-                    resolve();
-                } else {
-                    const check = () => {
-                        if (wormholePeerConn.iceGatheringState === 'complete') {
-                            wormholePeerConn.removeEventListener('icegatheringstatechange', check);
-                            resolve();
+                    channel.onopen = () => {
+                        if (incomingFileMeta && incomingFileMeta.size === 0) {
+                            completeReceive(channel);
                         }
                     };
-                    wormholePeerConn.addEventListener('icegatheringstatechange', check);
-                    setTimeout(resolve, 2000);
-                }
-            });
 
-            await sendWormholeSignal({
-                type: 'answer',
-                sdp: {
-                    type: wormholePeerConn.localDescription.type,
-                    sdp: wormholePeerConn.localDescription.sdp
-                },
-                to: sig.from
-            });
+                    channel.onmessage = (msgEvent) => {
+                        if (completed || !(msgEvent.data instanceof ArrayBuffer)) return;
+                        incomingFileBuffer.push(msgEvent.data);
+                        incomingReceivedBytes += msgEvent.data.byteLength;
+                        const pct = incomingFileMeta.size > 0
+                            ? Math.min(100, Math.round((incomingReceivedBytes / incomingFileMeta.size) * 100))
+                            : 100;
+
+                        if (wormholeProgressFill) wormholeProgressFill.style.width = `${pct}%`;
+                        if (wormholePercentage) wormholePercentage.innerText = `${pct}%`;
+
+                        const elapsed = (Date.now() - startTime) / 1000;
+                        const speed = elapsed > 0 ? (incomingReceivedBytes / 1024 / elapsed).toFixed(0) : 0;
+                        if (wormholeSpeedText) wormholeSpeedText.innerText = `${speed} KB/s`;
+
+                        if (incomingReceivedBytes >= incomingFileMeta.size) {
+                            completeReceive(channel);
+                        }
+                    };
+                };
+
+                await pc.setRemoteDescription(new RTCSessionDescription(sig.sdp));
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                await waitForIceGathering(pc, 2000);
+
+                await sendWormholeSignal({
+                    type: 'answer',
+                    transferId: sig.transferId,
+                    sdp: {
+                        type: pc.localDescription.type,
+                        sdp: pc.localDescription.sdp
+                    },
+                    to: sig.from
+                });
+            } catch (err) {
+                console.error("Wormhole receiver handshake error:", err);
+                showToast("Failed to establish P2P receive channel.", 'error');
+                if (wormholeStatusText) wormholeStatusText.innerText = "Handshake failed";
+                closeWormholeConnection();
+            }
         } else if (sig.type === 'answer' && wormholePeerConn) {
-            if (wormholePeerConn.signalingState !== 'stable') {
-                await wormholePeerConn.setRemoteDescription(new RTCSessionDescription(sig.sdp));
+            if (activeWormholeRemotePeer && sig.from !== activeWormholeRemotePeer) return;
+            if (activeWormholeTransferId && sig.transferId && sig.transferId !== activeWormholeTransferId) return;
+            if (wormholePeerConn.signalingState !== 'stable' && sig.sdp) {
+                try {
+                    await wormholePeerConn.setRemoteDescription(new RTCSessionDescription(sig.sdp));
+                } catch (err) {
+                    console.error("Wormhole answer apply error:", err);
+                    showToast("Failed to complete P2P handshake.", 'error');
+                    closeWormholeConnection();
+                }
             }
         } else if (sig.type === 'reject') {
-            showToast("Collaborator declined the file beam.", 'info');
-            if (wormholeStatusText) wormholeStatusText.innerText = "Beam declined by collaborator";
-            if (wormholeSendBtn) wormholeSendBtn.disabled = false;
+            if (activeWormholeRemotePeer && sig.from !== activeWormholeRemotePeer) return;
+            if (activeWormholeTransferId && sig.transferId && sig.transferId !== activeWormholeTransferId) return;
+            const msg = sig.reason === 'busy'
+                ? "Collaborator is busy with another transfer."
+                : "Collaborator declined the file beam.";
+            showToast(msg, 'info');
+            if (wormholeStatusText) wormholeStatusText.innerText = msg;
+            closeWormholeConnection();
             clearWormholeSignal();
         }
     }
 
-    function sendFileChunks(file, channel) {
+    async function sendFileChunks(file, channel, onComplete) {
         const CHUNK_SIZE = 16 * 1024; // 16 KB standard safe RTCDataChannel frame
-        let offset = 0;
+        const HIGH_WATER_MARK = 256 * 1024;
         const startTime = Date.now();
 
-        function readSlice(o) {
-            if (channel.readyState !== 'open') return;
-            const slice = file.slice(o, o + CHUNK_SIZE);
-            const reader = new FileReader();
-            reader.onload = (e) => {
+        if (!file || file.size === 0) {
+            if (wormholeProgressFill) wormholeProgressFill.style.width = '100%';
+            if (wormholePercentage) wormholePercentage.innerText = '100%';
+            // Wait briefly for receiver EOF ack or complete gracefully
+            setTimeout(() => { if (typeof onComplete === 'function') onComplete(); }, 400);
+            return;
+        }
+
+        const waitForLowBuffer = () => new Promise((resolve) => {
+            if (channel.readyState !== 'open' || channel.bufferedAmount <= HIGH_WATER_MARK) {
+                resolve();
+                return;
+            }
+            let settled = false;
+            const done = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(fallbackTimer);
+                channel.removeEventListener('bufferedamountlow', done);
+                resolve();
+            };
+            const fallbackTimer = setTimeout(done, 150);
+            channel.addEventListener('bufferedamountlow', done, { once: true });
+        });
+
+        try {
+            let offset = 0;
+            while (offset < file.size) {
                 if (channel.readyState !== 'open') return;
+                if (channel.bufferedAmount > HIGH_WATER_MARK) {
+                    await waitForLowBuffer();
+                    if (channel.readyState !== 'open') return;
+                }
+                const slice = file.slice(offset, offset + CHUNK_SIZE);
+                const buf = await slice.arrayBuffer();
+                if (channel.readyState !== 'open') return;
+                channel.send(buf);
+                offset += buf.byteLength;
 
-                channel.send(e.target.result);
-                offset += e.target.result.byteLength;
-                const pct = file.size > 0
-                    ? Math.min(100, Math.round((offset / file.size) * 100))
-                    : 100;
-
+                const pct = Math.min(100, Math.round((offset / file.size) * 100));
                 if (wormholeProgressFill) wormholeProgressFill.style.width = `${pct}%`;
                 if (wormholePercentage) wormholePercentage.innerText = `${pct}%`;
 
                 const elapsed = (Date.now() - startTime) / 1000;
                 const speed = elapsed > 0 ? (offset / 1024 / elapsed).toFixed(0) : 0;
                 if (wormholeSpeedText) wormholeSpeedText.innerText = `${speed} KB/s`;
+            }
 
-                if (offset < file.size) {
-                    if (channel.bufferedAmount > 512 * 1024) {
-                        setTimeout(() => readSlice(offset), 20);
-                    } else {
-                        readSlice(offset);
-                    }
-                } else {
-                    if (wormholeStatusText) wormholeStatusText.innerText = "File successfully beamed to peer!";
-                    showToast(`⚡ ${file.name} beamed successfully!`, 'success');
-                    if (wormholeSendBtn) wormholeSendBtn.disabled = false;
-                }
-            };
-            reader.readAsArrayBuffer(slice);
+            // Wait for SCTP send buffer to drain completely before signaling completion
+            let drainWaits = 0;
+            while (channel.readyState === 'open' && channel.bufferedAmount > 0 && drainWaits < 100) {
+                await new Promise(r => setTimeout(r, 50));
+                drainWaits++;
+            }
+            if (typeof onComplete === 'function') onComplete();
+        } catch (err) {
+            console.error("Wormhole send error:", err);
+            showToast("File transfer interrupted.", 'error');
+            closeWormholeConnection();
         }
-        readSlice(0);
     }
 
     // --- Command Palette Engine ---
@@ -10393,53 +12901,68 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
     const cmdResults = document.getElementById('cmd-results');
     let cmdSelectedIndex = 0;
 
+    function closeCmdPalette() {
+        if (cmdPaletteModal) cmdPaletteModal.classList.add('hidden');
+    }
+
     const commands = [
-        { name: "Share Links & QR Code", shortcut: "Share", action: () => shareBtn && shareBtn.click() },
+        { name: "Share Links & QR Code", shortcut: "Share", hideInRestricted: true, action: () => shareBtn && shareBtn.click() },
         { name: "User Profile Settings", shortcut: "User", action: () => profilePillBtn && profilePillBtn.click() },
-        { name: "Upload Profile Avatar Photo", shortcut: "Photo", action: () => { if (profilePillBtn) profilePillBtn.click(); setTimeout(() => profileAvatarFileInput && profileAvatarFileInput.click(), 200); } },
-        { name: "Insert Image from Device...", shortcut: "Image", action: () => noteImageFileInput && noteImageFileInput.click() },
+        { name: "Upload Profile Avatar Photo", shortcut: "Photo", action: () => { if (profilePillBtn) profilePillBtn.click(); if (profileAvatarFileInput) profileAvatarFileInput.click(); } },
+        { name: "Insert Image from Device...", shortcut: "Image", write: true, action: () => noteImageFileInput && noteImageFileInput.click() },
         { name: "Find & Replace", shortcut: "⌘F", action: () => toggleFindBar() },
         { name: "Toggle Markdown Preview", shortcut: isMacPlatform ? "⌥M" : "Alt+M", action: () => mdToggleBtn && mdToggleBtn.click() },
         { name: "Toggle Split View", shortcut: isMacPlatform ? "⌥S" : "Alt+S", action: () => splitToggleBtn && splitToggleBtn.click() },
         { name: "Multi-Note View: 2 Notes Side-by-Side", shortcut: isMacPlatform ? "⌥2" : "Alt+2", action: () => setMultiNoteLayout(multiNoteMode === 2 ? 1 : 2) },
         { name: "Single Note View (Close Split Panes)", shortcut: isMacPlatform ? "⌥1" : "Alt+1", action: () => setMultiNoteLayout(1) },
-        { name: "Create New Note Tab", shortcut: isMacPlatform ? "⌥N" : "Alt+N", action: () => addTabBtn && addTabBtn.click() },
-        { name: "Toggle Zen Mode", shortcut: isMacPlatform ? "⌥Z" : "Alt+Z", action: () => zenBtn && zenBtn.click() },
+        { name: "Create New Note Tab", shortcut: isMacPlatform ? "⌥N" : "Alt+N", write: true, action: () => addTabBtn && addTabBtn.click() },
+        { name: "Toggle Zen Mode", shortcut: isMacPlatform ? "⌥Z" : "Alt+Z", action: () => document.body.classList.contains('zen-mode') ? (zenExitBtn && zenExitBtn.click()) : (zenBtn && zenBtn.click()) },
         { name: "Toggle Typewriter Scroll", shortcut: isMacPlatform ? "⌥T" : "Alt+T", action: () => toggleTypewriterMode() },
         { name: "Toggle Focus Dimming", shortcut: isMacPlatform ? "⌥H" : "Alt+H", action: () => toggleFocusMode() },
         { name: "Toggle Presenter Spotlight", shortcut: isMacPlatform ? "⌥O" : "Alt+O", action: () => togglePresenterSpotlight() },
         { name: "Toggle Collaborator Laser", shortcut: isMacPlatform ? "⌥L" : "Alt+L", action: () => toggleLaserPointer() },
         { name: "Live Sandboxed Code Runner", shortcut: "⌘Enter", action: () => toggleCodeRunner(true) },
         { name: "Ghost Image Steganography", shortcut: "Steg", action: () => stegOpenBtn && stegOpenBtn.click() },
-        { name: "P2P Wormhole File Beam", shortcut: "Beam", action: () => wormholeOpenBtn && wormholeOpenBtn.click() },
+        { name: "P2P Wormhole File Beam", shortcut: "Beam", hideInRestricted: true, action: () => wormholeOpenBtn && wormholeOpenBtn.click() },
         { name: "Download Markdown (.md)", shortcut: "File", action: () => exportMdBtn && exportMdBtn.click() },
         { name: "Download Text (.txt)", shortcut: "File", action: () => exportTxtBtn && exportTxtBtn.click() },
         { name: "Export Workspace (.json)", shortcut: "Backup", action: () => exportJsonBtn && exportJsonBtn.click() },
         { name: "Export Encrypted HTML (.html)", shortcut: "Vault", action: () => exportHtmlBtn && exportHtmlBtn.click() },
-        { name: "Copy Document to Clipboard", shortcut: "⌘C", action: () => copyBtn && copyBtn.click() },
+        { name: "Copy Document to Clipboard", shortcut: "Copy", action: () => copyBtn && copyBtn.click() },
         { name: "Create New Workspace", shortcut: "New", action: () => newBtn && newBtn.click() },
-        { name: "Create Burn Note (Self-Destruct)", shortcut: "Burn", action: () => burnBtn && burnBtn.click() },
-        { name: "💥 Burn Note Right Away", shortcut: "Burn Now", action: () => instantBurnWorkspace() },
-        { name: "Lock Current Tab (Nested Vault)", shortcut: "Lock", action: () => lockCurrentTab() },
+        { name: "Create Burn Note (Self-Destruct)", shortcut: "Burn", hideInRestricted: true, action: () => burnBtn && burnBtn.click() },
+        { name: "💥 Burn Workspace Right Away", shortcut: "Burn Now", write: true, hideInRestricted: true, action: () => instantBurnWorkspace() },
+        { name: "Lock Current Tab (Nested Vault)", shortcut: "Lock", write: true, action: () => lockCurrentTab() },
         { name: "Zero-Knowledge & Privacy Inspector", shortcut: "Audit", action: () => openPrivacyInspector() },
         { name: "Export Note as Image Card", shortcut: "Card", action: () => openCardExportModal() },
         { name: "Toggle Pomodoro Focus Timer", shortcut: "🍅", action: () => togglePomodoro() },
         { name: "Reset Pomodoro Timer", shortcut: "Reset", action: () => resetPomodoro() },
-        { name: "Highlight Selected Text", shortcut: "Mark", action: () => applyHighlight() },
-        { name: "🎭 Anonymous Voice Mask Settings", shortcut: "Voice", action: () => openVoiceMaskModal() },
-        { name: "📄 Upload Document (Word, PDF, Text, Code)...", shortcut: "Upload", action: () => fileImportInput && fileImportInput.click() },
-        { name: "📖 View Example Note & Feature Guide", shortcut: "Guide", action: () => loadExampleGuide() },
-        { name: "🗑️ Delete Current Tab", shortcut: "Delete", action: () => deleteActiveTab() }
+        { name: "Highlight Selected Text", shortcut: "Mark", write: true, action: () => applyHighlight() },
+        { name: "🎭 Anonymous Voice Mask Settings", shortcut: "Voice", hideInRestricted: true, action: () => openVoiceMaskModal() },
+        { name: "📄 Upload Document (Word, PDF, Text, Code)...", shortcut: "Upload", write: true, action: () => fileImportInput && fileImportInput.click() },
+        { name: "📖 View Example Note & Feature Guide", shortcut: "Guide", write: true, action: () => loadExampleGuide() },
+        { name: "🗑️ Delete Current Tab", shortcut: "Delete", write: true, action: () => deleteActiveTab() },
+        { name: "🎓 Link: Learn WithHatty", shortcut: "Site ↗", action: () => window.open("https://earnwithhatty.com/", "_blank", "noopener,noreferrer") },
+        { name: "📡 Link: Local-Cast", shortcut: "Site ↗", action: () => window.open("http://local-cast.org", "_blank", "noopener,noreferrer") },
+        { name: "📰 Link: Hattys News", shortcut: "Site ↗", action: () => window.open("http://hattynews.org", "_blank", "noopener,noreferrer") },
+        { name: "🎯 Link: Hatty Focus", shortcut: "Site ↗", action: () => window.open("https://hattyfocus.org/", "_blank", "noopener,noreferrer") },
+        { name: "🌌 Link: Hattys Universe", shortcut: "Site ↗", action: () => window.open("https://hattyuniverse.org/", "_blank", "noopener,noreferrer") },
+        { name: "🎞️ Link: Hatty Gif Maker", shortcut: "Site ↗", action: () => window.open("https://hattygifmaker.org/", "_blank", "noopener,noreferrer") }
     ];
 
     function renderCmdResults(filterText = "") {
         if (!cmdResults) return;
         cmdResults.innerHTML = '';
-        const filtered = commands.filter(c => c.name.toLowerCase().includes(filterText.toLowerCase()));
+        const q = filterText.toLowerCase();
+        const filtered = commands.filter(c => {
+            if (c.write && (isReadOnly || isBurnMode || isDuressUnlocked)) return false;
+            if (c.hideInRestricted && (isBurnMode || isDuressUnlocked)) return false;
+            return c.name.toLowerCase().includes(q);
+        });
         
         // Add current workspace tabs as searchable switch commands
         for (let tid in tabsData) {
-            if (tabsData[tid].name.toLowerCase().includes(filterText.toLowerCase())) {
+            if (tabsData[tid] && tabsData[tid].name && tabsData[tid].name.toLowerCase().includes(q)) {
                 filtered.push({ name: `Switch Tab: ${tabsData[tid].name}`, shortcut: "Tab", action: () => switchTab(tid) });
             }
         }
@@ -10447,13 +12970,14 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         // Add recent workspaces so Chrome App and returning users can resume notes
         const recents = getRecentWorkspaces();
         recents.forEach(r => {
-            if (r.hash && r.hash !== currentToken && !r.hash.startsWith(currentToken)) {
-                if (!filterText || `recent ${r.title}`.toLowerCase().includes(filterText.toLowerCase())) {
+            if (r.hash && r.hash !== currentToken && !r.hash.startsWith(currentToken + '_')) {
+                const label = recentLabel(r);
+                if (!filterText || `recent ${label}`.toLowerCase().includes(q)) {
                     filtered.push({
-                        name: `Recent Note: ${r.title || 'Untitled Workspace'}`,
+                        name: `Recent Note: ${label}`,
                         shortcut: "Resume",
                         action: () => {
-                            try { localStorage.setItem('quickpad_last_active_hash', r.hash); } catch(e){}
+                            safeStorageSet('quickpad_last_active_hash', r.hash);
                             window.location.hash = `#${r.hash}`;
                             window.location.reload();
                         }
@@ -10479,16 +13003,13 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                 const items = cmdResults ? cmdResults.querySelectorAll('.cmd-item') : [];
                 items.forEach((item, i) => item.classList.toggle('active', i === idx));
             };
-            const executeCmdAction = (e) => {
+            div.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                if (cmdPaletteModal) cmdPaletteModal.classList.add('hidden');
-                setTimeout(() => {
-                    if (typeof cmd.action === 'function') cmd.action();
-                }, 20);
-            };
-            div.addEventListener('click', executeCmdAction);
-            div.addEventListener('touchend', executeCmdAction);
+                closeCmdPalette();
+                // Run synchronously inside click gesture so file inputs & clipboard APIs succeed on Safari/Chrome
+                if (typeof cmd.action === 'function') cmd.action();
+            });
             cmdResults.appendChild(div);
         });
     }
@@ -10506,7 +13027,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     if (cmdPaletteBtn) cmdPaletteBtn.addEventListener('click', openCommandPalette);
 
-    // --- Unified Global Keyboard Shortcuts Engine (Capture Phase) ---
+    // --- Unified Global Keyboard Shortcuts Engine (Single Capture Listener) ---
     function isKeyMatch(e, codeName, charStr, macSymbol, keyCodeNum) {
         if (e.code && e.code === codeName) return true;
         if (e.key) {
@@ -10518,67 +13039,183 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         return false;
     }
 
+    function isAnyModalOpen() {
+        return typeof allModals !== 'undefined' && Array.isArray(allModals) && allModals.some(m => m && !m.classList.contains('hidden'));
+    }
+
     function handleGlobalShortcuts(e) {
-        if (e._handledByGlobalShortcuts) return;
-        e._handledByGlobalShortcuts = true;
+        if (e.isComposing || e.keyCode === 229) return;
+        // Preserve European AltGr character entry (@, €, {, }, \, ~)
+        if (typeof e.getModifierState === 'function' && e.getModifierState('AltGraph')) return;
+
+        const isPureAlt = e.altKey && !e.ctrlKey && !e.metaKey;
+        const isMacCmdOpt = isMacPlatform && e.metaKey && e.altKey && !e.ctrlKey;
+        const isPrimaryMod = (e.metaKey || e.ctrlKey) && !e.altKey;
+
+        // While Panic Mode decoy screen is active, ONLY allow Panic exit (Alt+P or double-Escape)
+        if (isPanicActive) {
+            if (isKeyMatch(e, 'Escape', 'Escape', null, 27)) {
+                const now = Date.now();
+                if (now - lastEscapeTime < 350) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    togglePanicMode();
+                    lastEscapeTime = 0;
+                    return;
+                }
+                lastEscapeTime = now;
+                return;
+            }
+            const isP = isKeyMatch(e, 'KeyP', 'p', 'π', 80);
+            if ((isPureAlt || isMacCmdOpt) && isP) {
+                e.preventDefault();
+                e.stopPropagation();
+                togglePanicMode();
+            }
+            return;
+        }
 
         const activeEl = document.activeElement;
         const isModalInput = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') && activeEl !== editor && activeEl !== multiPane2Editor;
 
-        // 1. Escape Key Handler (Dismiss modals, overlays, or double-tap Panic)
+        // 1. Layered Escape Key Handler (dismisses only the topmost layer; double-Escape triggers Panic only when clear)
         if (isKeyMatch(e, 'Escape', 'Escape', null, 27)) {
+            let dismissed = false;
+
+            // Layer 0: Custom dialog prompt/confirm
+            if (customDialogModal && !customDialogModal.classList.contains('hidden')) {
+                e.preventDefault();
+                e.stopPropagation();
+                customDialogModal.classList.add('hidden');
+                if (typeof customDialogResolve === 'function') {
+                    const res = customDialogResolve;
+                    customDialogResolve = null;
+                    res(null);
+                }
+                lastEscapeTime = 0;
+                return;
+            }
+
+            // Layer 1: Context menus & inline slash popup
+            if (tabContextMenu && !tabContextMenu.classList.contains('hidden')) {
+                tabContextMenu.classList.add('hidden');
+                dismissed = true;
+            }
+            if (slashActive) {
+                closeSlashPopup();
+                dismissed = true;
+            }
+            if (dismissed) {
+                e.preventDefault();
+                lastEscapeTime = 0;
+                return;
+            }
+
+            // Layer 2: Open header dropdown menus
+            const openDropdown = document.querySelector('.dropdown-menu.show');
+            if (openDropdown) {
+                closeAllDropdowns();
+                e.preventDefault();
+                lastEscapeTime = 0;
+                return;
+            }
+
+            // Layer 3: Any open modal dialog
+            if (isAnyModalOpen()) {
+                if (voiceMaskModal && !voiceMaskModal.classList.contains('hidden') && typeof closeVoiceMaskModal === 'function') {
+                    closeVoiceMaskModal();
+                }
+                if (stegModal && !stegModal.classList.contains('hidden') && typeof closeStegModalClean === 'function') {
+                    closeStegModalClean();
+                }
+                if (mergeModal && !mergeModal.classList.contains('hidden')) {
+                    activeMergeTabId = null;
+                }
+                allModals.forEach(m => m && m.classList.add('hidden'));
+                e.preventDefault();
+                lastEscapeTime = 0;
+                return;
+            }
+
+            // Layer 4: Floating DM chat window
+            if (dmWindow && !dmWindow.classList.contains('hidden')) {
+                dmWindow.classList.add('hidden');
+                activeChatId = null;
+                updatePresenceUI();
+                e.preventDefault();
+                lastEscapeTime = 0;
+                return;
+            }
+
+            // Layer 5: Floating toolbars / drawers (Find bar, Code Runner, Format bar)
+            if (findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
+                findReplaceBar.classList.add('hidden');
+                if (editor) editor.focus();
+                dismissed = true;
+            } else if (codeRunnerDrawer && !codeRunnerDrawer.classList.contains('hidden')) {
+                toggleCodeRunner(false);
+                dismissed = true;
+            } else if (floatingFormatBar && !floatingFormatBar.classList.contains('hidden')) {
+                closeHighlightPalette();
+                floatingFormatBar.classList.add('hidden');
+                dismissed = true;
+            }
+            if (dismissed) {
+                e.preventDefault();
+                lastEscapeTime = 0;
+                return;
+            }
+
+            // Layer 6: Active presentation/focus overlays
+            if (document.body.classList.contains('zen-mode')) {
+                if (zenExitBtn) zenExitBtn.click();
+                else document.body.classList.remove('zen-mode');
+                dismissed = true;
+            } else if (document.body.classList.contains('spotlight-active')) {
+                togglePresenterSpotlight();
+                dismissed = true;
+            } else if (isLaserActive) {
+                toggleLaserPointer(false);
+                dismissed = true;
+            }
+            if (dismissed) {
+                e.preventDefault();
+                lastEscapeTime = 0;
+                return;
+            }
+
+            // Nothing to dismiss -> Double-Escape triggers Panic Mode decoy
             const now = Date.now();
             if (now - lastEscapeTime < 350) {
                 e.preventDefault();
                 e.stopPropagation();
-                e.stopImmediatePropagation();
                 togglePanicMode();
                 lastEscapeTime = 0;
                 return;
             }
             lastEscapeTime = now;
-
-            closeAllDropdowns();
-            if (typeof allModals !== 'undefined' && Array.isArray(allModals)) {
-                allModals.forEach(m => m && m.classList.add('hidden'));
-            }
-            if (typeof closeVoiceMaskModal === 'function') closeVoiceMaskModal();
-            if (typeof findReplaceBar !== 'undefined' && findReplaceBar) findReplaceBar.classList.add('hidden');
-            if (document.body.classList.contains('zen-mode')) document.body.classList.remove('zen-mode');
-            if (document.body.classList.contains('spotlight-active')) togglePresenterSpotlight();
-            if (typeof isLaserActive !== 'undefined' && isLaserActive) toggleLaserPointer(false);
-            if (typeof codeRunnerDrawer !== 'undefined' && codeRunnerDrawer && !codeRunnerDrawer.classList.contains('hidden')) {
-                codeRunnerDrawer.classList.add('hidden');
-            }
-            if (typeof slashPopup !== 'undefined' && slashPopup) closeSlashPopup();
-            if (typeof customDialogResolve === 'function') { customDialogResolve(null); customDialogResolve = null; }
-            if (typeof cmdPaletteModal !== 'undefined' && cmdPaletteModal && !cmdPaletteModal.classList.contains('hidden')) {
-                cmdPaletteModal.classList.add('hidden');
-            }
             return;
         }
 
         // 2. Command Palette: Cmd+K / Ctrl+K
         const isK = isKeyMatch(e, 'KeyK', 'k', null, 75);
-        if ((e.metaKey || e.ctrlKey) && !e.altKey && isK) {
+        if (isPrimaryMod && !e.shiftKey && isK) {
             e.preventDefault();
             e.stopPropagation();
-            e.stopImmediatePropagation();
             closeAllDropdowns();
             if (cmdPaletteModal && cmdPaletteModal.classList.contains('hidden')) {
                 openCommandPalette();
-            } else if (cmdPaletteModal) {
-                cmdPaletteModal.classList.add('hidden');
+            } else {
+                closeCmdPalette();
             }
             return;
         }
 
-        // 3. Find & Replace: Cmd+F / Ctrl+F
+        // 3. Find & Replace: Cmd+F / Ctrl+F (skip while a modal dialog is open)
         const isF = isKeyMatch(e, 'KeyF', 'f', null, 70);
-        if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && isF) {
+        if (isPrimaryMod && !e.shiftKey && isF && !isAnyModalOpen()) {
             e.preventDefault();
             e.stopPropagation();
-            e.stopImmediatePropagation();
             closeAllDropdowns();
             toggleFindBar();
             return;
@@ -10586,35 +13223,37 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
         // 4. Save Workspace: Cmd+S / Ctrl+S
         const isS = isKeyMatch(e, 'KeyS', 's', 'ß', 83);
-        if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && isS) {
+        if (isPrimaryMod && !e.shiftKey && isS) {
             e.preventDefault();
             e.stopPropagation();
-            e.stopImmediatePropagation();
-            saveWorkspace();
-            showToast("💾 Workspace saved locally!", 'success');
+            if (isReadOnly || isBurnMode) {
+                showToast("Read-Only mode — workspace cannot be modified.", 'info');
+            } else if (isDuressUnlocked) {
+                showToast("Saved locally (decoy mode).", 'info');
+            } else {
+                saveWorkspace();
+                showToast("💾 Workspace encrypted & saved!", 'success');
+            }
             return;
         }
 
-        // 5. Live Sandboxed Code Runner: Cmd+Enter / Ctrl+Enter
+        // 5. Live Sandboxed Code Runner: Cmd+Enter / Ctrl+Enter (only outside modal inputs)
         const isEnter = isKeyMatch(e, 'Enter', 'Enter', null, 13);
-        if ((e.metaKey || e.ctrlKey) && isEnter) {
+        if (isPrimaryMod && !e.shiftKey && isEnter && !isModalInput && !isAnyModalOpen()) {
             e.preventDefault();
             e.stopPropagation();
-            e.stopImmediatePropagation();
             toggleCodeRunner(true);
             return;
         }
 
-        // If the user is typing inside a modal input (e.g. Find bar input, password input, duress input),
-        // do not trigger view modes like Markdown or Split
-        if (isModalInput) return;
+        // Do not trigger view-mode shortcuts while typing inside a modal/form input or when any modal is open
+        if (isModalInput || isAnyModalOpen()) return;
 
-        // Multi-Note Side-by-Side Shortcuts: Alt+1 (Single), Alt+2 (2 Notes), Alt+3 (3 Notes)
+        // Multi-Note Side-by-Side Shortcuts: Alt+1 (Single), Alt+2 (2 Notes)
         const isDigit1 = isKeyMatch(e, 'Digit1', '1', '¡', 49);
-        if (e.altKey && isDigit1) {
+        if ((isPureAlt || isMacCmdOpt) && !e.shiftKey && isDigit1) {
             e.preventDefault();
             e.stopPropagation();
-            e.stopImmediatePropagation();
             closeAllDropdowns();
             setMultiNoteLayout(1);
             showToast("Single Note View", 'info');
@@ -10622,10 +13261,9 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         }
 
         const isDigit2 = isKeyMatch(e, 'Digit2', '2', '™', 50);
-        if (e.altKey && isDigit2) {
+        if ((isPureAlt || isMacCmdOpt) && !e.shiftKey && isDigit2) {
             e.preventDefault();
             e.stopPropagation();
-            e.stopImmediatePropagation();
             closeAllDropdowns();
             const next = multiNoteMode === 2 ? 1 : 2;
             setMultiNoteLayout(next);
@@ -10633,17 +13271,13 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             return;
         }
 
-        // 6. Markdown View Toggle: Option+M (⌥M) / Cmd+M (⌘M) / Cmd+Option+M (⌘⌥M) / Cmd+Shift+M (⌘⇧M) / Alt+M / Ctrl+M
+        // 6. Markdown View Toggle: Alt+M / Option+M / Cmd+Option+M (never hijacks Cmd+M window minimize)
         const isM = isKeyMatch(e, 'KeyM', 'm', 'µ', 77);
-        const isMarkdownShortcut = (e.altKey && isM) ||
-                                   (e.metaKey && isM) ||
-                                   (e.ctrlKey && isM);
-        if (isMarkdownShortcut) {
+        if ((isPureAlt || isMacCmdOpt) && !e.shiftKey && isM) {
             e.preventDefault();
             e.stopPropagation();
-            e.stopImmediatePropagation();
             closeAllDropdowns();
-            if (multiNoteMode === 2 && document.activeElement === multiPane2Editor) {
+            if (multiNoteMode === 2 && lastFocusedPane === 2) {
                 toggleMultiPanePreview(2);
             } else if (mdToggleBtn) {
                 mdToggleBtn.click();
@@ -10651,39 +13285,30 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             return;
         }
 
-        // 7. Split View Toggle: Option+S (⌥S) / Cmd+Option+S (⌘⌥S) / Cmd+Shift+S (⌘⇧S) / Alt+S
-        const isSplitShortcut = (e.altKey && isS) ||
-                                ((e.metaKey || e.ctrlKey) && e.shiftKey && isS) ||
-                                (e.metaKey && e.altKey && isS);
-        if (isSplitShortcut) {
+        // 7. Split View Toggle: Alt+S / Option+S / Cmd+Option+S
+        if ((isPureAlt || isMacCmdOpt) && !e.shiftKey && isS) {
             e.preventDefault();
             e.stopPropagation();
-            e.stopImmediatePropagation();
             closeAllDropdowns();
             if (splitToggleBtn) splitToggleBtn.click();
             return;
         }
 
-        // 8. New Tab: Option+N (⌥N) / Cmd+Option+N (⌘⌥N) / Cmd+Shift+N (⌘⇧N) / Alt+N
+        // 8. New Tab: Alt+N / Option+N / Cmd+Option+N (never hijacks Cmd+Shift+N incognito)
         const isN = isKeyMatch(e, 'KeyN', 'n', '˜', 78);
-        const isNewTabShortcut = (e.altKey && isN) ||
-                                 ((e.metaKey || e.ctrlKey) && e.shiftKey && isN) ||
-                                 (e.metaKey && e.altKey && isN);
-        if (isNewTabShortcut) {
+        if ((isPureAlt || isMacCmdOpt) && !e.shiftKey && isN) {
             e.preventDefault();
             e.stopPropagation();
-            e.stopImmediatePropagation();
             closeAllDropdowns();
             if (addTabBtn) addTabBtn.click();
             return;
         }
 
-        // 8. Zen Mode: Alt+Z / Option+Z
+        // 9. Zen Mode: Alt+Z / Option+Z
         const isZ = isKeyMatch(e, 'KeyZ', 'z', 'Ω', 90);
-        if (e.altKey && isZ) {
+        if ((isPureAlt || isMacCmdOpt) && !e.shiftKey && isZ) {
             e.preventDefault();
             e.stopPropagation();
-            e.stopImmediatePropagation();
             closeAllDropdowns();
             if (document.body.classList.contains('zen-mode')) {
                 if (zenExitBtn) zenExitBtn.click();
@@ -10693,77 +13318,59 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             return;
         }
 
-        // 9. Typewriter Scroll Mode: Alt+T / Option+T / Cmd+Shift+T / Ctrl+Shift+T
+        // 10. Typewriter Scroll Mode: Alt+T / Option+T (never hijacks Cmd+Shift+T reopen tab)
         const isT = isKeyMatch(e, 'KeyT', 't', '†', 84);
-        const isTypewriterShortcut = (e.altKey && isT) ||
-                                     ((e.metaKey || e.ctrlKey) && e.shiftKey && isT);
-        if (isTypewriterShortcut) {
+        if ((isPureAlt || isMacCmdOpt) && !e.shiftKey && isT) {
             e.preventDefault();
             e.stopPropagation();
-            e.stopImmediatePropagation();
             closeAllDropdowns();
             toggleTypewriterMode();
             return;
         }
 
-        // 10. Focus Dimming Mode: Alt+H / Option+H / Cmd+Shift+H / Ctrl+Shift+H
+        // 11. Focus Dimming Mode: Alt+H / Option+H
         const isH = isKeyMatch(e, 'KeyH', 'h', '˙', 72);
-        const isFocusShortcut = (e.altKey && isH) ||
-                                ((e.metaKey || e.ctrlKey) && e.shiftKey && isH);
-        if (isFocusShortcut) {
+        if ((isPureAlt || isMacCmdOpt) && !e.shiftKey && isH) {
             e.preventDefault();
             e.stopPropagation();
-            e.stopImmediatePropagation();
             closeAllDropdowns();
             toggleFocusMode();
             return;
         }
 
-        // 11. Presenter Spotlight: Alt+O / Option+O / Cmd+Shift+O / Ctrl+Shift+O
+        // 12. Presenter Spotlight: Alt+O / Option+O
         const isO = isKeyMatch(e, 'KeyO', 'o', 'ø', 79);
-        const isSpotlightShortcut = (e.altKey && isO) ||
-                                    ((e.metaKey || e.ctrlKey) && e.shiftKey && isO);
-        if (isSpotlightShortcut) {
+        if ((isPureAlt || isMacCmdOpt) && !e.shiftKey && isO) {
             e.preventDefault();
             e.stopPropagation();
-            e.stopImmediatePropagation();
             closeAllDropdowns();
             togglePresenterSpotlight();
             return;
         }
 
-        // 12. Laser Pointer: Alt+L / Option+L / Cmd+Shift+L / Ctrl+Shift+L
+        // 13. Laser Pointer: Alt+L / Option+L
         const isL = isKeyMatch(e, 'KeyL', 'l', '¬', 76);
-        const isLaserShortcut = (e.altKey && isL) ||
-                                ((e.metaKey || e.ctrlKey) && e.shiftKey && isL);
-        if (isLaserShortcut) {
+        if ((isPureAlt || isMacCmdOpt) && !e.shiftKey && isL) {
             e.preventDefault();
             e.stopPropagation();
-            e.stopImmediatePropagation();
             closeAllDropdowns();
             toggleLaserPointer();
             return;
         }
 
-        // 13. Panic Button: Alt+P / Option+P / Cmd+Shift+P / Ctrl+Shift+P
+        // 14. Panic Button: Alt+P / Option+P (never hijacks Cmd+Shift+P print/private)
         const isP = isKeyMatch(e, 'KeyP', 'p', 'π', 80);
-        const isPanicShortcut = (e.altKey && isP) ||
-                                ((e.metaKey || e.ctrlKey) && e.shiftKey && isP);
-        if (isPanicShortcut) {
+        if ((isPureAlt || isMacCmdOpt) && !e.shiftKey && isP) {
             e.preventDefault();
             e.stopPropagation();
-            e.stopImmediatePropagation();
             closeAllDropdowns();
             togglePanicMode();
             return;
         }
     }
 
-    // Capture phase event registration ensures shortcuts trigger inside Chrome Apps, PWAs,
-    // and while typing inside the editor textarea before macOS character composition can intercept them.
+    // Single capture-phase registration on window ensures shortcuts fire cleanly once across all views
     window.addEventListener('keydown', handleGlobalShortcuts, { capture: true });
-    document.addEventListener('keydown', handleGlobalShortcuts, { capture: true });
-    if (editor) editor.addEventListener('keydown', handleGlobalShortcuts, { capture: true });
 
     if (cmdInput) {
         cmdInput.addEventListener('keydown', (e) => {
@@ -10794,18 +13401,26 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
     }
 
     async function lockCurrentTab() {
-        if (isReadOnly || isBurnMode) {
-            showToast("Cannot modify tab locks in Read-Only mode.", 'error');
+        if (isReadOnly || isBurnMode || isDuressUnlocked) {
+            showToast("Cannot modify tab locks in this mode.", 'error');
             return;
         }
         if (glitchInterval) stopCipherGlitchAnimation();
         if (!activeTabId || !tabsData[activeTabId]) return;
-        if (tabsData[activeTabId].is_secret) {
-            const remove = await showCustomConfirm("Unlock Tab", "This tab is already locked. Remove the lock password?");
+        const tab = tabsData[activeTabId];
+
+        if (tab.is_secret) {
+            // Security fix: Refuse to strip lock password unless tab is currently unlocked in RAM!
+            if (!tab.secret_pass) {
+                showToast("Unlock this secret tab with its password first before removing the lock.", 'warning', 4500);
+                if (lockedTabPassInput) lockedTabPassInput.focus();
+                return;
+            }
+            const remove = await showCustomConfirm("Remove Tab Password", "This tab is currently unlocked. Remove its extra password protection?");
             if (remove) {
-                tabsData[activeTabId].is_secret = false;
-                tabsData[activeTabId].secret_pass = null;
-                tabsData[activeTabId].encrypted_blob = null;
+                tab.is_secret = false;
+                tab.secret_pass = null;
+                tab.encrypted_blob = null;
                 dirtyTabIds.add(activeTabId);
                 tabsContentDirty = true;
                 saveWorkspace();
@@ -10824,10 +13439,18 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             }
             return;
         }
-        const pass = await showCustomPrompt("Lock Tab", "Enter a secret password for this tab:");
+
+        if (typeof CryptoJS === 'undefined' || !QP) {
+            showToast("Encryption engine unavailable — cannot lock tab right now.", 'error');
+            return;
+        }
+        const pass = await showCustomPrompt("Lock Tab (Nested Vault)", "Enter a secret password for this tab:", "", { password: true });
         if (pass && pass.trim()) {
-            tabsData[activeTabId].is_secret = true;
-            tabsData[activeTabId].secret_pass = pass.trim();
+            const cleanPass = pass.trim();
+            await warmSecretTabPass(cleanPass);
+            tab.is_secret = true;
+            tab.secret_pass = cleanPass;
+            tab.encrypted_blob = await encryptSecretTabContentAsync(tab.content || '', cleanPass);
             dirtyTabIds.add(activeTabId);
             tabsContentDirty = true;
             saveWorkspace();
@@ -10842,66 +13465,123 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                 tab_order: tabOrder,
                 senderId: myDeviceId
             });
-            showToast("Tab locked successfully!", 'success');
+            showToast("Tab locked with nested AES-256 encryption!", 'success');
         }
     }
 
-    function broadcastStrokes() {
+    function broadcastStrokes(keepLastPoint = false) {
         if (strokeBatch.length === 0) return;
-        const batch = [...strokeBatch];
-        strokeBatch = [];
+        if (isReadOnly || isBurnMode || isDuressUnlocked) {
+            strokeBatch = [];
+            return;
+        }
 
-        const strokeData = {
-            cid: myDeviceId,
+        const meta = wbStrokeMeta || {
             tabId: activeTabId,
             color: wbColor,
             size: wbSize,
-            eraser: wbTool === 'eraser',
+            eraser: wbTool === 'eraser'
+        };
+        const targetTab = tabsData[meta.tabId];
+        if (targetTab && targetTab.is_secret && !targetTab.secret_pass) {
+            strokeBatch = [];
+            return;
+        }
+
+        const batch = [...strokeBatch];
+        // Retain the last anchor point during mid-stroke flushes so 250ms chunks join seamlessly without gaps
+        strokeBatch = (keepLastPoint && batch.length > 0) ? [batch[batch.length - 1]] : [];
+
+        const plainStroke = {
+            cid: myDeviceId,
+            tabId: meta.tabId,
+            color: meta.color,
+            size: meta.size,
+            eraser: !!meta.eraser,
+            normalized: true,
             points: batch,
             timestamp: Date.now()
         };
 
-        // Broadcast to local tabs immediately
-        broadcastLocalSync({
-            type: 'whiteboard_stroke',
-            tabId: activeTabId,
-            senderId: myDeviceId,
-            stroke: strokeData
-        });
+        // Broadcast locally to same-origin tabs (never leak secret tab strokes across BroadcastChannel)
+        if (!targetTab || !targetTab.is_secret) {
+            broadcastLocalSync({
+                type: 'whiteboard_stroke',
+                tabId: meta.tabId,
+                senderId: myDeviceId,
+                stroke: plainStroke
+            });
+        }
 
-        if (db && currentToken && !isCloudQuotaExceeded) {
-            db.collection("workspaces").doc(currentToken).collection("strokes").add(strokeData).catch(() => {});
+        // Zero-Knowledge E2EE upload to Firestore strokes subcollection (fail closed if key/CryptoJS/QP missing)
+        if (db && currentToken && !isCloudQuotaExceeded && vaultPassword && typeof CryptoJS !== 'undefined' && QP) {
+            try {
+                let innerJson = JSON.stringify({
+                    color: meta.color,
+                    size: meta.size,
+                    eraser: !!meta.eraser,
+                    normalized: true,
+                    points: batch
+                });
+                const isSec = !!(targetTab && targetTab.is_secret && targetTab.secret_pass);
+                if (isSec) {
+                    innerJson = encryptSecretTabContent(innerJson, targetTab.secret_pass);
+                    if (!innerJson) return;
+                }
+                const encPayload = sealWorkspaceContent(innerJson);
+                if (!encPayload) return;
+                db.collection("workspaces").doc(currentToken).collection("strokes").add({
+                    cid: myDeviceId,
+                    tabId: meta.tabId,
+                    payload: encPayload,
+                    is_secret: isSec,
+                    timestamp: firebase.firestore.FieldValue.serverTimestamp()
+                }).catch(() => {});
+            } catch (e) {}
         }
     }
 
     function drawRemoteStrokeBatch(data) {
-        if (!wbCtx || !whiteboardCanvas) return;
-        
+        if (!wbCtx || !whiteboardCanvas || !data || !Array.isArray(data.points) || data.points.length === 0) return;
+
+        const w = whiteboardCanvas.width || 1;
+        const h = whiteboardCanvas.height || 1;
+        const toCanvasPt = (p) => data.normalized
+            ? { x: p.x * w, y: p.y * h }
+            : { x: p.x, y: p.y };
+
         wbCtx.save();
-        wbCtx.lineWidth = data.size;
+        wbCtx.lineWidth = Math.max(1, Number(data.size) || 4);
         wbCtx.lineCap = 'round';
         wbCtx.lineJoin = 'round';
 
         if (data.eraser) {
             wbCtx.globalCompositeOperation = 'destination-out';
             wbCtx.strokeStyle = 'rgba(0,0,0,1)';
+            wbCtx.fillStyle = 'rgba(0,0,0,1)';
             wbCtx.shadowBlur = 0;
         } else {
             wbCtx.globalCompositeOperation = 'source-over';
-            wbCtx.strokeStyle = data.color;
-            wbCtx.shadowColor = data.color;
+            wbCtx.strokeStyle = data.color || '#00fff9';
+            wbCtx.fillStyle = data.color || '#00fff9';
+            wbCtx.shadowColor = data.color || '#00fff9';
             wbCtx.shadowBlur = 6;
         }
 
-        wbCtx.beginPath();
-        if (data.points && data.points.length > 0) {
-            wbCtx.moveTo(data.points[0].x, data.points[0].y);
+        if (data.points.length === 1) {
+            const p0 = toCanvasPt(data.points[0]);
+            wbCtx.beginPath();
+            wbCtx.arc(p0.x, p0.y, Math.max(1, (Number(data.size) || 4) / 2), 0, Math.PI * 2);
+            wbCtx.fill();
+        } else {
+            const p0 = toCanvasPt(data.points[0]);
+            wbCtx.beginPath();
+            wbCtx.moveTo(p0.x, p0.y);
             for (let i = 1; i < data.points.length; i++) {
-                wbCtx.lineTo(data.points[i].x, data.points[i].y);
+                const pi = toCanvasPt(data.points[i]);
+                wbCtx.lineTo(pi.x, pi.y);
             }
             wbCtx.stroke();
-            wbCtx.beginPath();
-            wbCtx.moveTo(data.points[data.points.length - 1].x, data.points[data.points.length - 1].y);
         }
         wbCtx.restore();
     }
@@ -10909,30 +13589,66 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
     function initStrokesListener() {
         if (!db || !currentToken) return;
         if (strokesUnsubscribe) {
-            try { strokesUnsubscribe(); } catch(e) {}
+            try { strokesUnsubscribe(); } catch (e) {}
             strokesUnsubscribe = null;
         }
 
         const hasDrawTab = Object.values(tabsData).some(t => t && t.name && t.name.endsWith('.draw'));
         if (!hasDrawTab) return;
-        
+
+        // Avoid client clock-skew `.where('timestamp', '>', Date.now())` drops by tracking initial snapshot IDs
+        let isInitialStrokesSnap = true;
+        const seenStrokeIds = new Set();
+
         try {
             strokesUnsubscribe = db.collection("workspaces").doc(currentToken).collection("strokes")
-                .where("timestamp", ">", Date.now())
+                .orderBy("timestamp", "desc")
+                .limit(40)
                 .onSnapshot(snap => {
+                    if (isInitialStrokesSnap) {
+                        snap.docs.forEach(d => seenStrokeIds.add(d.id));
+                        isInitialStrokesSnap = false;
+                        return;
+                    }
                     snap.docChanges().forEach(change => {
-                        if (change.type === 'added') {
-                            const data = change.doc.data();
-                            if (data.cid !== myDeviceId && data.tabId === activeTabId) {
-                                drawRemoteStrokeBatch(data);
-                            }
+                        if (change.type !== 'added') return;
+                        if (seenStrokeIds.has(change.doc.id)) return;
+                        seenStrokeIds.add(change.doc.id);
+                        if (seenStrokeIds.size > 400) {
+                            const oldest = seenStrokeIds.values().next().value;
+                            seenStrokeIds.delete(oldest);
+                        }
+
+                        const docData = change.doc.data();
+                        if (!docData || docData.cid === myDeviceId || docData.tabId !== activeTabId) return;
+                        const activeT = tabsData[activeTabId];
+                        if (!activeT || !(activeT.name && activeT.name.endsWith('.draw'))) return;
+                        if (activeT.is_secret && !activeT.secret_pass) return;
+
+                        if (typeof docData.payload === 'string' && isEnvelopeContent(docData.payload)) {
+                            try {
+                                let decodedStr = openWorkspaceContent(docData.payload);
+                                if (!decodedStr) return;
+                                if (docData.is_secret) {
+                                    if (!activeT.secret_pass) return;
+                                    const innerRes = decryptSecretTabContent(decodedStr, activeT.secret_pass);
+                                    if (!innerRes.ok) return;
+                                    decodedStr = innerRes.text;
+                                }
+                                const parsedStroke = JSON.parse(decodedStr);
+                                drawRemoteStrokeBatch(parsedStroke);
+                            } catch (e) {}
+                        } else if (Array.isArray(docData.points) && !activeT.is_secret) {
+                            // Legacy fallback for older non-secret clients
+                            drawRemoteStrokeBatch(docData);
                         }
                     });
-                }, err => {
+                }, () => {
                     // Gracefully ignore permission or quota errors on strokes subcollection
                 });
-        } catch(e) {}
+        } catch (e) {}
     }
+
     // ============================================================
     // VERSION 4.0 PRO ENGINE
     // ============================================================
@@ -10952,6 +13668,14 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             hudSaveStatus.classList.add('quota');
             hudSaveText.textContent = 'Local (Quota)';
             hudSaveStatus.title = 'Firebase daily write quota exceeded. Notes are saved locally & syncing between your tabs.';
+        } else if (status === 'local') {
+            hudSaveStatus.classList.add('saved');
+            hudSaveText.textContent = 'Local Only';
+            hudSaveStatus.title = 'Saved locally in browser storage only.';
+        } else if (status === 'readonly') {
+            hudSaveStatus.classList.add('saved');
+            hudSaveText.textContent = 'Read-Only';
+            hudSaveStatus.title = 'Viewing workspace in Read-Only mode.';
         } else if (status === 'error') {
             hudSaveStatus.classList.add('error');
             hudSaveText.textContent = 'Offline (Saved)';
@@ -10965,7 +13689,9 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     // 2. Floating Medium/Notion-Style Text Formatting Mini-Bar & Highlighting
     const floatingFormatBar = document.getElementById('floating-format-bar');
-    let activeHighlightColor = localStorage.getItem('quickpad_last_highlight_color') || '#ffe066';
+    const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+    let storedHl = safeStorageGet('quickpad_last_highlight_color', '#ffe066');
+    let activeHighlightColor = HEX_COLOR_RE.test(storedHl) ? storedHl : '#ffe066';
     let paletteCloseTimer = null;
 
     function getContrastTextColor(hex) {
@@ -11006,32 +13732,95 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         }
     }
 
-    function applyHighlight(color = activeHighlightColor) {
-        if (!editor || isReadOnly || isBurnMode || editor.readOnly) return;
-        if (glitchInterval) stopCipherGlitchAnimation();
-        const start = editor.selectionStart;
-        const end = editor.selectionEnd;
-        const val = editor.value;
-        const sel = val.substring(start, end);
-        let replacement = '';
-        let newSelStart = start;
-        let newSelEnd = end;
+    function getFormatTarget(explicitEditor = null) {
+        const ed = explicitEditor || (multiNoteMode === 2 && lastFocusedPane === 2 && multiPane2Editor ? multiPane2Editor : editor);
+        const isPane2 = (ed === multiPane2Editor && multiNoteMode === 2);
+        const tid = isPane2 ? multiPaneTabs.pane2 : activeTabId;
+        const tab = tid ? tabsData[tid] : null;
+        return { ed, isPane2, tid, tab };
+    }
 
-        // Completely clean out any inner <mark...> and </mark> tags or ==
+    function syncAfterFormat(ed, isPane2, tid) {
+        if (tid && tabsData[tid]) {
+            tabsData[tid].content = ed.value;
+            dirtyTabIds.add(tid);
+            tabsContentDirty = true;
+        }
+        if (isPane2) {
+            if (multiPaneTabs.pane2 === activeTabId && editor && editor.value !== ed.value) {
+                if (glitchInterval) stopCipherGlitchAnimation();
+                editor.value = ed.value;
+                if (isMarkdown || isSplitMode) updatePreview();
+            }
+            if (multiPanePreviews.pane2) updateMultiPanePreview(2);
+            updateHUD(ed);
+        } else {
+            if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId && multiPane2Editor && multiPane2Editor.value !== ed.value) {
+                if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
+                multiPane2Editor.value = ed.value;
+                if (multiPanePreviews.pane2) updateMultiPanePreview(2);
+            }
+            if (isMarkdown || isSplitMode) updatePreview();
+            updateHUD(ed);
+        }
+        if (tid) {
+            broadcastLocalSync({
+                type: 'tab_content',
+                tid: tid,
+                content: ed.value,
+                senderId: myDeviceId
+            });
+        }
+        scheduleWorkspaceSave();
+    }
+
+    function applyHighlight(color = activeHighlightColor, targetEditor = null) {
+        const { ed, isPane2, tid, tab } = getFormatTarget(targetEditor);
+        if (!ed || isReadOnly || isBurnMode || ed.readOnly) return;
+        if (tab && ((tab.is_secret && !tab.secret_pass) || (tab.name && tab.name.endsWith('.draw')))) return;
+        if (isPane2) {
+            if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
+        } else {
+            if (glitchInterval) stopCipherGlitchAnimation();
+        }
+
+        let repStart = ed.selectionStart;
+        let repEnd = ed.selectionEnd;
+        const val = ed.value;
+
+        // Expand outward if user selected text inside an existing <mark ...>...</mark> or ==...== wrapper
+        const before = val.slice(0, repStart);
+        const after = val.slice(repEnd);
+        const openMarkMatch = before.match(/<mark[^>]*>$/i);
+        const closeMarkMatch = after.match(/^<\/mark>/i);
+        if (openMarkMatch && closeMarkMatch) {
+            repStart -= openMarkMatch[0].length;
+            repEnd += closeMarkMatch[0].length;
+        } else if (before.endsWith('==') && after.startsWith('==')) {
+            repStart -= 2;
+            repEnd += 2;
+        }
+
+        const sel = val.substring(repStart, repEnd);
+        // Strip <mark> tags and paired ==...== wrappers without corrupting code like `a == b`
         const cleanedText = sel
             .replace(/<mark[^>]*>/gi, '')
             .replace(/<\/mark>/gi, '')
-            .replace(/==/g, '');
+            .replace(/==([^=\n\r]+)==/g, '$1');
+
+        let replacement = '';
+        let newSelStart = repStart;
+        let newSelEnd = repEnd;
 
         if (color === 'clear') {
             if (!sel) return;
             replacement = cleanedText;
-            newSelStart = start;
-            newSelEnd = start + replacement.length;
+            newSelStart = repStart;
+            newSelEnd = repStart + replacement.length;
         } else {
-            const hlColor = color || '#ffe066';
+            const hlColor = HEX_COLOR_RE.test(String(color || '')) ? String(color) : '#ffe066';
             activeHighlightColor = hlColor;
-            localStorage.setItem('quickpad_last_highlight_color', hlColor);
+            safeStorageSet('quickpad_last_highlight_color', hlColor);
             const fmtHlBar = document.getElementById('fmt-hl-preview-bar');
             if (fmtHlBar) fmtHlBar.style.backgroundColor = hlColor;
 
@@ -11040,18 +13829,16 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             const openTag = `<mark style="background-color: ${hlColor}; color: ${textColor}; padding: 0 4px; border-radius: 3px;">`;
             const closeTag = `</mark>`;
             replacement = `${openTag}${innerText}${closeTag}`;
-            newSelStart = start + openTag.length;
+            newSelStart = repStart + openTag.length;
             newSelEnd = newSelStart + innerText.length;
         }
 
-        editor.value = val.substring(0, start) + replacement + val.substring(end);
-        editor.selectionStart = newSelStart;
-        editor.selectionEnd = newSelEnd;
-        editor.focus();
+        insertTextPreservingUndo(ed, repStart, repEnd, replacement);
+        ed.selectionStart = newSelStart;
+        ed.selectionEnd = newSelEnd;
+        ed.focus();
 
-        if (tabsData[activeTabId]) tabsData[activeTabId].content = editor.value;
-        editor.dispatchEvent(new Event('input'));
-
+        syncAfterFormat(ed, isPane2, tid);
         closeHighlightPalette();
         if (floatingFormatBar) floatingFormatBar.classList.add('hidden');
         playMechanicalSound('click');
@@ -11069,39 +13856,52 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             fmtHlBar.style.backgroundColor = activeHighlightColor;
         }
 
-        function updateFormatBarPos() {
-            if (isReadOnly || isBurnMode || editor.readOnly || !tabsData[activeTabId] || (tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw'))) {
+        function updateFormatBarPos(targetEd = null) {
+            const ed = targetEd || (document.activeElement === multiPane2Editor ? multiPane2Editor : editor);
+            const isPane2 = (ed === multiPane2Editor && multiNoteMode === 2);
+            const tid = isPane2 ? multiPaneTabs.pane2 : activeTabId;
+            const tab = tid ? tabsData[tid] : null;
+            if (!ed || isReadOnly || isBurnMode || ed.readOnly || !tab || (tab.is_secret && !tab.secret_pass) || (tab.name && tab.name.endsWith('.draw'))) {
                 floatingFormatBar.classList.add('hidden');
                 closeHighlightPalette();
                 return;
             }
-            const start = editor.selectionStart;
-            const end = editor.selectionEnd;
+            const start = ed.selectionStart;
+            const end = ed.selectionEnd;
             if (typeof start !== 'number' || typeof end !== 'number' || start === end) {
                 floatingFormatBar.classList.add('hidden');
                 closeHighlightPalette();
                 return;
             }
 
-            const coord = getCaretCoordinates(start);
+            const coord = getCaretCoordinates(ed, start);
+            if (!coord || !coord.visible) {
+                floatingFormatBar.classList.add('hidden');
+                closeHighlightPalette();
+                return;
+            }
+
+            floatingFormatBar.classList.remove('hidden');
             const barWidth = floatingFormatBar.offsetWidth || 380;
             const barHeight = floatingFormatBar.offsetHeight || 36;
+            const mainEl = document.getElementById('workspace-main');
+            const containerW = mainEl ? mainEl.clientWidth : window.innerWidth;
 
             let top = coord.top - barHeight - 12;
             let paletteDown = false;
-            if (top < 10) {
+            const minTop = multiNoteMode === 2 ? 44 : 10;
+            if (top < minTop) {
                 top = coord.top + 28;
                 paletteDown = true;
             }
             let left = coord.left;
-            if (left + barWidth > editor.clientWidth) {
-                left = Math.max(10, editor.clientWidth - barWidth - 10);
+            if (left + barWidth > containerW - 10) {
+                left = Math.max(10, containerW - barWidth - 10);
             }
             if (left < 10) left = 10;
 
             floatingFormatBar.style.top = `${top}px`;
             floatingFormatBar.style.left = `${left}px`;
-            floatingFormatBar.classList.remove('hidden');
 
             if (fmtColorPalette) {
                 if (paletteDown || top < 70) {
@@ -11112,15 +13912,25 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             }
         }
 
-        editor.addEventListener('mouseup', () => setTimeout(updateFormatBarPos, 10));
-        editor.addEventListener('keyup', (e) => {
-            if (e.shiftKey || ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) {
-                setTimeout(updateFormatBarPos, 10);
-            }
+        [editor, multiPane2Editor].forEach(ed => {
+            if (!ed) return;
+            ed.addEventListener('mouseup', () => setTimeout(() => updateFormatBarPos(ed), 10));
+            ed.addEventListener('touchend', () => setTimeout(() => updateFormatBarPos(ed), 40), { passive: true });
+            ed.addEventListener('keyup', (e) => {
+                if (e.shiftKey || ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) {
+                    setTimeout(() => updateFormatBarPos(ed), 10);
+                }
+            });
+            ed.addEventListener('scroll', () => {
+                if (!floatingFormatBar.classList.contains('hidden')) {
+                    updateFormatBarPos(ed);
+                }
+            });
         });
 
         document.addEventListener('selectionchange', () => {
-            if (document.activeElement !== editor && (!floatingFormatBar || !floatingFormatBar.contains(document.activeElement))) {
+            const ae = document.activeElement;
+            if (ae !== editor && ae !== multiPane2Editor && (!floatingFormatBar || !floatingFormatBar.contains(ae))) {
                 floatingFormatBar.classList.add('hidden');
                 closeHighlightPalette();
             }
@@ -11129,12 +13939,6 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         document.addEventListener('mousedown', (e) => {
             if (floatingFormatBar && !floatingFormatBar.contains(e.target)) {
                 closeHighlightPalette();
-            }
-        });
-
-        editor.addEventListener('scroll', () => {
-            if (!floatingFormatBar.classList.contains('hidden')) {
-                updateFormatBarPos();
             }
         });
 
@@ -11190,12 +13994,18 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         });
     }
 
-    function applyTextFormat(format) {
-        if (!editor || isReadOnly || isBurnMode || editor.readOnly) return;
-        if (glitchInterval) stopCipherGlitchAnimation();
-        const start = editor.selectionStart;
-        const end = editor.selectionEnd;
-        const val = editor.value;
+    function applyTextFormat(format, targetEditor = null) {
+        const { ed, isPane2, tid, tab } = getFormatTarget(targetEditor);
+        if (!ed || isReadOnly || isBurnMode || ed.readOnly) return;
+        if (tab && ((tab.is_secret && !tab.secret_pass) || (tab.name && tab.name.endsWith('.draw')))) return;
+        if (isPane2) {
+            if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
+        } else {
+            if (glitchInterval) stopCipherGlitchAnimation();
+        }
+        const start = ed.selectionStart;
+        const end = ed.selectionEnd;
+        const val = ed.value;
         const sel = val.substring(start, end);
         let replacement = '';
         let newSelStart = start;
@@ -11251,80 +14061,93 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
                 return;
         }
 
-        editor.value = val.substring(0, start) + replacement + val.substring(end);
-        editor.selectionStart = newSelStart;
-        editor.selectionEnd = newSelEnd;
-        editor.focus();
+        insertTextPreservingUndo(ed, start, end, replacement);
+        ed.selectionStart = newSelStart;
+        ed.selectionEnd = newSelEnd;
+        ed.focus();
 
-        if (tabsData[activeTabId]) tabsData[activeTabId].content = editor.value;
-        editor.dispatchEvent(new Event('input'));
+        syncAfterFormat(ed, isPane2, tid);
         closeHighlightPalette();
-        floatingFormatBar.classList.add('hidden');
+        if (floatingFormatBar) floatingFormatBar.classList.add('hidden');
         playMechanicalSound('click');
     }
 
-    // 3. Pomodoro Focus Timer in HUD
+    // 3. Pomodoro Focus Timer in HUD (Wall-Clock Drift-Free)
     const hudPomodoroContainer = document.getElementById('hud-pomodoro-container');
     const hudPomodoroTime = document.getElementById('hud-pomodoro-time');
     const hudPomodoroBtn = document.getElementById('hud-pomodoro-btn');
     const hudPomodoroReset = document.getElementById('hud-pomodoro-reset');
     const hudPomodoroIcon = document.getElementById('hud-pomodoro-icon');
 
-    let customFocusMins = parseInt(localStorage.getItem('quickpad_pomodoro_mins'), 10) || 25;
+    const storedPomoMins = parseInt(safeStorageGet('quickpad_pomodoro_mins', '25'), 10);
+    let customFocusMins = (!isNaN(storedPomoMins) && storedPomoMins >= 1 && storedPomoMins <= 360) ? storedPomoMins : 25;
     let customBreakMins = 5;
     let pomodoroSecs = customFocusMins * 60;
     let pomodoroMode = 'focus';
     let pomodoroRunning = false;
     let pomodoroInterval = null;
+    let pomodoroEndTime = null;
 
     async function promptCustomPomodoroDuration() {
-        const currentMins = pomodoroMode === 'focus' ? Math.round(pomodoroSecs / 60) : customFocusMins;
         const entered = await showCustomPrompt(
             "⏱️ Set Focus Duration",
-            "Enter focus duration in minutes (e.g. 15, 25, 45, 60):",
-            String(currentMins || 25)
+            "Enter focus duration in minutes (1–360, e.g. 15, 25, 45, 60):",
+            String(customFocusMins)
         );
         if (entered !== null && entered.trim()) {
-            const parsed = parseInt(entered.trim(), 10);
-            if (!isNaN(parsed) && parsed > 0 && parsed <= 360) {
-                customFocusMins = parsed;
-                localStorage.setItem('quickpad_pomodoro_mins', customFocusMins);
-                if (pomodoroInterval) clearInterval(pomodoroInterval);
-                pomodoroRunning = false;
-                pomodoroMode = 'focus';
-                pomodoroSecs = customFocusMins * 60;
-                updatePomodoroDisplay();
-                showToast(`🍅 Focus timer set to ${customFocusMins} minutes!`, 'success');
-            } else {
-                showToast("Please enter a valid duration (1 - 360 minutes)", 'error');
+            const trimmed = entered.trim();
+            if (/^\d+$/.test(trimmed)) {
+                const parsed = parseInt(trimmed, 10);
+                if (parsed >= 1 && parsed <= 360) {
+                    customFocusMins = parsed;
+                    safeStorageSet('quickpad_pomodoro_mins', String(customFocusMins));
+                    if (pomodoroInterval) {
+                        clearInterval(pomodoroInterval);
+                        pomodoroInterval = null;
+                    }
+                    pomodoroRunning = false;
+                    pomodoroEndTime = null;
+                    pomodoroMode = 'focus';
+                    pomodoroSecs = customFocusMins * 60;
+                    updatePomodoroDisplay();
+                    showToast(`🍅 Focus timer set to ${customFocusMins} minutes!`, 'success');
+                    return;
+                }
             }
+            showToast("Please enter a valid whole number (1 - 360 minutes)", 'error');
         }
     }
 
-    function playPomodoroChime() {
+    async function playPomodoroChime() {
+        if (isPanicActive) return;
         try {
             const ctx = getAudioContext();
             if (!ctx) return;
+            if (ctx.state === 'suspended') {
+                await ctx.resume().catch(() => {});
+            }
+            const baseTime = ctx.currentTime;
             const freqs = [523.25, 659.25, 783.99, 1046.50];
             freqs.forEach((f, idx) => {
                 const osc = ctx.createOscillator();
                 const gain = ctx.createGain();
                 osc.type = 'sine';
-                osc.frequency.setValueAtTime(f, ctx.currentTime + idx * 0.12);
-                gain.gain.setValueAtTime(0.2, ctx.currentTime + idx * 0.12);
-                gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + idx * 0.12 + 1.8);
+                osc.frequency.setValueAtTime(f, baseTime + idx * 0.12);
+                gain.gain.setValueAtTime(0.2, baseTime + idx * 0.12);
+                gain.gain.exponentialRampToValueAtTime(0.0001, baseTime + idx * 0.12 + 1.8);
                 osc.connect(gain);
                 gain.connect(ctx.destination);
-                osc.start(ctx.currentTime + idx * 0.12);
-                osc.stop(ctx.currentTime + idx * 0.12 + 2.0);
+                osc.start(baseTime + idx * 0.12);
+                osc.stop(baseTime + idx * 0.12 + 2.0);
             });
-        } catch(e) {}
+        } catch (e) {}
     }
 
     function updatePomodoroDisplay() {
         if (!hudPomodoroTime) return;
-        const mins = Math.floor(pomodoroSecs / 60);
-        const secs = pomodoroSecs % 60;
+        const safeSecs = Math.max(0, pomodoroSecs);
+        const mins = Math.floor(safeSecs / 60);
+        const secs = safeSecs % 60;
         hudPomodoroTime.textContent = `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
         if (hudPomodoroBtn) {
             hudPomodoroBtn.textContent = pomodoroRunning ? '⏸' : '▶';
@@ -11336,46 +14159,66 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         if (hudPomodoroContainer) {
             if (pomodoroMode === 'break') hudPomodoroContainer.classList.add('break-mode');
             else hudPomodoroContainer.classList.remove('break-mode');
-            hudPomodoroContainer.title = `Pomodoro Focus Timer (${Math.round(pomodoroSecs / 60)}m left) • Click time to change duration`;
+            hudPomodoroContainer.title = `Pomodoro Focus Timer (${Math.ceil(safeSecs / 60)}m left) • Click time to change duration`;
         }
+    }
+
+    function syncPomodoroFromClock() {
+        if (!pomodoroRunning || !pomodoroEndTime) return;
+        const remaining = Math.max(0, Math.ceil((pomodoroEndTime - Date.now()) / 1000));
+        pomodoroSecs = remaining;
+        if (remaining <= 0) {
+            if (pomodoroInterval) {
+                clearInterval(pomodoroInterval);
+                pomodoroInterval = null;
+            }
+            pomodoroRunning = false;
+            pomodoroEndTime = null;
+            playPomodoroChime();
+            if (pomodoroMode === 'focus') {
+                pomodoroMode = 'break';
+                pomodoroSecs = customBreakMins * 60;
+                showToast("🍅 Focus session complete! Time for a 5-minute break.", 'success');
+            } else {
+                pomodoroMode = 'focus';
+                pomodoroSecs = customFocusMins * 60;
+                showToast("🚀 Break over! Ready to focus?", 'info');
+            }
+        }
+        updatePomodoroDisplay();
     }
 
     function togglePomodoro() {
         if (pomodoroRunning) {
-            clearInterval(pomodoroInterval);
+            syncPomodoroFromClock();
+            if (pomodoroInterval) {
+                clearInterval(pomodoroInterval);
+                pomodoroInterval = null;
+            }
             pomodoroRunning = false;
+            pomodoroEndTime = null;
             updatePomodoroDisplay();
             showToast("Pomodoro paused", 'info');
         } else {
+            if (pomodoroSecs <= 0) {
+                pomodoroSecs = (pomodoroMode === 'focus' ? customFocusMins : customBreakMins) * 60;
+            }
             pomodoroRunning = true;
+            pomodoroEndTime = Date.now() + (pomodoroSecs * 1000);
             updatePomodoroDisplay();
-            showToast(pomodoroMode === 'focus' ? `🍅 ${Math.round(pomodoroSecs / 60)}m Focus sprint started!` : "☕ 5m Break started!", 'info');
-            pomodoroInterval = setInterval(() => {
-                pomodoroSecs--;
-                if (pomodoroSecs <= 0) {
-                    clearInterval(pomodoroInterval);
-                    pomodoroRunning = false;
-                    playPomodoroChime();
-                    if (pomodoroMode === 'focus') {
-                        pomodoroMode = 'break';
-                        pomodoroSecs = customBreakMins * 60;
-                        showToast("🍅 Focus session complete! Time for a 5-minute break.", 'success');
-                    } else {
-                        pomodoroMode = 'focus';
-                        pomodoroSecs = customFocusMins * 60;
-                        showToast("🚀 Break over! Ready to focus?", 'info');
-                    }
-                    updatePomodoroDisplay();
-                } else {
-                    updatePomodoroDisplay();
-                }
-            }, 1000);
+            showToast(pomodoroMode === 'focus' ? `🍅 ${Math.ceil(pomodoroSecs / 60)}m Focus sprint started!` : "☕ 5m Break started!", 'info');
+            if (pomodoroInterval) clearInterval(pomodoroInterval);
+            pomodoroInterval = setInterval(syncPomodoroFromClock, 500);
         }
     }
 
     function resetPomodoro() {
-        if (pomodoroInterval) clearInterval(pomodoroInterval);
+        if (pomodoroInterval) {
+            clearInterval(pomodoroInterval);
+            pomodoroInterval = null;
+        }
         pomodoroRunning = false;
+        pomodoroEndTime = null;
         pomodoroSecs = (pomodoroMode === 'focus' ? customFocusMins : customBreakMins) * 60;
         updatePomodoroDisplay();
         showToast("Pomodoro timer reset", 'info');
@@ -11431,6 +14274,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
     let currentCardFormat = 'code'; // 'code' or 'markdown'
     let currentCardPage = 0;
     let cardTotalPages = 1;
+    let isDownloadingAllCards = false;
 
     const CARD_THEMES = {
         cyber: {
@@ -11485,18 +14329,87 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         }
     };
 
+    const cardGraphemeSegmenter = (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function')
+        ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+        : null;
+
+    function splitGraphemes(str) {
+        if (cardGraphemeSegmenter) {
+            return Array.from(cardGraphemeSegmenter.segment(str), s => s.segment);
+        }
+        return Array.from(str);
+    }
+
+    function wrapCardLine(ctx, text, maxWidth) {
+        if (!text) return [''];
+        if (ctx.measureText(text).width <= maxWidth) return [text];
+
+        const tokens = text.split(/(\s+)/);
+        const segments = [];
+        let current = '';
+
+        const pushBrokenWord = (word) => {
+            const chars = splitGraphemes(word);
+            for (const ch of chars) {
+                if (current && ctx.measureText(current + ch).width > maxWidth) {
+                    segments.push(current);
+                    current = ch;
+                } else {
+                    current += ch;
+                }
+            }
+        };
+
+        for (const token of tokens) {
+            if (!token) continue;
+            if (ctx.measureText(current + token).width <= maxWidth) {
+                current += token;
+            } else if (!current) {
+                pushBrokenWord(token);
+            } else if (/^\s+$/.test(token)) {
+                segments.push(current);
+                current = '';
+            } else {
+                segments.push(current);
+                current = '';
+                if (ctx.measureText(token).width <= maxWidth) {
+                    current = token;
+                } else {
+                    pushBrokenWord(token);
+                }
+            }
+        }
+        if (current) segments.push(current);
+        return segments.length > 0 ? segments : [''];
+    }
+
     function renderCardToCanvas(targetCanvas, pageIndex = currentCardPage) {
         if (!targetCanvas) return;
         const ctx = targetCanvas.getContext('2d');
         const theme = CARD_THEMES[currentCardTheme] || CARD_THEMES.cyber;
-        const baseFontSize = parseInt(cardFontSizeSelect ? cardFontSizeSelect.value : 20, 10);
+        const baseFontSize = parseInt(cardFontSizeSelect ? cardFontSizeSelect.value : 20, 10) || 20;
         const showWatermark = cardWatermarkCheck ? cardWatermarkCheck.checked : true;
         const formatMode = currentCardFormat || 'code';
 
-        const isDraw = activeTabId && tabsData[activeTabId] && tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw');
-        const rawText = isDraw ? "/* QuickPad Whiteboard Drawing Tab */" : (editor ? editor.value : "");
+        const activeTab = tabsData[activeTabId];
+        const isLockedSecret = !!(activeTab && activeTab.is_secret && !activeTab.secret_pass);
+        const isDraw = !!(activeTab && activeTab.name && activeTab.name.endsWith('.draw'));
+        let rawText = isLockedSecret
+            ? "/* 🔒 Locked Secret Tab — Unlock to export card */"
+            : (isDraw ? "/* QuickPad Whiteboard Drawing Tab */" : (editor ? editor.value : ""));
+
+        // Expand tabs so Canvas preserves indentation instead of collapsing \t
+        rawText = rawText.replace(/\t/g, '  ');
+
+        // In markdown mode: strip multi-line <mark...>...</mark> tags BEFORE splitting lines
+        if (formatMode === 'markdown') {
+            rawText = rawText
+                .replace(/<mark[^>]*>([\s\S]*?)<\/mark>/gi, '$1')
+                .replace(/==([^=\n\r]+)==/g, '$1');
+        }
+
         const lines = rawText.split('\n');
-        const tabTitle = (tabsData[activeTabId] ? tabsData[activeTabId].name : 'note.txt') || 'quickpad-note.txt';
+        const tabTitle = (activeTab && activeTab.name) ? activeTab.name : 'quickpad-note.txt';
 
         const scale = 2;
         const width = 1100 * scale;
@@ -11505,45 +14418,79 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         const lineHeight = Math.round(baseFontSize * 1.55) * scale;
         const fontSizePx = baseFontSize * scale;
 
-        const maxTextWidth = width - (padding * 2) - (cardPadding * 2) - (formatMode === 'code' ? (50 * scale) : (20 * scale));
+        // Dynamic line-number gutter width handles 1 to 99,999+ lines without colliding with code text
+        const gutterDigits = Math.max(2, String(lines.length).length);
+        const gutterWidth = formatMode === 'code'
+            ? Math.max(44 * scale, Math.round((gutterDigits * baseFontSize * 0.65 + 22) * scale))
+            : 0;
+        const baseMaxTextWidth = width - (padding * 2) - (cardPadding * 2) - gutterWidth - (12 * scale);
+
         const allWrappedLines = [];
 
-        ctx.font = formatMode === 'markdown' 
-            ? `${fontSizePx}px "Inter", -apple-system, sans-serif`
-            : `${fontSizePx}px "Fira Code", monospace`;
-
         for (let i = 0; i < lines.length; i++) {
-            let line = lines[i];
-
-            // In markdown mode: clean out raw <mark...> tags so text looks crisp and readable
-            if (formatMode === 'markdown') {
-                line = line
-                    .replace(/<mark[^>]*>([\s\S]*?)<\/mark>/gi, '$1')
-                    .replace(/==([^=\n\r]+)==/g, '$1');
-            }
-
+            const line = lines[i];
             if (line.length === 0) {
-                allWrappedLines.push({ text: '', lineNum: i + 1, isBlank: true });
+                allWrappedLines.push({ text: '', lineNum: i + 1, isBlank: true, mdStyle: 'p' });
                 continue;
             }
 
-            let currentLine = '';
-            for (let char of line) {
-                const testLine = currentLine + char;
-                if (ctx.measureText(testLine).width > maxTextWidth) {
-                    allWrappedLines.push({ text: currentLine, lineNum: currentLine === '' ? i + 1 : null, isBlank: false });
-                    currentLine = char;
+            let mdStyle = 'p';
+            let displayStr = line;
+            let measureFont = `${fontSizePx}px "Fira Code", monospace`;
+            let availWidth = baseMaxTextWidth;
+            let mdChecked = false;
+
+            if (formatMode === 'markdown') {
+                if (line.startsWith('# ')) {
+                    mdStyle = 'h1';
+                    displayStr = line.replace(/^#\s+/, '');
+                    measureFont = `bold ${fontSizePx * 1.3}px "Inter", sans-serif`;
+                } else if (line.startsWith('## ')) {
+                    mdStyle = 'h2';
+                    displayStr = line.replace(/^##\s+/, '');
+                    measureFont = `600 ${fontSizePx * 1.15}px "Inter", sans-serif`;
+                } else if (line.startsWith('### ')) {
+                    mdStyle = 'h3';
+                    displayStr = line.replace(/^###\s+/, '');
+                    measureFont = `600 ${fontSizePx * 1.05}px "Inter", sans-serif`;
+                } else if (line.startsWith('> ')) {
+                    mdStyle = 'quote';
+                    displayStr = line.replace(/^>\s*/, '');
+                    measureFont = `italic ${fontSizePx * 0.95}px "Inter", sans-serif`;
+                    availWidth -= (14 * scale);
+                } else if (/^[-*]\s*\[([ xX])\]\s*(.*)/.test(line)) {
+                    const m = line.match(/^[-*]\s*\[([ xX])\]\s*(.*)/);
+                    mdStyle = 'task';
+                    mdChecked = m[1].toLowerCase() === 'x';
+                    displayStr = m[2];
+                    measureFont = `${fontSizePx}px "Inter", sans-serif`;
+                    availWidth -= (22 * scale);
+                } else if (/^[-*]\s+(.*)/.test(line)) {
+                    mdStyle = 'bullet';
+                    displayStr = line.replace(/^[-*]\s+/, '');
+                    measureFont = `${fontSizePx}px "Inter", sans-serif`;
+                    availWidth -= (16 * scale);
                 } else {
-                    currentLine = testLine;
+                    measureFont = `${fontSizePx}px "Inter", sans-serif`;
                 }
             }
-            if (currentLine) {
-                allWrappedLines.push({ text: currentLine, lineNum: allWrappedLines.length === 0 || allWrappedLines[allWrappedLines.length - 1].lineNum === null ? i + 1 : null, isBlank: false });
-            }
+
+            ctx.font = measureFont;
+            const wrappedSegments = wrapCardLine(ctx, displayStr, Math.max(120 * scale, availWidth));
+            wrappedSegments.forEach((seg, segIdx) => {
+                allWrappedLines.push({
+                    text: seg,
+                    lineNum: segIdx === 0 ? (i + 1) : null,
+                    isBlank: false,
+                    mdStyle,
+                    mdChecked,
+                    isFirstSegment: segIdx === 0
+                });
+            });
         }
 
         if (allWrappedLines.length === 0) {
-            allWrappedLines.push({ text: '', lineNum: 1, isBlank: true });
+            allWrappedLines.push({ text: '', lineNum: 1, isBlank: true, mdStyle: 'p', isFirstSegment: true });
         }
 
         // Dynamically calculate lines per card page based on font size
@@ -11608,12 +14555,6 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         const cardH = cardHeight;
         const cardRadius = 16 * scale;
 
-        // Drop Shadow
-        ctx.save();
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
-        ctx.shadowBlur = 40 * scale;
-        ctx.shadowOffsetY = 20 * scale;
-
         function roundRect(c, x, y, w, h, r) {
             c.beginPath();
             c.moveTo(x + r, y);
@@ -11628,6 +14569,11 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             c.closePath();
         }
 
+        // Drop Shadow
+        ctx.save();
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
+        ctx.shadowBlur = 40 * scale;
+        ctx.shadowOffsetY = 20 * scale;
         roundRect(ctx, cardX, cardY, cardW, cardH, cardRadius);
         ctx.fillStyle = theme.cardBg;
         ctx.fill();
@@ -11645,20 +14591,28 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         const dotSpacing = 18 * scale;
         const dotStartX = cardX + (24 * scale);
 
-        const dots = ['#ff5f56', '#ffbd2e', '#27c93f'];
-        dots.forEach((color, idx) => {
+        ['#ff5f56', '#ffbd2e', '#27c93f'].forEach((color, idx) => {
             ctx.beginPath();
             ctx.arc(dotStartX + (idx * dotSpacing), dotY, dotR, 0, Math.PI * 2);
             ctx.fillStyle = color;
             ctx.fill();
         });
 
-        // Window Title & Page Indicator
+        // Window Title & Page Indicator (truncated cleanly so it never collides with traffic-light dots)
         ctx.fillStyle = theme.textTitle;
         ctx.font = `600 ${14 * scale}px "Inter", sans-serif`;
         ctx.textAlign = 'center';
         const pageTitleSuffix = cardTotalPages > 1 ? ` (Part ${pageIndex + 1}/${cardTotalPages})` : '';
-        ctx.fillText(tabTitle + pageTitleSuffix, cardX + (cardW / 2), dotY + (5 * scale));
+        const maxTitleW = cardW - (180 * scale);
+        let renderedTitle = tabTitle + pageTitleSuffix;
+        if (ctx.measureText(renderedTitle).width > maxTitleW) {
+            let trimmed = tabTitle;
+            while (trimmed.length > 3 && ctx.measureText(trimmed + '…' + pageTitleSuffix).width > maxTitleW) {
+                trimmed = trimmed.slice(0, -1);
+            }
+            renderedTitle = trimmed + '…' + pageTitleSuffix;
+        }
+        ctx.fillText(renderedTitle, cardX + (cardW / 2), dotY + (5 * scale));
 
         // Window Header Divider
         ctx.beginPath();
@@ -11674,7 +14628,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         let currentY = cardY + titleBarHeight + textTopPadding;
 
         if (formatMode === 'code') {
-            const textStartX = cardX + (28 * scale) + (36 * scale);
+            const textStartX = cardX + cardPadding + gutterWidth;
 
             pageLines.forEach((item) => {
                 if (item.lineNum !== null) {
@@ -11693,51 +14647,49 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             });
         } else {
             // Rendered Markdown Mode
-            const textStartX = cardX + (36 * scale);
+            const textStartX = cardX + cardPadding;
 
             pageLines.forEach((item) => {
                 ctx.textAlign = 'left';
                 const text = item.text;
 
-                if (text.startsWith('# ')) {
+                if (item.mdStyle === 'h1') {
                     ctx.font = `bold ${fontSizePx * 1.3}px "Inter", sans-serif`;
                     ctx.fillStyle = theme.textTitle;
-                    ctx.fillText(text.replace(/^#\s+/, ''), textStartX, currentY);
-                } else if (text.startsWith('## ')) {
+                    ctx.fillText(text, textStartX, currentY);
+                } else if (item.mdStyle === 'h2') {
                     ctx.font = `600 ${fontSizePx * 1.15}px "Inter", sans-serif`;
                     ctx.fillStyle = theme.textTitle;
-                    ctx.fillText(text.replace(/^##\s+/, ''), textStartX, currentY);
-                } else if (text.startsWith('### ')) {
+                    ctx.fillText(text, textStartX, currentY);
+                } else if (item.mdStyle === 'h3') {
                     ctx.font = `600 ${fontSizePx * 1.05}px "Inter", sans-serif`;
                     ctx.fillStyle = theme.textTitle;
-                    ctx.fillText(text.replace(/^###\s+/, ''), textStartX, currentY);
-                } else if (text.startsWith('> ')) {
-                    // Blockquote accent line
+                    ctx.fillText(text, textStartX, currentY);
+                } else if (item.mdStyle === 'quote') {
                     ctx.fillStyle = theme.cardBorder;
                     ctx.fillRect(textStartX, currentY - (lineHeight * 0.7), 3 * scale, lineHeight * 0.9);
                     ctx.font = `italic ${fontSizePx * 0.95}px "Inter", sans-serif`;
                     ctx.fillStyle = theme.textPrimary;
-                    ctx.fillText(text.replace(/^>\s*/, ''), textStartX + (14 * scale), currentY);
-                } else if (/^[-*]\s*\[([ xX])\]\s*(.*)/.test(text)) {
-                    // Checklist item
-                    const m = text.match(/^[-*]\s*\[([ xX])\]\s*(.*)/);
-                    const isChecked = m[1].toLowerCase() === 'x';
-                    ctx.font = `bold ${fontSizePx * 0.9}px "Inter", sans-serif`;
-                    ctx.fillStyle = isChecked ? theme.textTitle : theme.lineNums;
-                    ctx.fillText(isChecked ? '☑' : '☐', textStartX, currentY);
+                    ctx.fillText(text, textStartX + (14 * scale), currentY);
+                } else if (item.mdStyle === 'task') {
+                    if (item.isFirstSegment) {
+                        ctx.font = `bold ${fontSizePx * 0.9}px "Inter", sans-serif`;
+                        ctx.fillStyle = item.mdChecked ? theme.textTitle : theme.lineNums;
+                        ctx.fillText(item.mdChecked ? '☑' : '☐', textStartX, currentY);
+                    }
                     ctx.font = `${fontSizePx}px "Inter", sans-serif`;
-                    ctx.fillStyle = isChecked ? 'rgba(255,255,255,0.65)' : theme.textPrimary;
-                    ctx.fillText(m[2], textStartX + (22 * scale), currentY);
-                } else if (/^[-*]\s+(.*)/.test(text)) {
-                    // Bullet list
-                    ctx.font = `bold ${fontSizePx}px "Inter", sans-serif`;
-                    ctx.fillStyle = theme.textTitle;
-                    ctx.fillText('•', textStartX, currentY);
+                    ctx.fillStyle = item.mdChecked ? 'rgba(255,255,255,0.65)' : theme.textPrimary;
+                    ctx.fillText(text, textStartX + (22 * scale), currentY);
+                } else if (item.mdStyle === 'bullet') {
+                    if (item.isFirstSegment) {
+                        ctx.font = `bold ${fontSizePx}px "Inter", sans-serif`;
+                        ctx.fillStyle = theme.textTitle;
+                        ctx.fillText('•', textStartX, currentY);
+                    }
                     ctx.font = `${fontSizePx}px "Inter", sans-serif`;
                     ctx.fillStyle = theme.textPrimary;
-                    ctx.fillText(text.replace(/^[-*]\s+/, ''), textStartX + (16 * scale), currentY);
+                    ctx.fillText(text, textStartX + (16 * scale), currentY);
                 } else {
-                    // Regular paragraph text
                     ctx.font = `${fontSizePx}px "Inter", sans-serif`;
                     ctx.fillStyle = theme.textPrimary;
                     ctx.fillText(text, textStartX, currentY);
@@ -11766,12 +14718,43 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
     function openCardExportModal() {
         if (!cardExportModal) return;
+        if (typeof closeAllDropdowns === 'function') closeAllDropdowns();
+        const activeTab = tabsData[activeTabId];
+        if (activeTab && activeTab.is_secret && !activeTab.secret_pass) {
+            showToast("Unlock this secret tab before exporting an image card.", "warning");
+            return;
+        }
         if (glitchInterval) stopCipherGlitchAnimation();
         currentCardPage = 0;
         renderNoteCard();
         cardExportModal.classList.remove('hidden');
         const wrapper = document.querySelector('.card-preview-wrapper');
         if (wrapper) wrapper.scrollTop = 0;
+    }
+
+    function triggerCanvasPngDownload(canvasEl, filename) {
+        return new Promise((resolve) => {
+            const doDownload = (href, shouldRevoke) => {
+                const link = document.createElement('a');
+                link.download = filename;
+                link.href = href;
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                if (shouldRevoke) {
+                    setTimeout(() => { try { URL.revokeObjectURL(href); } catch (e) {} }, 4000);
+                }
+                resolve();
+            };
+            if (canvasEl.toBlob) {
+                canvasEl.toBlob((blob) => {
+                    if (!blob) doDownload(canvasEl.toDataURL('image/png'), false);
+                    else doDownload(URL.createObjectURL(blob), true);
+                }, 'image/png');
+            } else {
+                doDownload(canvasEl.toDataURL('image/png'), false);
+            }
+        });
     }
 
     function initCardExporter() {
@@ -11819,16 +14802,11 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
 
         // Download Single/Current PNG
         if (cardDownloadPngBtn) {
-            cardDownloadPngBtn.addEventListener('click', () => {
+            cardDownloadPngBtn.addEventListener('click', async () => {
                 if (!cardRenderCanvas) return;
                 const tabName = (tabsData[activeTabId] ? tabsData[activeTabId].name : 'note').replace(/\.[^/.]+$/, "");
                 const partSuffix = cardTotalPages > 1 ? `-part-${currentCardPage + 1}-of-${cardTotalPages}` : '-card';
-                const link = document.createElement('a');
-                link.download = `quickpad-${tabName}${partSuffix}.png`;
-                link.href = cardRenderCanvas.toDataURL('image/png');
-                document.body.appendChild(link);
-                link.click();
-                document.body.removeChild(link);
+                await triggerCanvasPngDownload(cardRenderCanvas, `quickpad-${tabName}${partSuffix}.png`);
                 showToast(`📥 Card Part ${currentCardPage + 1} downloaded as PNG!`, 'success');
             });
         }
@@ -11836,107 +14814,527 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         // Download All PNG Cards (Splits into multiple files without cutoff)
         if (cardDownloadAllBtn) {
             cardDownloadAllBtn.addEventListener('click', async () => {
-                if (!cardRenderCanvas) return;
+                if (!cardRenderCanvas || isDownloadingAllCards) return;
                 const tabName = (tabsData[activeTabId] ? tabsData[activeTabId].name : 'note').replace(/\.[^/.]+$/, "");
 
                 if (cardTotalPages <= 1) {
-                    const link = document.createElement('a');
-                    link.download = `quickpad-${tabName}-card.png`;
-                    link.href = cardRenderCanvas.toDataURL('image/png');
-                    document.body.appendChild(link);
-                    link.click();
-                    document.body.removeChild(link);
+                    await triggerCanvasPngDownload(cardRenderCanvas, `quickpad-${tabName}-card.png`);
                     showToast("📥 Card downloaded as PNG!", 'success');
                     return;
                 }
 
-                showToast(`⏳ Generating all ${cardTotalPages} PNG card parts...`, 'info');
-                const exportCanvas = document.createElement('canvas');
-
-                for (let p = 0; p < cardTotalPages; p++) {
-                    renderCardToCanvas(exportCanvas, p);
-                    const dataUrl = exportCanvas.toDataURL('image/png');
-                    const link = document.createElement('a');
-                    link.download = `quickpad-${tabName}-part-${p + 1}-of-${cardTotalPages}.png`;
-                    link.href = dataUrl;
-                    document.body.appendChild(link);
-                    link.click();
-                    document.body.removeChild(link);
-                    await new Promise(res => setTimeout(res, 220));
+                isDownloadingAllCards = true;
+                cardDownloadAllBtn.disabled = true;
+                try {
+                    showToast(`⏳ Generating all ${cardTotalPages} PNG card parts...`, 'info');
+                    const exportCanvas = document.createElement('canvas');
+                    const total = cardTotalPages;
+                    for (let p = 0; p < total; p++) {
+                        renderCardToCanvas(exportCanvas, p);
+                        await triggerCanvasPngDownload(exportCanvas, `quickpad-${tabName}-part-${p + 1}-of-${total}.png`);
+                        await new Promise(res => setTimeout(res, 220));
+                    }
+                    showToast(`📥 All ${total} PNG card files downloaded!`, 'success');
+                } finally {
+                    isDownloadingAllCards = false;
+                    cardDownloadAllBtn.disabled = false;
                 }
-
-                showToast(`📥 All ${cardTotalPages} PNG card files downloaded!`, 'success');
             });
         }
 
         // Download Note as Plain Text (.txt) directly from Card Modal
         if (cardDownloadTxtBtn) {
             cardDownloadTxtBtn.addEventListener('click', () => {
-                if (glitchInterval) stopCipherGlitchAnimation();
                 const tab = tabsData[activeTabId] || { name: 'note.txt' };
-                const fname = tab.name.endsWith('.txt') ? tab.name : `${tab.name.replace(/\.[^/.]+$/, "")}.txt`;
-                if (editor) {
-                    downloadFile(fname, editor.value, 'text/plain');
+                if (tab.is_secret && !tab.secret_pass) {
+                    showToast("Unlock this secret tab before exporting.", "warning");
+                    return;
                 }
+                if (tab.name && tab.name.endsWith('.draw')) {
+                    showToast("Whiteboard (.draw) tabs cannot be exported as .txt — use PNG export.", "info");
+                    return;
+                }
+                if (glitchInterval) stopCipherGlitchAnimation();
+                const fname = tab.name.endsWith('.txt') ? tab.name : `${tab.name.replace(/\.[^/.]+$/, "")}.txt`;
+                if (editor) downloadFile(fname, editor.value, 'text/plain');
             });
         }
 
         // Download Note as Markdown (.md) directly from Card Modal
         if (cardDownloadMdBtn) {
             cardDownloadMdBtn.addEventListener('click', () => {
-                if (glitchInterval) stopCipherGlitchAnimation();
                 const tab = tabsData[activeTabId] || { name: 'note.md' };
-                const fname = tab.name.endsWith('.md') ? tab.name : `${tab.name.replace(/\.[^/.]+$/, "")}.md`;
-                if (editor) {
-                    downloadFile(fname, editor.value, 'text/markdown');
+                if (tab.is_secret && !tab.secret_pass) {
+                    showToast("Unlock this secret tab before exporting.", "warning");
+                    return;
                 }
+                if (tab.name && tab.name.endsWith('.draw')) {
+                    showToast("Whiteboard (.draw) tabs cannot be exported as .md — use PNG export.", "info");
+                    return;
+                }
+                if (glitchInterval) stopCipherGlitchAnimation();
+                const fname = tab.name.endsWith('.md') ? tab.name : `${tab.name.replace(/\.[^/.]+$/, "")}.md`;
+                if (editor) downloadFile(fname, editor.value, 'text/markdown');
             });
         }
 
-        // Copy Card Image to Clipboard
+        // Copy Card Image to Clipboard (Safari-safe synchronous ClipboardItem with Promise)
         if (cardCopyImgBtn) {
             cardCopyImgBtn.addEventListener('click', async () => {
                 if (!cardRenderCanvas) return;
-                cardRenderCanvas.toBlob(async (blob) => {
-                    try {
-                        if (!blob) throw new Error("Canvas export failed");
-                        await navigator.clipboard.write([
-                            new ClipboardItem({ 'image/png': blob })
-                        ]);
-                        const partMsg = cardTotalPages > 1 ? ` (Part ${currentCardPage + 1})` : '';
-                        showToast(`📋 Card image${partMsg} copied to clipboard!`, 'success');
-                    } catch(e) {
-                        showToast("Clipboard copy failed: " + e.message, 'error');
-                    }
-                });
+                if (!navigator.clipboard || typeof ClipboardItem === 'undefined') {
+                    showToast("Image clipboard copy isn't supported here — use Download PNG.", 'warning');
+                    return;
+                }
+                try {
+                    const blobPromise = new Promise((resolve, reject) => {
+                        cardRenderCanvas.toBlob((blob) => {
+                            if (blob) resolve(blob);
+                            else reject(new Error("Canvas export failed"));
+                        }, 'image/png');
+                    });
+                    await navigator.clipboard.write([
+                        new ClipboardItem({ 'image/png': blobPromise })
+                    ]);
+                    const partMsg = cardTotalPages > 1 ? ` (Part ${currentCardPage + 1})` : '';
+                    showToast(`📋 Card image${partMsg} copied to clipboard!`, 'success');
+                } catch (e) {
+                    showToast("Clipboard image copy blocked by browser — use Download PNG instead.", 'warning');
+                }
             });
         }
     }
 
-    // 5. Password-Protected One-Click Read-Only Sharing
+    // =========================================================================
+    // 5. 100% CLIENT-SIDE OFFLINE QR CODE GENERATOR (ISO/IEC 18004, Zero-Leak)
+    // =========================================================================
+    // Never sends URL hash keys to any third-party QR API; renders directly in browser RAM.
+    const QR_ECC_L_SPECS = [
+        null,
+        // [totalCw, ecPerBlock, g1Blocks, g1Data, g2Blocks, g2Data, alignPositions]
+        [26,  7, 1,  19, 0,   0, []],
+        [44, 10, 1,  34, 0,   0, [6, 18]],
+        [70, 15, 1,  55, 0,   0, [6, 22]],
+        [100, 20, 1,  80, 0,   0, [6, 26]],
+        [134, 26, 1, 108, 0,   0, [6, 30]],
+        [172, 18, 2,  68, 0,   0, [6, 34]],
+        [196, 20, 2,  78, 0,   0, [6, 22, 38]],
+        [242, 24, 2,  97, 0,   0, [6, 24, 42]],
+        [292, 30, 2, 116, 0,   0, [6, 26, 46]],
+        [346, 18, 2,  68, 2,  69, [6, 28, 50]],
+        [404, 20, 4,  81, 0,   0, [6, 30, 54]],
+        [466, 24, 2,  92, 2,  93, [6, 32, 58]],
+        [532, 26, 4, 107, 0,   0, [6, 34, 62]],
+        [581, 30, 3, 115, 1, 116, [6, 26, 46, 66]]
+    ];
+
+    function qrGfMul(a, b) {
+        let p = 0;
+        for (let i = 0; i < 8; i++) {
+            if (b & 1) p ^= a;
+            const hi = a & 0x80;
+            a = (a << 1) & 0xFF;
+            if (hi) a ^= 0x1D;
+            b >>>= 1;
+        }
+        return p;
+    }
+
+    function qrRsRemainder(data, ecLen) {
+        // Generator polynomial product_{i=0..ecLen-1}(x - alpha^i)
+        let gen = [1];
+        let root = 1;
+        for (let i = 0; i < ecLen; i++) {
+            const next = new Array(gen.length + 1).fill(0);
+            for (let j = 0; j < gen.length; j++) {
+                next[j] ^= gen[j];
+                next[j + 1] ^= qrGfMul(gen[j], root);
+            }
+            gen = next;
+            root = qrGfMul(root, 2);
+        }
+        const rem = new Uint8Array(ecLen);
+        for (let i = 0; i < data.length; i++) {
+            const factor = data[i] ^ rem[0];
+            for (let j = 0; j < ecLen - 1; j++) rem[j] = rem[j + 1];
+            rem[ecLen - 1] = 0;
+            if (factor !== 0) {
+                for (let j = 0; j < ecLen; j++) {
+                    rem[j] ^= qrGfMul(gen[j + 1], factor);
+                }
+            }
+        }
+        return rem;
+    }
+
+    function generateQrMatrix(text) {
+        const bytes = new TextEncoder().encode(String(text || ''));
+        let version = 0;
+        for (let v = 1; v < QR_ECC_L_SPECS.length; v++) {
+            const s = QR_ECC_L_SPECS[v];
+            const dataCap = s[2] * s[3] + s[4] * s[5];
+            const countBits = v < 10 ? 8 : 16;
+            const neededBits = 4 + countBits + bytes.length * 8;
+            if (Math.ceil(neededBits / 8) <= dataCap) {
+                version = v;
+                break;
+            }
+        }
+        if (version === 0) return null;
+
+        const spec = QR_ECC_L_SPECS[version];
+        const ecPerBlock = spec[1];
+        const g1Blocks = spec[2], g1Data = spec[3];
+        const g2Blocks = spec[4], g2Data = spec[5];
+        const alignCoords = spec[6];
+        const totalDataCw = g1Blocks * g1Data + g2Blocks * g2Data;
+
+        // 1. Encode data bitstream (Byte mode 0100)
+        const bits = [];
+        const pushBits = (val, len) => {
+            for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1);
+        };
+        pushBits(0b0100, 4);
+        pushBits(bytes.length, version < 10 ? 8 : 16);
+        for (let i = 0; i < bytes.length; i++) pushBits(bytes[i], 8);
+        const capBits = totalDataCw * 8;
+        const termLen = Math.min(4, capBits - bits.length);
+        for (let i = 0; i < termLen; i++) bits.push(0);
+        while (bits.length % 8 !== 0) bits.push(0);
+        const dataCw = [];
+        for (let i = 0; i < bits.length; i += 8) {
+            let b = 0;
+            for (let k = 0; k < 8; k++) b = (b << 1) | bits[i + k];
+            dataCw.push(b);
+        }
+        let padToggle = 0;
+        while (dataCw.length < totalDataCw) {
+            dataCw.push(padToggle === 0 ? 0xEC : 0x11);
+            padToggle ^= 1;
+        }
+
+        // 2. Split into RS blocks & interleave
+        const dataBlocks = [];
+        const ecBlocks = [];
+        let offset = 0;
+        for (let b = 0; b < g1Blocks; b++) {
+            const blk = dataCw.slice(offset, offset + g1Data);
+            offset += g1Data;
+            dataBlocks.push(blk);
+            ecBlocks.push(qrRsRemainder(blk, ecPerBlock));
+        }
+        for (let b = 0; b < g2Blocks; b++) {
+            const blk = dataCw.slice(offset, offset + g2Data);
+            offset += g2Data;
+            dataBlocks.push(blk);
+            ecBlocks.push(qrRsRemainder(blk, ecPerBlock));
+        }
+
+        const interleaved = [];
+        const maxDataLen = Math.max(g1Data, g2Data);
+        for (let i = 0; i < maxDataLen; i++) {
+            for (let b = 0; b < dataBlocks.length; b++) {
+                if (i < dataBlocks[b].length) interleaved.push(dataBlocks[b][i]);
+            }
+        }
+        for (let i = 0; i < ecPerBlock; i++) {
+            for (let b = 0; b < ecBlocks.length; b++) {
+                interleaved.push(ecBlocks[b][i]);
+            }
+        }
+
+        // 3. Place function patterns
+        const size = version * 4 + 17;
+        const modules = Array.from({ length: size }, () => new Uint8Array(size));
+        const isFunc = Array.from({ length: size }, () => new Uint8Array(size));
+
+        const setFunc = (r, c, dark) => {
+            if (r < 0 || r >= size || c < 0 || c >= size) return;
+            modules[r][c] = dark ? 1 : 0;
+            isFunc[r][c] = 1;
+        };
+
+        const placeFinder = (tr, tc) => {
+            for (let dr = -1; dr <= 7; dr++) {
+                for (let dc = -1; dc <= 7; dc++) {
+                    const r = tr + dr, c = tc + dc;
+                    if (r < 0 || r >= size || c < 0 || c >= size) continue;
+                    const inOuter = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6;
+                    const isBorder = dr === 0 || dr === 6 || dc === 0 || dc === 6;
+                    const isCore = dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4;
+                    setFunc(r, c, inOuter && (isBorder || isCore));
+                }
+            }
+        };
+        placeFinder(0, 0);
+        placeFinder(0, size - 7);
+        placeFinder(size - 7, 0);
+
+        // Timing patterns
+        for (let i = 8; i < size - 8; i++) {
+            const dark = (i % 2 === 0);
+            if (!isFunc[6][i]) setFunc(6, i, dark);
+            if (!isFunc[i][6]) setFunc(i, 6, dark);
+        }
+
+        // Alignment patterns (skip only the 3 corners occupied by finder patterns; timing line overlaps are intentional per ISO/IEC 18004)
+        for (let i = 0; i < alignCoords.length; i++) {
+            for (let j = 0; j < alignCoords.length; j++) {
+                const isCorner = (i === 0 && j === 0) ||
+                    (i === 0 && j === alignCoords.length - 1) ||
+                    (i === alignCoords.length - 1 && j === 0);
+                if (isCorner) continue;
+                const ar = alignCoords[i], ac = alignCoords[j];
+                for (let dr = -2; dr <= 2; dr++) {
+                    for (let dc = -2; dc <= 2; dc++) {
+                        const dist = Math.max(Math.abs(dr), Math.abs(dc));
+                        setFunc(ar + dr, ac + dc, dist !== 1);
+                    }
+                }
+            }
+        }
+
+        // Reserve format info + dark module
+        for (let i = 0; i <= 8; i++) {
+            if (i !== 6) {
+                setFunc(8, i, false);
+                setFunc(i, 8, false);
+            }
+        }
+        for (let i = 0; i < 8; i++) {
+            setFunc(8, size - 1 - i, false);
+            setFunc(size - 1 - i, 8, false);
+        }
+        setFunc(size - 8, 8, true);
+
+        // Version info (v >= 7)
+        if (version >= 7) {
+            let rem = version;
+            for (let i = 0; i < 12; i++) {
+                rem = (rem << 1) ^ ((rem >>> 11) * 0x1F25);
+            }
+            const verBits = (version << 12) | rem;
+            for (let i = 0; i < 18; i++) {
+                const bit = ((verBits >>> i) & 1) === 1;
+                const a = size - 11 + (i % 3);
+                const b = Math.floor(i / 3);
+                setFunc(b, a, bit);
+                setFunc(a, b, bit);
+            }
+        }
+
+        // 4. Zig-zag place codewords
+        let bitIdx = 0;
+        const totalBits = interleaved.length * 8;
+        for (let right = size - 1; right >= 1; right -= 2) {
+            if (right === 6) right = 5;
+            const upward = (((size - 1 - right) >> 1) & 1) === 0;
+            for (let step = 0; step < size; step++) {
+                const r = upward ? (size - 1 - step) : step;
+                for (let colOff = 0; colOff < 2; colOff++) {
+                    const c = right - colOff;
+                    if (!isFunc[r][c]) {
+                        let bit = 0;
+                        if (bitIdx < totalBits) {
+                            bit = (interleaved[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1;
+                            bitIdx++;
+                        }
+                        modules[r][c] = bit;
+                    }
+                }
+            }
+        }
+
+        // 5. Choose lowest-penalty mask (0..7)
+        const writeFormatBits = (grid, maskIdx) => {
+            const data5 = (0b01 << 3) | maskIdx; // ECC Level L = 01
+            let rem = data5;
+            for (let i = 0; i < 10; i++) {
+                rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+            }
+            const fmt = ((data5 << 10) | rem) ^ 0x5412;
+            for (let i = 0; i <= 5; i++) grid[8][i] = (fmt >>> (14 - i)) & 1;
+            grid[8][7] = (fmt >>> 8) & 1;
+            grid[8][8] = (fmt >>> 7) & 1;
+            grid[7][8] = (fmt >>> 6) & 1;
+            for (let i = 9; i < 15; i++) grid[14 - i][8] = (fmt >>> (14 - i)) & 1;
+            for (let i = 0; i < 8; i++) grid[8][size - 1 - i] = (fmt >>> i) & 1;
+            for (let i = 0; i < 7; i++) grid[size - 7 + i][8] = (fmt >>> (8 + i)) & 1;
+        };
+
+        const maskCondition = (m, r, c) => {
+            switch (m) {
+                case 0: return ((r + c) & 1) === 0;
+                case 1: return (r & 1) === 0;
+                case 2: return (c % 3) === 0;
+                case 3: return ((r + c) % 3) === 0;
+                case 4: return (((r >> 1) + Math.floor(c / 3)) & 1) === 0;
+                case 5: return (((r * c) & 1) + ((r * c) % 3)) === 0;
+                case 6: return ((((r * c) & 1) + ((r * c) % 3)) & 1) === 0;
+                default: return ((((r + c) & 1) + ((r * c) % 3)) & 1) === 0;
+            }
+        };
+
+        const scorePenalty = (grid) => {
+            let penalty = 0;
+            let darkCount = 0;
+            for (let r = 0; r < size; r++) {
+                let runColor = grid[r][0], runLen = 1;
+                if (runColor) darkCount++;
+                for (let c = 1; c < size; c++) {
+                    if (grid[r][c]) darkCount++;
+                    if (grid[r][c] === runColor) {
+                        runLen++;
+                    } else {
+                        if (runLen >= 5) penalty += 3 + (runLen - 5);
+                        runColor = grid[r][c];
+                        runLen = 1;
+                    }
+                }
+                if (runLen >= 5) penalty += 3 + (runLen - 5);
+            }
+            for (let c = 0; c < size; c++) {
+                let runColor = grid[0][c], runLen = 1;
+                for (let r = 1; r < size; r++) {
+                    if (grid[r][c] === runColor) {
+                        runLen++;
+                    } else {
+                        if (runLen >= 5) penalty += 3 + (runLen - 5);
+                        runColor = grid[r][c];
+                        runLen = 1;
+                    }
+                }
+                if (runLen >= 5) penalty += 3 + (runLen - 5);
+            }
+            for (let r = 0; r < size - 1; r++) {
+                for (let c = 0; c < size - 1; c++) {
+                    const v = grid[r][c];
+                    if (v === grid[r][c + 1] && v === grid[r + 1][c] && v === grid[r + 1][c + 1]) {
+                        penalty += 3;
+                    }
+                }
+            }
+            const k = Math.floor(Math.abs(darkCount * 20 - size * size * 10) / (size * size));
+            penalty += k * 10;
+            return penalty;
+        };
+
+        let bestGrid = null;
+        let bestPenalty = Infinity;
+        for (let m = 0; m < 8; m++) {
+            const candidate = modules.map((row, r) => {
+                const copy = new Uint8Array(row);
+                for (let c = 0; c < size; c++) {
+                    if (!isFunc[r][c] && maskCondition(m, r, c)) {
+                        copy[c] ^= 1;
+                    }
+                }
+                return copy;
+            });
+            writeFormatBits(candidate, m);
+            const p = scorePenalty(candidate);
+            if (p < bestPenalty) {
+                bestPenalty = p;
+                bestGrid = candidate;
+            }
+        }
+        return bestGrid;
+    }
+
+    function renderQrToDataUrl(text, pixelSize = 260, fg = '#050811', bg = '#ffffff') {
+        const matrix = generateQrMatrix(text);
+        if (!matrix) return null;
+        const n = matrix.length;
+        const quiet = 4;
+        const totalModules = n + quiet * 2;
+        const cell = Math.max(2, Math.floor(pixelSize / totalModules));
+        const canvasSize = cell * totalModules;
+
+        const canvas = document.createElement('canvas');
+        canvas.width = canvasSize;
+        canvas.height = canvasSize;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, canvasSize, canvasSize);
+        ctx.fillStyle = fg;
+        for (let r = 0; r < n; r++) {
+            for (let c = 0; c < n; c++) {
+                if (matrix[r][c]) {
+                    ctx.fillRect((c + quiet) * cell, (r + quiet) * cell, cell, cell);
+                }
+            }
+        }
+        return canvas.toDataURL('image/png');
+    }
+
+    // 6. Password-Protected One-Click Read-Only Sharing & Offline Zero-Knowledge QR
     const sharePassCheckbox = document.getElementById('share-pass-checkbox');
     const sharePassContainer = document.getElementById('share-pass-container');
     const sharePassInput = document.getElementById('share-pass-input');
     const sharePassGenBtn = document.getElementById('share-pass-gen-btn');
+    const shareEditGroup = document.getElementById('share-edit-group');
 
-    function updateShareLinks() {
+    let shareLinkSeq = 0;
+    async function updateShareLinks() {
+        const seq = ++shareLinkSeq;
+        const appBase = getAppBaseUrl();
         let baseToken = currentToken;
         if (urlKey) baseToken += '_' + urlKey;
-        const fullEditUrl = window.location.origin + window.location.pathname + '#' + baseToken;
-        let fullViewUrl = window.location.origin + window.location.pathname + '?view=' + currentToken + (urlKey ? '#' + urlKey : '');
+        const fullEditUrl = `${appBase}#${baseToken}`;
+        let fullViewUrl = `${appBase}?view=${encodeURIComponent(currentToken)}${urlKey ? '#' + urlKey : ''}`;
 
-        if (sharePassCheckbox && sharePassCheckbox.checked && sharePassInput && sharePassInput.value.trim()) {
-            const pass = sharePassInput.value.trim();
-            if (typeof CryptoJS !== 'undefined') {
-                const encKey = CryptoJS.AES.encrypt(urlKey || '', pass).toString();
-                fullViewUrl = window.location.origin + window.location.pathname + '?view=' + currentToken + '&protected=1#' + encodeURIComponent(encKey);
+        if (shareEditGroup) {
+            shareEditGroup.classList.toggle('hidden', isReadOnly);
+        }
+
+        if (sharePassCheckbox && sharePassCheckbox.checked) {
+            const pass = sharePassInput ? sharePassInput.value.trim() : '';
+            const keyToProtect = urlKey || vaultPassword || '';
+            if (!pass || !keyToProtect || !QP) {
+                // Fail closed: never silently emit an unprotected Read-Only link.
+                fullViewUrl = '';
+                if (shareViewLink) {
+                    shareViewLink.placeholder = !QP
+                        ? 'Encryption engine unavailable'
+                        : 'Enter a passcode above to generate protected link';
+                }
+            } else {
+                // Fail closed while PBKDF2 derives so a fast Copy click can never copy an unprotected link.
+                if (shareViewLink) {
+                    shareViewLink.value = '';
+                    shareViewLink.placeholder = 'Encrypting protected link...';
+                }
+                // PBKDF2-SHA256 (600k) + AES-256-CBC + HMAC, versioned envelope.
+                let encKey = '';
+                try {
+                    encKey = await QP.sealPass(keyToProtect, pass, QP.stableSalt('share|' + (currentToken || 'local')));
+                } catch (e) { encKey = ''; }
+                if (seq !== shareLinkSeq) return;
+                if (!encKey) {
+                    fullViewUrl = '';
+                    if (shareViewLink) shareViewLink.placeholder = 'Could not encrypt the link — try a different passcode';
+                } else {
+                    fullViewUrl = `${appBase}?view=${encodeURIComponent(currentToken)}&protected=1#${encodeURIComponent(encKey)}`;
+                }
             }
         }
 
-        if (shareEditLink) shareEditLink.value = fullEditUrl;
+        if (seq !== shareLinkSeq) return;
+
+        if (shareEditLink) shareEditLink.value = isReadOnly ? '' : fullEditUrl;
         if (shareViewLink) shareViewLink.value = fullViewUrl;
+
         if (shareQrImg) {
-            shareQrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(fullEditUrl)}&color=00fff9&bgcolor=000000`;
+            const qrTargetUrl = isReadOnly ? fullViewUrl : fullEditUrl;
+            const qrDataUrl = qrTargetUrl ? renderQrToDataUrl(qrTargetUrl, 260, '#050811', '#ffffff') : null;
+            if (qrDataUrl) {
+                shareQrImg.src = qrDataUrl;
+                shareQrImg.alt = isReadOnly ? 'Offline Read-Only Workspace QR Code' : 'Offline Full-Access Workspace QR Code';
+                shareQrImg.style.display = '';
+            } else {
+                shareQrImg.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+                shareQrImg.alt = 'QR unavailable (enter passcode or shorten URL)';
+            }
         }
     }
 
@@ -11947,7 +15345,7 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
             if (sharePassCheckbox.checked) {
                 if (sharePassContainer) sharePassContainer.classList.remove('hidden');
                 if (sharePassInput && !sharePassInput.value) {
-                    sharePassInput.value = Math.random().toString(36).substring(2, 8);
+                    sharePassInput.value = generateCryptoRandom(12);
                 }
             } else {
                 if (sharePassContainer) sharePassContainer.classList.add('hidden');
@@ -11956,13 +15354,18 @@ ${ciphertext.substring(0, 200)}${ciphertext.length > 200 ? '...' : ''}
         });
 
         if (sharePassInput) {
-            sharePassInput.addEventListener('input', updateShareLinks);
+            // PBKDF2 is deliberately expensive, so debounce while the passcode is being typed.
+            let sharePassDebounce = null;
+            sharePassInput.addEventListener('input', () => {
+                clearTimeout(sharePassDebounce);
+                sharePassDebounce = setTimeout(updateShareLinks, 350);
+            });
         }
 
         if (sharePassGenBtn) {
             sharePassGenBtn.addEventListener('click', () => {
                 if (sharePassInput) {
-                    sharePassInput.value = Math.random().toString(36).substring(2, 8);
+                    sharePassInput.value = generateCryptoRandom(12);
                     updateShareLinks();
                 }
             });

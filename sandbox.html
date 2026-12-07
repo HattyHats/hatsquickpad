@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<!-- This document is loaded inside <iframe sandbox="allow-scripts">, so it has an
+     opaque origin: it cannot touch the app's DOM, storage, keys or Firestore.
+     It runs its own policy so the app itself can keep script-src 'self'. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'">
+<style>
+  html, body { margin: 0; padding: 0; background: #0b0f19; color: #e2e8f0; }
+  body { padding: 12px; }
+</style>
+</head>
+<body>
+<script>
+(function () {
+  'use strict';
+  var sent = 0;
+  var LIMIT = 150;
+
+  function fmt(value) {
+    if (typeof value === 'object' && value !== null) {
+      try { return JSON.stringify(value, null, 2); } catch (e) { return String(value); }
+    }
+    return String(value);
+  }
+
+  function send(level, args) {
+    try {
+      if (sent >= LIMIT) {
+        if (sent === LIMIT) {
+          sent++;
+          parent.postMessage({ type: 'qp-console', level: 'warn', text: '[Console output capped at 150 messages per run]' }, '*');
+        }
+        return;
+      }
+      sent++;
+      parent.postMessage({ type: 'qp-console', level: level, text: args.map(fmt).join(' ') }, '*');
+    } catch (e) {}
+  }
+
+  console.log = function () { send('log', Array.prototype.slice.call(arguments)); };
+  console.info = function () { send('info', Array.prototype.slice.call(arguments)); };
+  console.warn = function () { send('warn', Array.prototype.slice.call(arguments)); };
+  console.error = function () { send('error', Array.prototype.slice.call(arguments)); };
+  window.onerror = function (msg, url, line) { send('error', ['[Line ' + line + '] ' + msg]); return true; };
+  window.onunhandledrejection = function (ev) {
+    send('error', ['Unhandled Promise Rejection:', ev && ev.reason ? fmt(ev.reason) : 'Unknown']);
+  };
+
+  var started = false;
+
+  window.addEventListener('message', function (event) {
+    // Defence in depth: only the embedding document may drive this runner, and
+    // only while it is actually embedded. Opening sandbox.html directly, or
+    // posting to it from a popup, does nothing. Cross-origin framing is blocked
+    // by the X-Frame-Options / frame-ancestors header on this path.
+    if (window.parent === window) return;
+    if (event.source !== window.parent) return;
+    // The sandboxed document has an opaque origin (self.origin === 'null') but
+    // location.origin still names the URL origin, so this rejects a framer on
+    // any other origin even on hosts that cannot send X-Frame-Options.
+    // A sandboxed iframe always reports an opaque origin; on file:// that is
+    // 'null' while location.origin is not, so allow it only for local files.
+    if (event.origin !== location.origin && !(location.protocol === 'file:' && event.origin === 'null')) return;
+    var data = event.data;
+    if (!data || !data.qpType || started) return;
+
+    if (data.qpType === 'js') {
+      started = true;
+      try {
+        var result = (0, eval)(String(data.code || ''));
+        if (result !== undefined) send('return', ['=>', result]);
+      } catch (err) {
+        send('error', [err && err.stack ? err.stack : String(err)]);
+      }
+    } else if (data.qpType === 'html') {
+      started = true;
+      try {
+        document.open();
+        document.write(String(data.html || ''));
+        document.close();
+      } catch (e) {
+        send('error', [String(e)]);
+      }
+    }
+  });
+
+  parent.postMessage({ qpType: 'ready' }, '*');
+})();
+</script>
+</body>
+</html>

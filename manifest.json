@@ -1,17 +1,37 @@
 {
+  "id": "./",
   "name": "QuickPad",
   "short_name": "QuickPad",
   "start_url": "./",
+  "scope": "./",
   "display": "standalone",
-  "background_color": "#0a0f1d",
-  "theme_color": "#0a0f1d",
-  "description": "A serverless, real-time scratchpad.",
+  "background_color": "#0b0f19",
+  "theme_color": "#0b0f19",
+  "description": "A zero-knowledge, serverless, real-time encrypted scratchpad.",
   "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
     {
       "src": "icon.png",
       "sizes": "1024x1024",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     }
   ]
 }
