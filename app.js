@@ -624,6 +624,33 @@
     function isTypingInTab(tid) {
         return isTyping && (typingTabId === tid);
     }
+
+    // Short content fingerprint. Only used to recognise a body again, never as
+    // encryption or as a uniqueness guarantee.
+    function contentFingerprint(text) {
+        const str = text || '';
+        let hash = 0x811c9dc5;
+        for (let i = 0; i < str.length; i++) {
+            hash ^= str.charCodeAt(i);
+            hash = Math.imul(hash, 0x01000193);
+        }
+        return str.length.toString(36) + ':' + (hash >>> 0).toString(36);
+    }
+
+    // True when a cloud body is an echo of an older save from this device.
+    // Such a body must never replace newer local text or revive deleted text.
+    function isStaleSelfEchoBody(content, localContent, isSelfWriterFlag, isInitialLoadFlag, sentKeys) {
+        return !!isSelfWriterFlag && !isInitialLoadFlag && content !== localContent &&
+            Array.isArray(sentKeys) && sentKeys.includes(contentFingerprint(content));
+    }
+
+    function rememberSentBody(tid, text) {
+        if (!tid) return;
+        const key = contentFingerprint(text);
+        const recent = lastSentBodyKeys[tid] || (lastSentBodyKeys[tid] = []);
+        if (recent[recent.length - 1] !== key) recent.push(key);
+        while (recent.length > 8) recent.shift();
+    }
     let activeTabId = 'main';
     let tabsData = { 'main': { name: 'main.txt', content: '', is_encrypted: false } };
     let tabOrder = ['main'];
@@ -637,6 +664,13 @@
     // Unlike lastSyncedServerTabs this is not advanced by our own saves, so a
     // simultaneous remote edit still has the pre-edit base to merge against.
     let lastRemoteTabs = {};
+    // Fingerprint of the last (base, remote) pair merged into each tab.
+    // Firestore can deliver the same snapshot again (cursor heartbeats rewrite
+    // the document); merging it twice pasted the same words again and again.
+    let lastMergedRemoteKeys = {};
+    // Fingerprints of the last note bodies this device sent to the cloud. A late
+    // echo of an older save must never overwrite or revive newer local text.
+    let lastSentBodyKeys = {};
     // Last locked-tab manifest observed from the cloud. It lets a fresh client
     // enforce a lock even when a stale writer uploads a plaintext payload.
     let lastLockManifest = {};
@@ -5255,131 +5289,105 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         };
     }
 
+    // Three-way merge for one note body. Each remote change is added once at
+    // the base position translated into the local text. The function never
+    // concatenates two whole documents; the caller remembers each
+    // (base, remote) pair so the same snapshot cannot be applied twice.
     function mergeConcurrentEdits(base, local, remote, localCursor = 0) {
         base = base || '';
         local = local || '';
         remote = remote || '';
         localCursor = typeof localCursor === 'number' ? localCursor : 0;
+        const done = (text, cursor = localCursor) => ({
+            text,
+            cursor: Math.max(0, Math.min(cursor, text.length))
+        });
 
-        if (base === local) return { text: remote, cursor: Math.min(localCursor, remote.length) };
-        if (base === remote) return { text: local, cursor: Math.min(localCursor, local.length) };
-        if (local === remote) return { text: local, cursor: Math.min(localCursor, local.length) };
+        if (base === local) return done(remote);
+        if (base === remote) return done(local);
+        if (local === remote) return done(local);
 
-        if (!base) {
-            if (local.includes(remote)) return { text: local, cursor: Math.min(localCursor, local.length) };
-            if (remote.includes(local)) return { text: remote, cursor: Math.min(localCursor, remote.length) };
-        }
+        // One side already holds the other: take the superset.
+        if (local.includes(remote)) return done(local);
+        if (remote.includes(local)) return done(remote);
 
         const cLocal = computeChange(base, local);
         const cRemote = computeChange(base, remote);
+        if (!cLocal) return done(remote);
+        if (!cRemote) return done(local);
 
-        if (!cLocal) return { text: remote, cursor: Math.min(localCursor, remote.length) };
-        if (!cRemote) return { text: local, cursor: Math.min(localCursor, local.length) };
+        const ins = cRemote.insertedText;
+        const removed = base.substr(cRemote.start, cRemote.delCount);
 
-        // Idempotence for concurrent insertions: if one side's insertion is
-        // already present in the other document, the other document is the
-        // superset. Without this, repeated snapshots append the same text forever.
-        if (cLocal.delCount === 0 && cRemote.delCount === 0) {
-            const li = cLocal.insertedText, ri = cRemote.insertedText;
-            if (li && ri && remote.includes(li) && !local.includes(ri)) {
-                return { text: remote, cursor: Math.min(localCursor, remote.length) };
-            }
-            if (li && ri && local.includes(ri) && !remote.includes(li)) {
-                return { text: local, cursor: Math.min(localCursor, local.length) };
-            }
-        }
-
-        // Case 0: Concurrent appends at end of document — deterministic lexicographic order so all peers converge identically!
-        if (cLocal.start >= base.length && cRemote.start >= base.length && cLocal.delCount === 0 && cRemote.delCount === 0) {
-            const first = cLocal.insertedText <= cRemote.insertedText ? cLocal.insertedText : cRemote.insertedText;
-            const second = cLocal.insertedText <= cRemote.insertedText ? cRemote.insertedText : cLocal.insertedText;
-            const sep = (base.endsWith('\n') || first.endsWith('\n') || second.startsWith('\n')) ? '' : '\n';
-            const merged = base + first + sep + second;
-            const localWasFirst = (first === cLocal.insertedText);
-            const newCursor = localWasFirst
-                ? Math.min(localCursor, base.length + first.length)
-                : Math.min(localCursor + first.length + sep.length, merged.length);
-            return { text: merged, cursor: Math.max(0, newCursor) };
-        }
-
-        // Pure concurrent insertions at the exact same offset — deterministic lexicographic tie-breaker
-        if (cRemote.start === cLocal.start && cRemote.delCount === 0 && cLocal.delCount === 0) {
-            const first = cLocal.insertedText <= cRemote.insertedText ? cLocal.insertedText : cRemote.insertedText;
-            const second = cLocal.insertedText <= cRemote.insertedText ? cRemote.insertedText : cLocal.insertedText;
-            const merged = base.substring(0, cLocal.start) + first + second + base.substring(cLocal.start);
-            const localWasFirst = (first === cLocal.insertedText);
-            const newCursor = localWasFirst ? localCursor : (localCursor + first.length);
-            return { text: merged, cursor: Math.max(0, Math.min(newCursor, merged.length)) };
-        }
-
-        // Case 1: Remote change is strictly after local change
-        if (cRemote.start >= cLocal.start + cLocal.delCount) {
-            const localDelta = cLocal.insertedText.length - cLocal.delCount;
-            const adjustedRemoteStart = cRemote.start + localDelta;
-            const targetEnd = Math.min(adjustedRemoteStart + cRemote.delCount, local.length);
-
-            const merged = local.substring(0, adjustedRemoteStart) +
-                           cRemote.insertedText +
-                           local.substring(targetEnd);
-
-            let newCursor = localCursor;
-            if (localCursor >= targetEnd) {
-                newCursor += (cRemote.insertedText.length - cRemote.delCount);
-            } else if (localCursor > adjustedRemoteStart) {
-                newCursor = adjustedRemoteStart + cRemote.insertedText.length;
-            }
-            return { text: merged, cursor: Math.max(0, Math.min(newCursor, merged.length)) };
-        }
-
-        // Case 2: Remote change is strictly before local change
-        if (cRemote.start + cRemote.delCount <= cLocal.start) {
-            const remoteDelta = cRemote.insertedText.length - cRemote.delCount;
-            const targetEnd = Math.min(cRemote.start + cRemote.delCount, local.length);
-
-            const merged = local.substring(0, cRemote.start) +
-                           cRemote.insertedText +
-                           local.substring(targetEnd);
-
-            let newCursor = localCursor;
-            if (localCursor >= targetEnd) {
-                newCursor += remoteDelta;
-            } else if (localCursor > cRemote.start) {
-                newCursor = cRemote.start + cRemote.insertedText.length;
-            }
-            return { text: merged, cursor: Math.max(0, Math.min(newCursor, merged.length)) };
-        }
-
-        // Overlapping / multi-hunk edits: deterministic line-level merge (prevents exponential document duplication!)
-        const baseLines = base.split('\n');
-        const localLines = local.split('\n');
-        const remoteLines = remote.split('\n');
-        const maxLines = Math.max(baseLines.length, localLines.length, remoteLines.length);
-        const outLines = [];
-        for (let i = 0; i < maxLines; i++) {
-            const bL = i < baseLines.length ? baseLines[i] : undefined;
-            const lL = i < localLines.length ? localLines[i] : undefined;
-            const rL = i < remoteLines.length ? remoteLines[i] : undefined;
-            if (lL === rL) {
-                if (lL !== undefined) outLines.push(lL);
-            } else if (lL === bL) {
-                if (rL !== undefined) outLines.push(rL);
-            } else if (rL === bL) {
-                if (lL !== undefined) outLines.push(lL);
-            } else {
-                // Both modified the exact same line — pick deterministically without duplicating entire doc
-                const a = lL !== undefined ? lL : '';
-                const b = rL !== undefined ? rL : '';
-                if (a && b && a !== b) {
-                    if (a.includes(b)) outLines.push(a);
-                    else if (b.includes(a)) outLines.push(b);
-                    else outLines.push(a <= b ? a : b);
-                } else {
-                    outLines.push(a || b);
+        // Remote change is an insertion only. Find its place in the local text
+        // and add it once, even when the local edit covers the insertion point.
+        if (cRemote.delCount === 0) {
+            if (!ins) return done(local);
+            let p;
+            if (cLocal.delCount === 0) {
+                if (cLocal.start === cRemote.start) {
+                    if (cLocal.insertedText === ins) return done(local);
+                    if (cLocal.insertedText.includes(ins)) return done(local);
+                    if (ins.includes(cLocal.insertedText)) return done(remote);
+                    const first = cLocal.insertedText <= ins ? cLocal.insertedText : ins;
+                    const second = cLocal.insertedText <= ins ? ins : cLocal.insertedText;
+                    const merged = base.slice(0, cLocal.start) + first + second + base.slice(cLocal.start);
+                    const cursor = localCursor + (first === cLocal.insertedText ? 0 : first.length);
+                    return done(merged, cursor);
                 }
+                p = cLocal.start < cRemote.start
+                    ? cRemote.start + cLocal.insertedText.length
+                    : cRemote.start;
+            } else if (cLocal.start + cLocal.delCount <= cRemote.start) {
+                // The local change is entirely before the insertion.
+                p = cRemote.start + cLocal.insertedText.length - cLocal.delCount;
+            } else if (cLocal.start >= cRemote.start) {
+                // The local change is entirely after the insertion.
+                p = cRemote.start;
+            } else {
+                // The local change replaced the insertion point. Keep the
+                // remote text at the start of that local replacement.
+                p = cLocal.start;
+            }
+            p = Math.max(0, Math.min(p, local.length));
+            if (local.slice(p, p + ins.length) === ins) return done(local);
+            const merged = local.slice(0, p) + ins + local.slice(p);
+            return done(merged, localCursor >= p ? localCursor + ins.length : localCursor);
+        }
+
+        // Remote change removes text. Delete only the exact base text, and only
+        // while it still sits where the base had it. Otherwise the local edit
+        // wins, so a stale snapshot cannot erase or repeat the note.
+        const localDelta = cLocal.insertedText.length - cLocal.delCount;
+        const before = cLocal.start + cLocal.delCount <= cRemote.start;
+        const after = cRemote.start + cRemote.delCount <= cLocal.start;
+        if (before || after) {
+            const p = before ? cRemote.start + localDelta : cRemote.start;
+            if (p >= 0 && p <= local.length && local.substr(p, removed.length) === removed) {
+                if (ins && local.slice(p, p + ins.length) === ins) return done(local);
+                const merged = local.slice(0, p) + ins + local.slice(p + removed.length);
+                const cursor = localCursor >= p + removed.length
+                    ? localCursor + ins.length - removed.length
+                    : localCursor;
+                return done(merged, cursor);
             }
         }
-        const merged = outLines.join('\n');
-        return { text: merged, cursor: Math.max(0, Math.min(localCursor, merged.length)) };
+        return done(local);
+    }
+
+    // Snapshot entry point: remembers each (base, remote) pair per tab, so the
+    // same cloud body is merged only once. Kept separate from the merge so the
+    // regression test can call the same guard the app uses.
+    function mergeRemoteSnapshot(tid, base, local, remote, localCursor, memo) {
+        const store = memo || {};
+        const mergeKey = contentFingerprint(base) + '|' + contentFingerprint(remote);
+        if (store[tid] === mergeKey) {
+            const text = local || '';
+            const cursor = typeof localCursor === 'number' ? localCursor : 0;
+            return { text, cursor: Math.max(0, Math.min(cursor, text.length)) };
+        }
+        store[tid] = mergeKey;
+        return mergeConcurrentEdits(base, local, remote, localCursor);
     }
 
     // --- Unified Zero-Trace Burn Teardown ---
@@ -5929,8 +5937,13 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
                                     const serverChanged = (normServer !== normLocal);
                                     const isOwnTabEcho = isSelfWriter && (lastSentByMeTabs[tid] !== undefined && content === lastSentByMeTabs[tid]);
+                                    // A late echo of an older save from this device must not
+                                    // overwrite newer local text (or revive deleted text).
+                                    const sentKeysForTab = lastSentBodyKeys[tid] || [];
+                                    const isStaleSelfEcho = isStaleSelfEchoBody(content, localContent, isSelfWriter, isInitialLoad, sentKeysForTab) ||
+                                        (isSelfWriter && !isInitialLoad && content !== localContent && isOwnTabEcho);
 
-                                    if (serverChanged && (!isOwnTabEcho || isInitialLoad)) {
+                                    if (serverChanged && !isStaleSelfEcho && (!isOwnTabEcho || isInitialLoad)) {
                                         tabsUpdated = true;
                                         if (data.last_writer !== myDeviceId) triggerTabRemoteActivity(tid);
                                         let finalContent = content;
@@ -5958,7 +5971,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                                 : ((tid === activeTabId) ? editor : ((multiNoteMode === 2 && multiPaneTabs.pane2 === tid) ? multiPane2Editor : null));
                                             const currentCursor = activeTextarea ? activeTextarea.selectionStart || 0 : 0;
 
-                                            const mergeResult = mergeConcurrentEdits(baseContent, localContent, content, currentCursor);
+                                            const mergeResult = mergeRemoteSnapshot(tid, baseContent, localContent, content, currentCursor, lastMergedRemoteKeys);
                                             finalContent = mergeResult.text;
                                             newCursorPos = mergeResult.cursor;
 
@@ -6049,6 +6062,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         delete tabsData[tid];
                                         delete lastSyncedServerTabs[tid];
                                         delete lastRemoteTabs[tid];
+                                        delete lastMergedRemoteKeys[tid];
+                                        delete lastSentBodyKeys[tid];
                                         delete lastSentByMeTabs[tid];
                                         clearTabRemoteActivity(tid);
                                         tabsUpdated = true;
@@ -8469,6 +8484,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             is_secret: !!tabsData[tid].is_secret
                         });
                         lastSentByMeTabs[tid] = tabsData[tid].content;
+                        rememberSentBody(tid, lastSentByMeTabs[tid]);
                     }
                 } else {
                     for (let tid of Array.from(dirtyTabIds)) {
@@ -8495,6 +8511,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 is_secret: !!tabsData[tid].is_secret
                             });
                             lastSentByMeTabs[tid] = tabsData[tid].content;
+                            rememberSentBody(tid, lastSentByMeTabs[tid]);
                         }
                     }
                 }
@@ -8559,6 +8576,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         is_secret: !!tabsData[tid].is_secret
                                     });
                                     lastSentByMeTabs[tid] = tabsData[tid].content;
+                                    rememberSentBody(tid, lastSentByMeTabs[tid]);
                                 }
                                 await awaitCloudWrite(db.collection("workspaces").doc(currentToken).set(fallbackPayload, { merge: true }), CLOUD_WRITE_TIMEOUT_MS);
                             } else {
