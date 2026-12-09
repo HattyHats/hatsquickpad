@@ -28,7 +28,7 @@
     <link rel="stylesheet" href="vendor/fonts.css">
     <link rel="stylesheet" href="vendor/katex/katex.min.css">
     <link rel="stylesheet" href="vendor/atom-one-dark.min.css">
-    <link rel="stylesheet" href="style.css?v=122">
+    <link rel="stylesheet" href="style.css?v=128">
 
     <!-- Every library is served from this origin; boot-vendor.js pins each one
          with subresource integrity over http(s) and loads them in order. -->
@@ -69,36 +69,14 @@
             <div id="privacy-inspector-btn" class="brand-badge" role="button" tabindex="0" title="QuickPad Zero-Knowledge Workspace • Click for Privacy Inspector">
                 <span class="brand-icon">⚡</span>
                 <span class="brand-title">QUICKPAD</span>
-                <span class="brand-ver-tag">v4.7</span>
+                <span class="brand-ver-tag">v4.8</span>
                 <span class="brand-shield" title="E2EE AES-256 Active • Zero-Knowledge Privacy Inspector">🛡️</span>
             </div>
 
-            <!-- Tabs Bar -->
-            <div id="tabs-bar">
-                <button id="tabs-scroll-left-btn" class="tab-scroll-btn hidden" type="button" title="Scroll Note Tabs Left">‹</button>
-                <div id="tabs-container"></div>
-                <button id="tabs-scroll-right-btn" class="tab-scroll-btn hidden" type="button" title="Scroll Note Tabs Right">›</button>
-                <div id="all-tabs-dropdown-group" class="dropdown-group all-tabs-dropdown-group" title="View & Switch All Note Tabs">
-                    <button id="all-tabs-btn" class="header-icon-btn all-tabs-btn" type="button" title="View All Note Tabs">
-                        <span class="all-tabs-icon">📑</span>
-                        <span id="all-tabs-count">1</span>
-                        <span class="all-tabs-caret">▾</span>
-                    </button>
-                    <div id="all-tabs-menu" class="dropdown-menu all-tabs-menu">
-                        <div class="menu-label" style="display:flex;justify-content:space-between;align-items:center;">
-                            <span>📑 All Note Tabs</span>
-                            <span id="all-tabs-menu-subtitle" style="font-size:0.68rem;color:var(--primary-color);font-weight:700;">1 note</span>
-                        </div>
-                        <div id="all-tabs-list" class="all-tabs-list"></div>
-                    </div>
-                </div>
-                <button id="add-tab-btn" class="header-icon-btn" title="Add New Tab (Alt+N)">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-                </button>
-                <button id="split-notes-btn" class="header-icon-btn" title="2 Notes Side-by-Side (Alt+2)">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="12" y1="3" x2="12" y2="21"></line></svg>
-                </button>
-            </div>
+            <button id="notes-home-btn" class="header-icon-btn notes-home-nav" type="button" title="All notes (Alt+G)" aria-label="All notes">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></svg>
+                <span class="notes-home-nav-label">Notes</span>
+            </button>
         </div>
 
         <!-- Right Action Bar -->
@@ -114,7 +92,7 @@
                         <span>📄 Download Text (.txt)</span>
                     </button>
                     <button id="export-json-btn" class="menu-action-btn">
-                        <span>📦 Backup All Tabs (.json)</span>
+                        <span>📦 Backup All Tabs (.json — Unencrypted)</span>
                     </button>
                     <button id="export-html-btn" class="menu-action-btn" style="color:var(--primary-color);">
                         <span>🔐 Export Encrypted HTML (.html)</span>
@@ -141,7 +119,7 @@
                     </button>
                     <div class="menu-divider"></div>
                     <button id="delete-tab-menu-btn" class="menu-action-btn" style="color:#ff4d6d;">
-                        <span>🗑️ Delete Current Tab</span>
+                        <span>🗑️ Delete Current Note</span>
                     </button>
                     <input type="file" id="note-image-file-input" accept="image/*" style="display:none;">
                 </div>
@@ -219,7 +197,7 @@
             </div>
 
             <!-- Direct Share Button -->
-            <button id="share-btn" class="btn primary-action share-btn" title="Share Workspace Links & QR">
+            <button id="share-btn" class="btn primary-action share-btn" title="Share Workspace Links & QR" aria-label="Share workspace">
                 <span class="btn-icon">🔗</span><span class="btn-text">Share</span>
             </button>
 
@@ -294,7 +272,7 @@
                 </div>
             </div>
 
-            <button id="new-btn" class="btn btn-new-pad" title="Create New Workspace">
+            <button id="new-btn" class="btn btn-new-pad" title="Create New Workspace" aria-label="Create new workspace">
                 <span class="btn-icon">✨</span><span class="btn-text">New</span>
             </button>
         </div>
@@ -332,7 +310,7 @@
                 <button type="button" class="multi-pane-btn" id="multi-pane-1-single-btn" title="Return to Single Note View (Alt+1)">1 Note</button>
             </div>
         </div>
-        <textarea id="editor" placeholder="Start typing... Everything auto-saves with zero-knowledge AES-256 encryption. (Type / for commands, drag & drop documents, or create .draw for whiteboard)" autofocus></textarea>
+        <textarea id="editor" aria-label="Note editor" placeholder="Start typing... Everything auto-saves with zero-knowledge AES-256 encryption. (Type / for commands, drag & drop documents, or create .draw for whiteboard)" autofocus></textarea>
         
         <!-- Floating Medium/Notion-Style Text Formatting Toolbar -->
         <div id="floating-format-bar" class="floating-format-bar hidden">
@@ -414,11 +392,11 @@
         <div id="locked-tab-overlay" class="locked-tab-overlay hidden">
             <div class="locked-tab-card">
                 <div class="locked-tab-icon">🔒</div>
-                <h3 id="locked-tab-title">Protected Tab</h3>
-                <p class="locked-tab-desc">This tab is a secure nested vault encrypted with a private password.</p>
+                <h3 id="locked-tab-title">Protected Note</h3>
+                <p class="locked-tab-desc">This note is a secure nested vault encrypted with a private password.</p>
                 <div class="locked-tab-form">
                     <input type="password" id="locked-tab-pass-input" placeholder="Enter password to unlock..." autocomplete="off">
-                    <button id="locked-tab-unlock-btn" class="btn primary-action">Unlock Tab</button>
+                    <button id="locked-tab-unlock-btn" class="btn primary-action">Unlock Note</button>
                 </div>
                 <div id="locked-tab-error" class="locked-tab-error hidden">Incorrect password. Please try again.</div>
             </div>
@@ -442,6 +420,28 @@
                 <div id="multi-pane-2-preview" class="multi-pane-preview markdown-body hidden"></div>
             </div>
         </div>
+
+        <!-- Notes Home: every note as a card. Pins, colors and labels are
+             encrypted with the note before any cloud write. -->
+        <section id="notes-home" class="notes-home hidden" aria-label="All notes">
+            <div class="notes-home-inner">
+                <div class="notes-home-top">
+                    <h2 class="notes-home-title"><span class="notes-home-dot"></span>Notes</h2>
+                    <span id="notes-home-count" class="notes-home-count">0 notes</span>
+                    <div class="notes-home-tools">
+                        <input id="notes-home-search" class="notes-home-search" type="search" placeholder="Search notes..." autocomplete="off" aria-label="Search notes">
+                        <button id="notes-home-new-btn" class="notes-home-new" type="button" title="Create a new note">＋ New note</button>
+                    </div>
+                </div>
+                <div id="notes-home-labels" class="notes-home-label-row" aria-label="Filter by label"></div>
+                <div id="notes-home-empty" class="notes-home-empty hidden">
+                    <div class="notes-home-empty-icon">🗒️</div>
+                    <p class="notes-home-empty-title">No notes here yet</p>
+                    <p class="notes-home-empty-text">Create a note to see it as a card.</p>
+                </div>
+                <div id="notes-home-groups"></div>
+            </div>
+        </section>
     </main>
 
     <!-- Sandboxed Live Code Runner Console Drawer -->
@@ -468,7 +468,7 @@
     <div id="live-hud" class="live-bottom-bar hidden">
         <div class="hud-left-section">
             <!-- User Profile Pill -->
-            <button id="profile-pill-btn" class="hud-profile-pill" title="Click to customize your profile name and avatar">
+            <button id="profile-pill-btn" class="hud-profile-pill" title="Click to customize your profile name and avatar" aria-label="Customize profile">
                 <span id="profile-avatar-display" class="profile-avatar-circle">👤</span>
                 <span id="profile-name-display" class="profile-name-text">Anon (You)</span>
             </button>
@@ -668,16 +668,16 @@
         <div class="modal-content modal-standard info-modal-content">
             <span id="close-info" class="close-btn" role="button" tabindex="0" aria-label="Close">&times;</span>
             <div class="text-center" style="margin-bottom: 20px;">
-                <div class="splash-badge" style="display:inline-block;margin-bottom:8px;">VERSION 4.7 PRO</div>
+                <div class="splash-badge" style="display:inline-block;margin-bottom:8px;">VERSION 4.8 PRO</div>
                 <h2 class="neon-text" style="font-size: 1.8rem; margin-bottom: 4px;">QuickPad</h2>
-                <p style="color: var(--primary-color); font-family: monospace; font-size: 0.85rem;">Zero-Knowledge Real-Time Scratchpad • v4.7 Pro</p>
+                <p style="color: var(--primary-color); font-family: monospace; font-size: 0.85rem;">Zero-Knowledge Real-Time Scratchpad • v4.8 Pro</p>
             </div>
             
             <p class="info-intro">QuickPad is a hyper-fast, serverless scratchpad that syncs instantly across your devices. Engineered for pure speed and absolute privacy: <strong>no accounts, no trackers, and no server-side plaintext storage</strong>. Open the link, type, and share.</p>
             
             <div class="feature-section-title">✨ Key Features &amp; Capabilities</div>
             <ul class="feature-list">
-                <li>🔒 <strong>Zero-Knowledge Architecture:</strong> AES-256 encryption keys are generated locally and stored exclusively in the URL hash (<code>#</code>). They never touch the server.</li>
+                <li>🔒 <strong>Zero-Knowledge Architecture:</strong> AES-256 encryption keys are generated locally and carried in the URL hash (<code>#</code>). They never touch the server. The browser may keep the current workspace link locally for resume.</li>
                 <li>🛡️ <strong>Zero-Knowledge Privacy Inspector:</strong> Live, split-screen cryptographic audit verifying real-time ciphertext, derivation salt, and zero-byte server leakage.</li>
                 <li>✍️ <strong>Floating Format Mini-Bar:</strong> Highlight any text to instantly format bold, italic, headings, checklists, links, and code without remembering Markdown syntax.</li>
                 <li>🍅 <strong>Pomodoro Focus Timer:</strong> Built-in 25/5 deep work cycles in the HUD with procedural synthesized acoustic chime bells.</li>
@@ -707,7 +707,7 @@
             <div class="feature-section-title sec-header">🌱 100% Free, Private &amp; Open</div>
             <p class="info-sec-desc">QuickPad is 100% free with no paywalls, accounts, tracking cookies, or ads. Your notes and privacy belong entirely to you.</p>
             <ul class="feature-list" style="margin-top: 8px;">
-                <li>🔒 <strong>Zero Privacy Impact:</strong> Your AES-256 encryption keys live exclusively in the URL hash fragment (<code>#</code>). Under web standard <strong>RFC 3986 §3.5</strong>, browsers never transmit hash fragments over network requests. Your notes remain 100% end-to-end encrypted and unreadable to third parties.</li>
+                <li>🔒 <strong>Zero Privacy Impact:</strong> Your AES-256 encryption keys are generated in the browser and carried in the URL hash fragment (<code>#</code>). Under web standard <strong>RFC 3986 §3.5</strong>, browsers never transmit hash fragments over network requests. The browser may keep the current workspace link locally for resume; clear site data to remove it. Your notes remain 100% end-to-end encrypted and unreadable to third parties.</li>
                 <li>🛡️ <strong>Zero Tracking:</strong> No telemetry, no third-party ad networks, and no trackers. Pure, untracked productivity.</li>
             </ul>
 
@@ -1315,17 +1315,29 @@
         <button type="button" id="panic-exit-btn" class="panic-exit-btn" title="Click or press Alt+P to return">Saved to Drive • All changes saved</button>
     </div>
 
-    <!-- Tab Custom Context Menu -->
-    <div id="tab-context-menu" class="tab-context-menu hidden">
-        <button id="tab-ctx-split" type="button"><span>◫</span> <span>Open Side-by-Side</span></button>
-        <div class="menu-divider"></div>
-        <button id="tab-ctx-move-left" type="button"><span>⬅️</span> <span>Move Tab Left</span></button>
-        <button id="tab-ctx-move-right" type="button"><span>➡️</span> <span>Move Tab Right</span></button>
-        <div class="menu-divider"></div>
-        <button id="tab-ctx-rename" type="button"><span>✏️</span> <span>Rename Tab</span></button>
-        <button id="tab-ctx-lock" type="button"><span>🔒</span> <span>Lock / Unlock Tab</span></button>
-        <div class="menu-divider"></div>
-        <button id="tab-ctx-delete" type="button" class="danger"><span>🗑️</span> <span>Delete Tab</span></button>
+    <!-- Note options: pin, color and labels for one note. Every value is
+         sealed with the workspace key before sync. -->
+    <div id="note-meta-popover" class="note-meta-popover hidden" role="dialog" aria-label="Note options">
+        <div class="nmp-head">
+            <span id="nmp-title" class="nmp-title">Note options</span>
+            <button id="nmp-close" class="nmp-close" type="button" aria-label="Close note options">✕</button>
+        </div>
+        <button id="nmp-pin" class="nmp-row" type="button"><span id="nmp-pin-icon">📌</span><span id="nmp-pin-text">Pin note</span></button>
+        <div class="nmp-section-label">Color</div>
+        <div id="nmp-colors" class="nmp-swatches" role="group" aria-label="Note color"></div>
+        <div class="nmp-section-label">Labels</div>
+        <div id="nmp-labels" class="nmp-labels"></div>
+        <div class="nmp-add">
+            <input id="nmp-label-input" type="text" maxlength="24" placeholder="New label" autocomplete="off" aria-label="New label">
+            <button id="nmp-label-add" type="button">Add</button>
+        </div>
+        <div class="nmp-divider"></div>
+        <button id="nmp-rename" class="nmp-row" type="button"><span>✏️</span><span>Rename note</span></button>
+        <button id="nmp-lock" class="nmp-row" type="button"><span>🔒</span><span>Lock note</span></button>
+        <button id="nmp-delete" class="nmp-row nmp-row-danger" type="button"><span>🗑️</span><span>Delete note</span></button>
+        <div class="nmp-divider"></div>
+        <button id="nmp-open" class="nmp-row" type="button"><span>↗</span><span>Open note</span></button>
+        <p class="nmp-schema">🔒 Pins, colors and labels are encrypted with your notes before sync.</p>
     </div>
 
     <!-- Toast Notifications Container -->

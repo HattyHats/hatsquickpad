@@ -1,4 +1,4 @@
-const CACHE_NAME = 'quickpad-v143';
+const CACHE_NAME = 'quickpad-v160';
 const ASSETS = [
   './',
   './index.html',

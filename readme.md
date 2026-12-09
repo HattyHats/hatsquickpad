@@ -1,31 +1,32 @@
-# QuickPad ⚡ (v4.7 Pro — Zero-Knowledge Real-Time Scratchpad)
+# QuickPad ⚡ (v4.8 Pro — Zero-Knowledge Real-Time Scratchpad)
 
 QuickPad is a hyper-fast, serverless, real-time scratchpad engineered for absolute privacy and frictionless productivity. Designed to eliminate the bloat of modern note-taking: **no logins, no accounts, no tracking cookies, and no data harvesting**. You open the link, type, sketch, format, and collaborate.
 
-Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files, drawings, and direct messages are encrypted locally on your device using **AES-256** before they ever leave browser RAM. Decryption keys live exclusively in the URL fragment (`#`) and are never sent over network requests. Even the database administrator and relay servers cannot read your data.
+Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files, drawings, and direct messages are encrypted locally on your device using **AES-256** before they ever leave browser RAM. Decryption keys are generated in the browser and carried in the URL fragment (`#`); they are never sent over network requests. Even the database administrator and relay servers cannot read your data. For one-click resume, this browser may keep the current workspace link in local storage—clear site data to remove it.
 
 ### 🌐 Live Website: [https://www.quickpad.org/](https://www.quickpad.org/)
 
 ---
 
-## ✨ What's New in Version 4.7 Pro
+## ✨ What's New in Version 4.8 Pro
 
 - 🔐 **Authenticated QPV3 Encryption Engine (`qp-crypto.js`):** Notes, whiteboards, live strokes, tab names (`QPN3`), burn notes, DMs, protected share links, and P2P Wormhole signaling are all sealed with authenticated **AES-256-CBC + HMAC-SHA256** envelopes (`QPV3S` SHA-512 key schedule for workspace keys; `QPV3P` PBKDF2-SHA256 at 600,000 iterations for passphrase-protected tabs and links) with automatic backward-compatible unwrapping of legacy notes.
+- 🗒️ **Grid-First Notes Home on Every Device:** QuickPad opens on a Google Keep-style card grid. There is no tab strip: open a note card to edit, and use the **Notes** button or `Alt+G` to return to the grid. Pins, colors, labels, search, rename and delete live on the cards. Phones show a two-column grid.
 - 🛡️ **100% Self-Hosted Zero-CDN Runtime & Fail-Closed SRI Boot:** Every script, font, and stylesheet (KaTeX, Highlight.js, Marked, DOMPurify, CryptoJS, Firebase, Mermaid, PDF.js, Mammoth, Fira Code, Inter, Lora) is served directly from this origin, pinned with SHA-384 Subresource Integrity hashes, and enforced under a strict inline-free `script-src 'self'` CSP across `_headers` and `vercel.json`.
-- 🧪 **Isolated `sandbox.html` Code Runner (Online & Offline):** JavaScript, HTML, and SVG execution runs inside a dedicated sandboxed origin document with strict network-blocked CSP (`connect-src 'none'`, `default-src 'none'`) and full offline Service Worker v143 support.
-- 📱 **Tablet & Mobile Touch Ergonomics:** Added touch-friendly Rename (`✏️`) and Lock/Unlock (`🔒`) actions directly inside the `📑 All Notes` menu, notched-device `safe-area-inset` HUD support, and `16px` mobile inputs to prevent iOS Safari auto-zoom.
+- 🧪 **Isolated `sandbox.html` Code Runner (Online & Offline):** JavaScript, HTML, and SVG execution runs inside a dedicated sandboxed origin document with strict network-blocked CSP (`connect-src 'none'`, `default-src 'none'`) and full offline Service Worker v160 support.
+- 📱 **Tablet & Mobile Touch Ergonomics:** Touch-friendly Rename (`✏️`) and Delete (`🗑️`) actions inside each note card menu, notched-device `safe-area-inset` HUD support, and `16px` mobile inputs to prevent iOS Safari auto-zoom.
 
 ---
 
 ## ✨ Version 4.6 Pro Highlights
 
-- 📑 **Multi-Tab Navigation Suite (`‹` / `›` Arrows, Drag-to-Scroll & `📑 All Notes` Dropdown):** Effortlessly manage dozens of note tabs with automatic `‹` and `›` scroll buttons, smooth click-and-drag horizontal tab sliding, mouse-wheel scrolling, and an interactive **`📑 All Notes`** quick-switcher dropdown with one-click side-by-side (`◫`) Pane 2 opening.
+- 📑 **Notes Grid Navigation:** Every note lives in one card grid on every screen size. Open a card to edit, pin important notes to the top, and use search or label chips to find a note fast.
 - ⚡ **Cipher Decryption Wave on Tab Switch:** Switching between notes in either Pane 1 or Pane 2 plays a smooth, real-time cyber-glyph decryption wave without interrupting background auto-saves or HUD word/character metrics.
-- 📐 **Zero-Cutoff Responsive Header & 2-Pane Controls:** Pinned `+` New Tab, `◫` 2-Note Split View, and `📑 All Notes` controls stay 100% visible and clickable alongside the top action menu across all window sizes and tab counts.
+- 📐 **Clean Single-Row Header:** The header holds the brand, the **Notes** button and the action menu, with no note tabs crowding the top bar on any screen size.
 - 🍎 **Native macOS Quick Keys & Shortcut Overhaul:** Deep support for Mac keyboard ergonomics (`⌥ Option + M`, `⌥ Option + S`, `⌥ Option + 2`, `⌥ Option + 1`, `⌥ Option + N`) with dynamic Mac/Windows UI badges (`⌥` / `⌘` vs `Alt` / `Ctrl`), preserving native OS window/tab shortcuts and AltGr character entry.
 - 👥 **Real-Time Isolated Multi-Pane Tab Sync:** Tabs created, deleted, or synchronized remotely update secondary split-note dropdown menus immediately without closing and reopening Pane 2.
 - 🎯 **Tab-Isolated Laser Pointers & Collaborative Presence:** Multi-user laser pointers and visual presence are strictly isolated to their active note tab, preventing cross-tab pointer pollution during multi-note collaboration.
-- ⚡ **Zero-Leak Offline QR Codes & Hardened PWA Cache Engine (v143):** 100% client-side offline QR code rendering (keys never leave the browser), hardened Service Worker v143 excluding sensitive query URLs from cache storage, and clean instant PWA updates.
+- ⚡ **Zero-Leak Offline QR Codes & Hardened PWA Cache Engine (v160):** 100% client-side offline QR code rendering (keys never leave the browser), hardened Service Worker v160 excluding sensitive query URLs from cache storage, and clean instant PWA updates.
 
 ---
 
@@ -57,7 +58,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 - 🎨 **Social Note & Code Card Generator:** Turn any note or code snippet into a gorgeous, high-resolution (retina 2x) image card with custom themes (*Cyber Cyan, Matrix Neon, Sunset Crimson, Neon Nebula, Midnight Slate*), macOS window chrome, tab title, and watermark. One-click PNG download or direct clipboard copy for Twitter/X, Discord, and documentation.
 - 🔐 **Password-Protected Read-Only Sharing:** Share read-only notes protected by custom or randomly generated passcodes. The decryption key is client-encrypted so observers must enter the password to decrypt the note locally.
 - 🍅 **Pomodoro Focus Timer in the HUD:** Integrated 25-minute focus and 5-minute break cycles built directly into the bottom status bar with play/pause/reset controls and procedural Web Audio acoustic chime bells.
-- 🏷️ **Inline Tab Renaming:** Double-click any tab directly on the tab bar to rename it inline (`Enter` commits, `Esc` cancels) without interrupting your flow.
+- 🏷️ **Rename From the Note Card:** Open a card menu and choose **Rename note** to change its name, including switching a note to or from a whiteboard (`.draw`).
 - ⏱️ **Word Count & Reading Time HUD:** Real-time word counter and estimated reading time indicator displayed alongside character count in the live HUD.
 - 💾 **Explicit Auto-Save & Sync Status Indicator:** Live visual indicator badge in the HUD displaying real-time sync status (`🟡 Syncing...` while typing, switching to `🟢 ✓ Encrypted & Saved` after debounced local and remote persistence).
 
@@ -65,14 +66,14 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 
 ## 🔐 Core Security & Privacy Architecture
 
-- 🔒 **Zero-Knowledge URLs:** AES-256 encryption keys live exclusively in the URL hash (`#`). Hashes are never transmitted across HTTP requests, meaning the database only ever stores and syncs scrambled ciphertext.
+- 🔒 **Zero-Knowledge URLs:** AES-256 encryption keys are generated in the browser and travel in the URL hash (`#`). Hashes are never transmitted across HTTP requests, so the database only ever stores and syncs scrambled ciphertext. This browser may retain the current workspace link locally for fast resume; clear site data to remove it.
 - 💬 **Encrypted Peer-to-Peer DMs:** **RSA-OAEP 2048-bit** encrypted direct messaging with ephemeral AES hybrid session keys. Click any collaborator's avatar to open an end-to-end encrypted private chat.
 - 🖼️ **Ghost Image Steganography:** Conceal AES-256 encrypted or plaintext notes inside ordinary PNG images using Least Significant Bit (LSB) pixel encoding. Drag and drop any Ghost PNG to extract hidden notes instantly.
 - ⚡ **WebRTC P2P "AirDrop" Wormhole:** Direct browser-to-browser encrypted file transfers of unlimited size with 0% server storage, WebRTC data channels, and live transfer progress gauges.
 - 🕶️ **Panic Boss Key & Duress Decoy Vault:** Instant stealth camouflage (`Alt+P` or double-tap `Esc`) swaps the screen to an authentic Q3 corporate status report. Set a secret Duress PIN to open a convincing benign decoy vault under coercion.
 - 🔥 **Burn Notes & Self-Destruct Timers:** Create one-time burn links that wipe from the database the moment they are opened, or configure expiring workspaces with real-time countdown badges.
 - 🔐 **Self-Decrypting HTML Vault Exporter:** Export complete multi-tab workspaces into zero-dependency standalone `.html` files that decrypt offline in any web browser with your passphrase.
-- 🔒 **Nested Secret Tabs (Vault-in-a-Vault):** Right-click or lock individual tabs behind secondary passphrases for multi-tenant privacy.
+- 🔒 **Nested Secret Notes (Vault-in-a-Vault):** Lock individual notes from their card menu behind secondary passphrases for multi-tenant privacy.
 
 ---
 
@@ -108,15 +109,15 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 - ⌨️ **Command Palette (`⌘K` / `Ctrl+K`):** Instant keyboard command center to trigger any action, format, download, or switch tabs effortlessly.
 - ☑️ **Interactive Markdown Task Meter:** Real-time HUD counter detects `- [ ]` markdown checkboxes and displays active completion percentages (`☑️ 3/5 (60%)`).
 - 🍅 **Customizable Pomodoro Focus Timer:** Integrated sprint timer in the bottom HUD with audio chime completion notifications. Click the timer display anytime to customize the sprint duration (1–360 minutes) to match your workflow.
-- 📁 **File Export & Import:** Download notes as Markdown (`.md`), plain text (`.txt`), encrypted HTML (`.html`), beautiful PNG image cards (`.png`), or export complete multi-tab workspace backups (`.json`).
+- 📁 **File Export & Import:** Download notes as Markdown (`.md`), plain text (`.txt`), encrypted HTML (`.html`), beautiful PNG image cards (`.png`), or export complete multi-tab workspace backups (`.json`). JSON backups are intentionally unencrypted so they can be re-imported without a second secret—store those files securely.
 
 ---
 
 ## 📱 Responsive PWA & Shrunk Screen Adaptation
 
 - 🖥️ **Adaptive Multi-Stage Desktop Responsiveness:** Automatically collapses top menu buttons into sleek glass icon buttons and streamlines the bottom HUD into an ultra-clean 28px status bar with an interactive `⚡ Tools` dropup menu, ensuring tabs and notes have maximum breathing room with zero overflow.
-- 📲 **Fluid Horizontal Drag & Touch Navigation:** Both the top header menu/tabs and bottom Live HUD feature smooth drag-and-swipe horizontal scrolling with hidden scrollbars, optimized for smartphones, tablets, and desktops alike.
-- 📴 **Progressive Web App (PWA v143):** Full offline caching with Service Worker v143, background sync resilience, and installability to home screens on iOS, Android, macOS, and Windows.
+- 📲 **Fluid Touch Navigation:** The bottom Live HUD supports smooth drag-and-swipe horizontal scrolling with hidden scrollbars, optimized for smartphones, tablets, and desktops alike.
+- 📴 **Progressive Web App (PWA v160):** Full offline caching with Service Worker v160, background sync resilience, and installability to home screens on iOS, Android, macOS, and Windows.
 - 🌗 **Split View & Markdown:** Side-by-side live Markdown preview with automated syntax highlighting via Highlight.js and interactive task list checkboxes.
 - 🔤 **Typography Controls:** Switch between Monospace (`Fira Code`), Sans-Serif (`Inter`), and Serif (`Lora`) typography with instant font size scaling (`A-` / `A+`).
 - 🎨 **Custom Themes & Screensaver:** 6 cyber neon themes, custom hex background picker, and customizable idle Matrix screensaver.
@@ -135,6 +136,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 | `⌘I` / `Ctrl+I` | Italicize Selection |
 | `⌘Enter` / `Ctrl+Enter` | Run Live Code in Sandbox Console |
 | `/` (at start of line) | Open Inline Snippet & Template Expander |
+| `Alt+G` / `⌥G` | Open All Notes Grid (Notes Home) |
 | `Alt+1` / `⌥1` | Single Note View |
 | `Alt+2` / `⌥2` | Toggle 2-Note Side-by-Side Split View |
 | `Alt+N` / `⌥N` | Create New Note Tab |
@@ -209,7 +211,7 @@ QuickPad is a static PWA (Progressive Web App). There is no Node.js build step o
 
 QuickPad is completely free with no paywalls, subscriptions, tracking cookies, or ads.
 
-* 🔒 **Zero-Knowledge by Design:** Encryption keys reside strictly in the client-side URL hash fragment (`#`). Per internet standard **RFC 3986 §3.5**, browsers never send URL hashes to any server. Your plaintext notes never leave your device unencrypted.
+* 🔒 **Zero-Knowledge by Design:** Encryption keys are generated in the client and carried in the URL hash fragment (`#`). Per internet standard **RFC 3986 §3.5**, browsers never send URL hashes to any server. The browser may store the current workspace link locally for resume; clear site data to remove it. Your plaintext notes never leave your device unencrypted.
 * 🛡️ **Zero Tracking or Telemetry:** No third-party ad networks, no data harvesting, and no trackers. Pure, untracked productivity.
 
 ---
