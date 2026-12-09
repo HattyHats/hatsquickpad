@@ -927,6 +927,14 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     function isSecretEnvelope(value) {
         return QP ? QP.isSecretPayload(value, SECRET_ENVELOPE_PREFIX, SECRET_ENVELOPE_V2_PREFIX) : false;
     }
+    // Pre-QPV3 secret tabs are CryptoJS payloads. Keep them readable, but never
+    // treat a plaintext note body as a payload.
+    function isLegacySecretBody(value) {
+        return typeof value === 'string' && value.startsWith('U2FsdGVkX1') && value.length > 24;
+    }
+    function looksLikeSecretBody(value) {
+        return isSecretEnvelope(value) || isLegacySecretBody(value);
+    }
 
     // A v119 client can wrap an already-sealed (QPV3S) note in a legacy AES
     // layer. Peel at most a few nested layers; anything deeper is corruption.
@@ -5666,16 +5674,22 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             for (let tid in serverTabs) {
                                 let sTab = serverTabs[tid];
                                 let content = sTab.content || '';
+                                // Keep the body as it arrived. Later lock decisions must use
+                                // this sealed copy, never the plaintext this loop produces.
+                                const sealedBody = sTab.is_secret ? content : '';
+                                let openedWithLocalPass = false;
                                 if (sTab.is_secret) {
                                     // Secret tabs are encrypted ONLY with secret_pass — skip vaultPassword
                                     if (isSecretEnvelope(content) && tabsData[tid] && tabsData[tid].secret_pass) {
                                         const decRes = await decryptSecretTabContentAsync(content, tabsData[tid].secret_pass);
-                                        if (decRes.ok) content = decRes.text;
+                                        if (decRes.ok) { content = decRes.text; openedWithLocalPass = true; }
                                     }
                                 } else if (isEnvelopeContent(content)) {
                                     const dec = openWorkspaceContent(content);
                                     if (dec !== null) content = dec;
                                 }
+                                sTab.sealed_body = sealedBody;
+                                sTab.opened_with_local_pass = openedWithLocalPass;
                                 serverTabs[tid].content = content;
                             }
 
@@ -5716,13 +5730,17 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 let sTab = serverTabs[tid];
                                 let content = sTab.content || '';
                                 const isServerSecret = !!sTab.is_secret;
-                                const isCiphertext = isServerSecret ? isSecretEnvelope(content) : isEnvelopeContent(content);
-                                // Check the body as it arrived from the server, before the
-                                // loop above decrypted it with this client's pass.
-                                const wasSealed = isServerSecret && isSecretEnvelope(rawServerTabs[tid]?.content || '');
+                                const sealedBody = isServerSecret ? String(sTab.sealed_body || '') : '';
+                                const wasSealed = isServerSecret && isSecretEnvelope(sealedBody);
+                                // True when this client opened the current sealed body with
+                                // its held passphrase. A lock this client already holds the
+                                // key for must not close the note again, and the plaintext
+                                // must still merge with collaborator edits.
+                                const openedWithLocalPass = !!(isServerSecret && sTab.opened_with_local_pass);
+                                const isCiphertext = isServerSecret ? (wasSealed && !openedWithLocalPass) : isEnvelopeContent(content);
                                 const manifestEpoch = Number(serverLockManifest[tid]) || 0;
                                 const manifestLocked = manifestEpoch > 0 &&
-                                    (!isServerSecret || !isCiphertext || (Number(sTab.lock_epoch) || 0) < manifestEpoch);
+                                    (!isServerSecret || !wasSealed || (Number(sTab.lock_epoch) || 0) < manifestEpoch);
                                 const lockedNow = isServerSecret || manifestLocked;
                                 const serverMeta = (sTab.meta && typeof sTab.meta === 'object') ? normalizeNoteMeta(sTab.meta) : null;
 
@@ -5730,8 +5748,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     const baseMeta = serverMeta || emptyNoteMeta();
                                     tabsData[tid] = { 
                                         name: sTab.name, 
-                                        content: (isServerSecret && isCiphertext) || manifestLocked ? '' : content, 
-                                        encrypted_blob: (isServerSecret && isCiphertext) ? content : '',
+                                        content: (isServerSecret && wasSealed) || manifestLocked ? '' : content, 
+                                        encrypted_blob: wasSealed ? sealedBody : '',
                                         is_encrypted: sTab.is_encrypted || false, 
                                         is_secret: lockedNow,
                                         lock_epoch: lockedNow ? (Math.max(Number(sTab.lock_epoch) || 0, manifestEpoch) || Date.now()) : 0,
@@ -5795,7 +5813,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     // that, so a stale pre-lock snapshot cannot leak the note.
                                     const manifestEpoch = Number(serverLockManifest[tid]) || 0;
                                     const manifestLocked = manifestEpoch > 0 &&
-                                        (!isServerSecret || !isCiphertext || (Number(sTab.lock_epoch) || 0) < manifestEpoch);
+                                        (!isServerSecret || !wasSealed || (Number(sTab.lock_epoch) || 0) < manifestEpoch);
                                     const localLocked = !!(tabsData[tid].is_secret && !tabsData[tid].secret_pass);
                                     const localLockEpoch = Number(tabsData[tid].lock_epoch) || 0;
                                     const locallyUnlocked = !!(tabsData[tid].is_secret && tabsData[tid].secret_pass);
@@ -5805,11 +5823,19 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     const newerManifestLock = manifestEpoch > localLockEpoch;
                                     const serverLockEpoch = Number(sTab.lock_epoch) || 0;
                                     const newerServerLock = serverLockEpoch > localLockEpoch;
-                                    if (localLocked ||
+                                    if (openedWithLocalPass) {
+                                        // The current sealed body opened with the local pass.
+                                        // Adopt the newest epoch so the same lock cannot close
+                                        // this note, and keep the sealed body for any later
+                                        // re-lock, reload or save.
+                                        tabsData[tid].encrypted_blob = sealedBody;
+                                        tabsData[tid].lock_epoch = Math.max(localLockEpoch, manifestEpoch, serverLockEpoch);
+                                    }
+                                    if (!openedWithLocalPass && (localLocked ||
                                         (manifestLocked && (!locallyUnlocked || newerManifestLock)) ||
-                                        (locallyUnlocked && newerServerLock)) {
-                                        const localEpoch = Math.max(localLockEpoch, manifestEpoch);
-                                        const staleServerLock = manifestLocked || !isServerSecret || !isCiphertext ||
+                                        (locallyUnlocked && newerServerLock))) {
+                                        const localEpoch = Math.max(localLockEpoch, manifestEpoch, serverLockEpoch);
+                                        const staleServerLock = manifestLocked || !isServerSecret || !wasSealed ||
                                             (localEpoch && (!serverLockEpoch || serverLockEpoch < localEpoch));
                                         if (staleServerLock) {
                                             if (!localLocked) {
@@ -5817,7 +5843,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                                 // this client has no local lock yet. Fail closed.
                                                 tabsData[tid].is_secret = true;
                                                 tabsData[tid].content = '';
-                                                tabsData[tid].encrypted_blob = isCiphertext ? content : (tabsData[tid].encrypted_blob || '');
+                                                tabsData[tid].encrypted_blob = sealedBody || tabsData[tid].encrypted_blob || '';
                                                 tabsData[tid].lock_epoch = localEpoch || Date.now();
                                                 tabsData[tid].secret_pass = null;
                                                 tabsUpdated = true;
@@ -5892,13 +5918,13 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                             // The sealed body is a same-epoch echo. Keep the
                                             // local plaintext; a newer lock epoch falls through
                                             // and locks the note.
-                                            tabsData[tid].encrypted_blob = content;
+                                            tabsData[tid].encrypted_blob = sealedBody || content;
                                             lastSyncedServerTabs[tid] = { content: tabsData[tid].content || '' };
                                             continue;
                                         } else {
                                             tabsData[tid].secret_pass = null;
                                             tabsData[tid].content = '';
-                                            tabsData[tid].encrypted_blob = content;
+                                            tabsData[tid].encrypted_blob = sealedBody || content;
                                             tabsData[tid].lock_epoch = Math.max(Number(tabsData[tid].lock_epoch) || 0, Number(sTab.lock_epoch) || 0) || Date.now();
                                             if (tid === activeTabId && typeof checkLockedTabUI === 'function') {
                                                 checkLockedTabUI(tid);
@@ -7906,6 +7932,35 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         }
     }
 
+    // A locked note must always keep its sealed body. If the in-memory copy was
+    // lost, read the last one from this session or from the cloud. Never rebuild
+    // it from the password: the password cannot recover a body it never saw.
+    async function recoverSecretTabBlob(tid) {
+        if (!tid) return '';
+        const wire = lastWireCiphertext[tid];
+        if (looksLikeSecretBody(wire)) return wire;
+        if (!db || !currentToken) return '';
+        try {
+            const snap = await db.collection('workspaces').doc(currentToken).get();
+            const remoteTabs = snap.exists ? ((snap.data() || {}).tabs || {}) : {};
+            const remoteTab = remoteTabs[tid];
+            const body = remoteTab && typeof remoteTab.content === 'string' ? remoteTab.content : '';
+            if (looksLikeSecretBody(body)) {
+                const tab = tabsData[tid];
+                if (tab) {
+                    tab.encrypted_blob = body;
+                    tab.lock_epoch = Math.max(
+                        Number(tab.lock_epoch) || 0,
+                        Number(remoteTab.lock_epoch) || 0,
+                        Number(lastLockManifest[tid]) || 0
+                    );
+                }
+                return body;
+            }
+        } catch (e) {}
+        return '';
+    }
+
     async function unlockSecretTab(pass) {
         if (!activeTabId || !tabsData[activeTabId]) return false;
         const tab = tabsData[activeTabId];
@@ -7923,9 +7978,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             return true;
         }
 
-        const ciphertext = tab.encrypted_blob || tab.content;
+        // Keep the sealed body when this note unlocks. A missing body is what
+        // produces "encrypted vault payload is missing" after a re-lock, so try
+        // the last wire copy and then the cloud before giving up.
+        let ciphertext = looksLikeSecretBody(tab.encrypted_blob) ? tab.encrypted_blob : '';
+        if (!ciphertext && isSecretEnvelope(tab.content)) ciphertext = tab.content;
+        if (!ciphertext) ciphertext = await recoverSecretTabBlob(activeTabId);
 
-        if (ciphertext && isSecretEnvelope(ciphertext)) {
+        if (ciphertext) {
             let decRes;
             if (ciphertext.startsWith(SECRET_ENVELOPE_V2_PREFIX) && QP) {
                 // Derive with the iteration count recorded in this specific envelope
@@ -7949,7 +8009,13 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 await warmSecretTabPass(trimmedPass);
                 tab.content = decRes.text;
                 tab.secret_pass = trimmedPass;
-                tab.encrypted_blob = null;
+                tab.encrypted_blob = ciphertext;
+                // The password holds for the current lock. Record that epoch so a
+                // later snapshot of the same lock cannot close the note again.
+                tab.lock_epoch = Math.max(
+                    Number(tab.lock_epoch) || 0,
+                    Number(lastLockManifest[activeTabId]) || 0
+                );
                 lastSyncedServerTabs[activeTabId] = { content: decRes.text };
                 checkLockedTabUI(activeTabId);
                 const isDraw = tab.name && tab.name.endsWith('.draw');
@@ -8425,6 +8491,12 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 if (!tabsData[tid]) return null;
                 const tab = tabsData[tid];
                 let contentToSave = tab.content || '';
+                if (tab.is_secret && !tab.secret_pass && !tab.encrypted_blob) {
+                    // A locked note with no sealed body cannot be saved. Writing an
+                    // empty body would delete the only cloud copy of the note.
+                    noteSkippedUnreadableTab();
+                    return SKIP_UNREADABLE_TAB;
+                }
                 if (tab.is_secret) {
                     if (!tab.secret_pass && tab.encrypted_blob) {
                         contentToSave = tab.encrypted_blob;
