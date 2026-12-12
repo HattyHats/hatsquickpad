@@ -6838,6 +6838,30 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             if (typeof checkLockedTabUI === 'function') checkLockedTabUI(activeTabId);
                         }
 
+                        // A cloud document can exist with presence data and
+                        // tab_order but no tabs map. An early presence write can
+                        // beat the first content save. Never treat local text as
+                        // saved in that case. Run only on the first snapshot so a
+                        // cursor heartbeat cannot resurrect a note deleted after
+                        // the page opened, and require tab_order so a workspace
+                        // where every note was deleted is left alone.
+                        const cloudTabCount = (data.tabs && typeof data.tabs === 'object')
+                            ? Object.keys(data.tabs).length : 0;
+                        const editorHasText = !!(editor && typeof editor.value === 'string' && editor.value.trim().length > 0);
+                        const hasLocalTabContent = editorHasText || Object.keys(tabsData).some(tid => {
+                            const tab = tabsData[tid];
+                            return !!tab && ((tab.content || '').length > 0 || !!tab.encrypted_blob);
+                        });
+                        if (!isReadOnly && !isBurnMode && !isDuressUnlocked &&
+                            isInitialLoad && Array.isArray(data.tab_order) && data.tab_order.length > 0 &&
+                            cloudTabCount === 0 && hasLocalTabContent) {
+                            lastSavedTabsJSON = '';
+                            tabsContentDirty = true;
+                            isTabOrderDirty = true;
+                            for (const tid in tabsData) dirtyTabIds.add(tid);
+                            scheduleWorkspaceSave();
+                        }
+
                         if (data.cursors) {
                             const now = Date.now();
                             for (let cid in data.cursors) {
