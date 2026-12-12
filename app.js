@@ -403,13 +403,12 @@
 
     let isAppInitialized = false;
     let lastKnownHash = window.location.hash;
-    window.addEventListener('hashchange', () => {
+    window.addEventListener('hashchange', async () => {
         if (!isAppInitialized) return;
         if (window.location.hash !== lastKnownHash) {
             lastKnownHash = window.location.hash;
-            if (typeof saveWorkspace === 'function' && !isReadOnly && !isBurnMode && !isDuressUnlocked) {
-                try { saveWorkspace(); } catch(e) {}
-            }
+            // Wait for the save before leaving. A reload cancels the debounce.
+            try { await flushCurrentNote(); } catch(e) {}
             if (typeof removeMyCloudPresence === 'function') {
                 removeMyCloudPresence();
             }
@@ -835,6 +834,10 @@
     // Unlike lastSyncedServerTabs this is not advanced by our own saves, so a
     // simultaneous remote edit still has the pre-edit base to merge against.
     let lastRemoteTabs = {};
+    // True when lastRemoteTabs holds this device's own save, not a snapshot
+    // from another writer. A local save is not a shared ancestor for another
+    // client's concurrent first save.
+    let lastRemoteWasOwnSave = {};
     // The shared base before this client's own save. If a concurrent remote
     // write does not contain the new save, this older base is the real common
     // ancestor and must be used instead of a whole-document concatenation.
@@ -5013,7 +5016,24 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         return generateCryptoRandom(12) + '_' + generateCryptoRandom(28);
     }
 
-    function createNewWorkspace() {
+    // Save the current note before any navigation. Navigation cancels the
+    // debounce, so the newest keystrokes would otherwise stay only in RAM.
+    async function flushCurrentNote(timeoutMs = 4000) {
+        if (!currentToken || isReadOnly || isBurnMode || isDuressUnlocked) return;
+        captureActiveEditorState();
+        persistTabsCacheSync(currentToken);
+        const started = Date.now();
+        try {
+            await saveWorkspace();
+            while ((isSavingWorkspace || pendingSaveAfterCurrent || tabsContentDirty || dirtyTabIds.size > 0) &&
+                Date.now() - started < timeoutMs) {
+                await new Promise(resolve => setTimeout(resolve, 50));
+            }
+        } catch (e) {}
+    }
+
+    async function createNewWorkspace() {
+        await flushCurrentNote();
         safeStorageRemove('quickpad_last_active_hash');
         safeSessionRemove('quickpad_active_hash');
         const freshToken = generateToken();
@@ -5751,14 +5771,35 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             if (capturedBase !== undefined && capturedBase !== '') {
                 base = capturedBase;
             } else if (previous !== undefined && previous !== '') {
-                // Our own save can advance lastRemoteTabs to the local text.
-                // The body before that save is the real common ancestor. Without
-                // it, a local deletion looks like a collaborator insertion and
-                // the deleted text comes back.
-                const beforeOwnSave = previousOwnSaveBases[tid];
-                base = (previous === local && beforeOwnSave !== undefined && beforeOwnSave !== '')
-                    ? beforeOwnSave
-                    : previous;
+                if (lastRemoteWasOwnSave[tid]) {
+                    // lastRemoteTabs is this device's own latest body. An older
+                    // body this device sent earlier is stale and must not win
+                    // over newer local text.
+                    const remoteWasSentByUs = (lastSentBodyKeys[tid] || [])
+                        .includes(contentFingerprint(remote));
+                    const beforeOwnSave = previousOwnSaveBases[tid];
+                    if (remoteWasSentByUs && remote !== previous) {
+                        base = remote;
+                    } else if (remote === previous) {
+                        base = previous;
+                    } else if (remote.includes(previous)) {
+                        // A remote that also holds the body from before our save
+                        // was built on that older text. Merge against it so a
+                        // deletion on this device is not undone.
+                        base = (beforeOwnSave !== undefined && beforeOwnSave !== '' &&
+                            remote.includes(beforeOwnSave))
+                            ? beforeOwnSave
+                            : previous;
+                    } else if (beforeOwnSave !== undefined && beforeOwnSave !== '') {
+                        base = beforeOwnSave;
+                    } else {
+                        // Two clients made their first save at the same time.
+                        // There is no shared ancestor: keep both texts.
+                        base = '';
+                    }
+                } else {
+                    base = previous;
+                }
             } else if (acked !== undefined && acked !== '') {
                 base = acked;
             }
@@ -5773,22 +5814,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (previous !== undefined) return previous;
         if (capturedBase !== undefined) return capturedBase;
         return '';
-    }
-
-    // If the chosen base is exactly the remote text and the local text does not
-    // contain it, the base is usually the remote's own new text. A local
-    // deletion is the exception: the local edit only removes text from the
-    // base. That base is the text from before the deletion.
-    function keepSharedMergeBase(base, local, remote) {
-        if (!local || !remote) return base;
-        if (base === remote && !local.includes(remote)) {
-            const localChange = computeChange(base, local);
-            if (localChange && localChange.delCount > 0 && !localChange.insertedText) {
-                return base;
-            }
-            return remote.slice(0, commonPrefixLength(local, remote));
-        }
-        return base;
     }
 
     // Three-way merge for one note body. Each remote change is added once at
@@ -6419,7 +6444,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     if (multiNoteMode === 2 && multiPaneTabs.pane2 === tid && multiPane2Editor) {
                                         loadMultiPaneContent(2);
                                     }
-                                    if (!lockedNow) lastRemoteTabs[tid] = content;
+                                    if (!lockedNow) {
+                                        lastRemoteTabs[tid] = content;
+                                        lastRemoteWasOwnSave[tid] = false;
+                                    }
                                 } else {
                                     // Metadata is independent of lock state. A remote pin,
                                     // color or label is safe to apply while the body stays sealed.
@@ -6581,6 +6609,20 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     }
 
                                     let localContent = tabsData[tid].content || '';
+                                    // A cloud body can be lost while the local cache
+                                    // still holds the note. On the first snapshot, an
+                                    // empty body is not a deletion to apply; keep the
+                                    // cached text and re-upload it. This also covers
+                                    // a user who types before the first snapshot.
+                                    if (isInitialLoad && !isServerSecret && localContent && !content) {
+                                        lastSyncedServerTabs[tid] = { content: '' };
+                                        lastRemoteTabs[tid] = '';
+                                        lastRemoteWasOwnSave[tid] = false;
+                                        dirtyTabIds.add(tid);
+                                        tabsContentDirty = true;
+                                        scheduleWorkspaceSave();
+                                        continue;
+                                    }
                                     const isDirtyLocally = dirtyTabIds.has(tid);
                                     // A snapshot that still holds our own unacknowledged write
                                     // can show an older tab body from the local cache. Never
@@ -6609,16 +6651,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     // user typed while the snapshot was in flight, merging
                                     // against the incoming text would discard the remote
                                     // note (base === remote makes local win).
-                                    let baseContent = pickMergeBase(tid, localContent, content);
-                                    // Two unrelated first-save texts have no shared
-                                    // ancestor. A stale base must not make one side
-                                    // look like a full replacement of the other.
-                                    if (localContent && content &&
-                                        commonPrefixLength(localContent, content) === 0 &&
-                                        (baseContent === localContent || baseContent === content)) {
-                                        baseContent = '';
-                                    }
-                                    baseContent = keepSharedMergeBase(baseContent, localContent, content);
+                                    const baseContent = pickMergeBase(tid, localContent, content);
                                     let normLocal = localContent.replace(/\r\n/g, '\n');
                                     let normServer = content.replace(/\r\n/g, '\n');
 
@@ -6717,13 +6750,20 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                                     // Keep cipher animation running if content matches
                                                 } else {
                                                     if (glitchInterval) stopCipherGlitchAnimation();
-                                                    const isFocused = (document.activeElement === editor);
-                                                    const cursor = (newCursorPos !== null) ? newCursorPos : (editor.selectionStart || 0);
-                                                    editor.value = finalContent;
                                                     editor.readOnly = isReadOnly;
-                                                    if (isFocused) {
-                                                        const safePos = Math.min(cursor, finalContent.length);
-                                                        editor.setSelectionRange(safePos, safePos);
+                                                    // Do not rewrite identical text: it resets native
+                                                    // undo history and the user's selection.
+                                                    if (editor.value !== finalContent) {
+                                                        const isFocused = (document.activeElement === editor);
+                                                        const selStart = editor.selectionStart || 0;
+                                                        const selEnd = typeof editor.selectionEnd === 'number' ? editor.selectionEnd : selStart;
+                                                        const cursor = (newCursorPos !== null) ? newCursorPos : selStart;
+                                                        editor.value = finalContent;
+                                                        if (isFocused) {
+                                                            const safeStart = Math.min(cursor, finalContent.length);
+                                                            const safeEnd = (newCursorPos !== null) ? safeStart : Math.min(selEnd, finalContent.length);
+                                                            editor.setSelectionRange(safeStart, Math.max(safeStart, safeEnd));
+                                                        }
                                                     }
                                                 }
                                                 updatePreview();
@@ -6739,13 +6779,18 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                             } else {
                                                 if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
                                                 const isP2Focused = (document.activeElement === multiPane2Editor);
-                                                const pCursor = (newCursorPos !== null) ? newCursorPos : (multiPane2Editor.selectionStart || 0);
-                                                multiPane2Editor.value = finalContent;
+                                                const pSelStart = multiPane2Editor.selectionStart || 0;
+                                                const pSelEnd = typeof multiPane2Editor.selectionEnd === 'number' ? multiPane2Editor.selectionEnd : pSelStart;
+                                                const pCursor = (newCursorPos !== null) ? newCursorPos : pSelStart;
                                                 multiPane2Editor.readOnly = isReadOnly;
                                                 delete multiPane2Editor.dataset.isPlaceholder;
-                                                if (isP2Focused) {
-                                                    const safePos = Math.min(pCursor, finalContent.length);
-                                                    multiPane2Editor.setSelectionRange(safePos, safePos);
+                                                if (multiPane2Editor.value !== finalContent) {
+                                                    multiPane2Editor.value = finalContent;
+                                                    if (isP2Focused) {
+                                                        const safeStart = Math.min(pCursor, finalContent.length);
+                                                        const safeEnd = (newCursorPos !== null) ? safeStart : Math.min(pSelEnd, finalContent.length);
+                                                        multiPane2Editor.setSelectionRange(safeStart, Math.max(safeStart, safeEnd));
+                                                    }
                                                 }
                                                 if (multiPanePreviews.pane2) updateMultiPanePreview(2);
                                             }
@@ -6755,6 +6800,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     lastSyncedServerTabs[tid] = { content: content };
                                     if ((!isSelfWriter || lastRemoteTabs[tid] === undefined) && (!isServerSecret || tabsData[tid].secret_pass)) {
                                         lastRemoteTabs[tid] = content;
+                                        lastRemoteWasOwnSave[tid] = false;
                                     }
                             }
 
@@ -6774,6 +6820,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         delete tabsData[tid];
                                         delete lastSyncedServerTabs[tid];
                                         delete lastRemoteTabs[tid];
+                                        delete lastRemoteWasOwnSave[tid];
                                         delete previousOwnSaveBases[tid];
                                         delete editBaseTabs[tid];
                                         delete lastMergedRemoteKeys[tid];
@@ -6855,6 +6902,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         // where every note was deleted is left alone.
                         const cloudTabCount = (data.tabs && typeof data.tabs === 'object')
                             ? Object.keys(data.tabs).length : 0;
+                        const cloudHasOnlyEmptyBodies = cloudTabCount > 0 && Object.keys(data.tabs).every(tid => {
+                            const cloudTab = data.tabs[tid];
+                            return !cloudTab || !cloudTab.content;
+                        });
                         const editorHasText = !!(editor && typeof editor.value === 'string' && editor.value.trim().length > 0);
                         const hasLocalTabContent = editorHasText || Object.keys(tabsData).some(tid => {
                             const tab = tabsData[tid];
@@ -6862,7 +6913,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         });
                         if (!isReadOnly && !isBurnMode && !isDuressUnlocked &&
                             isInitialLoad && Array.isArray(data.tab_order) && data.tab_order.length > 0 &&
-                            cloudTabCount === 0 && hasLocalTabContent) {
+                            (cloudTabCount === 0 || cloudHasOnlyEmptyBodies) && hasLocalTabContent) {
                             lastSavedTabsJSON = '';
                             tabsContentDirty = true;
                             isTabOrderDirty = true;
@@ -9220,6 +9271,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     const baseTab = tabsData[baseTid];
                     if (baseTab && lastRemoteTabs[baseTid] === undefined && (!baseTab.is_secret || baseTab.secret_pass)) {
                         lastRemoteTabs[baseTid] = baseTab.content || '';
+                        lastRemoteWasOwnSave[baseTid] = true;
                     }
                 }
             }
@@ -9463,16 +9515,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         if (remoteText === null) continue;
                                     }
                                 }
-                                let base = pickMergeBase(tid, localText, remoteText);
-                                // Two unrelated first-save texts have no shared
-                                // ancestor. A stale base must not make one side
-                                // look like a full replacement of the other.
-                                if (localText && remoteText &&
-                                    commonPrefixLength(localText, remoteText) === 0 &&
-                                    (base === localText || base === remoteText)) {
-                                    base = '';
-                                }
-                                base = keepSharedMergeBase(base, localText, remoteText);
+                                const base = pickMergeBase(tid, localText, remoteText);
                                 // No memo inside the retryable transaction. The memo
                                 // is updated only after the commit succeeds.
                                 const mergedText = mergeConcurrentEdits(base, localText, remoteText, 0).text;
@@ -9521,9 +9564,17 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             }
                             tab.content = item.mergedText;
                             if (item.tid === activeTabId && editor && !(multiNoteMode === 2 && document.activeElement === multiPane2Editor)) {
-                                const pos = Math.min(editor.selectionStart || 0, item.mergedText.length);
-                                editor.value = item.mergedText;
-                                if (document.activeElement === editor) editor.setSelectionRange(pos, pos);
+                                if (editor.value !== item.mergedText) {
+                                    const selStart = editor.selectionStart || 0;
+                                    const selEnd = typeof editor.selectionEnd === 'number' ? editor.selectionEnd : selStart;
+                                    const wasFocused = document.activeElement === editor;
+                                    editor.value = item.mergedText;
+                                    if (wasFocused) {
+                                        const start = Math.min(selStart, item.mergedText.length);
+                                        const end = Math.min(selEnd, item.mergedText.length);
+                                        editor.setSelectionRange(start, Math.max(start, end));
+                                    }
+                                }
                                 updatePreview();
                             }
                             // No edit is pending after this save. The next input
@@ -9697,6 +9748,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         previousOwnSaveBases[tid] = lastRemoteTabs[tid];
                                     }
                                     lastRemoteTabs[tid] = snap.content;
+                                    lastRemoteWasOwnSave[tid] = true;
                                 }
                             }
                         }
@@ -14700,24 +14752,28 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
             }
         }
 
-        // Add recent workspaces so Chrome App and returning users can resume notes
-        const recents = getRecentWorkspaces();
-        recents.forEach(r => {
-            if (r.hash && r.hash !== currentToken && !r.hash.startsWith(currentToken + '_')) {
-                const label = recentLabel(r);
-                if (!filterText || `recent ${label}`.toLowerCase().includes(q)) {
-                    filtered.push({
-                        name: `Recent Note: ${label}`,
-                        shortcut: "Resume",
-                        action: () => {
-                            persistActiveHash(r.hash);
-                            window.location.hash = `#${r.hash}`;
-                            window.location.reload();
-                        }
-                    });
+        // Add recent workspaces so Chrome App and returning users can resume notes.
+        // A duress session must never list or open a real workspace.
+        if (!isDuressUnlocked && !isBurnMode) {
+            const recents = getRecentWorkspaces();
+            recents.forEach(r => {
+                if (r.hash && r.hash !== currentToken && !r.hash.startsWith(currentToken + '_')) {
+                    const label = recentLabel(r);
+                    if (!filterText || `recent ${label}`.toLowerCase().includes(q)) {
+                        filtered.push({
+                            name: `Recent Note: ${label}`,
+                            shortcut: "Resume",
+                            action: async () => {
+                                await flushCurrentNote();
+                                persistActiveHash(r.hash);
+                                window.location.hash = `#${r.hash}`;
+                                window.location.reload();
+                            }
+                        });
+                    }
                 }
-            }
-        });
+            });
+        }
 
         if (filtered.length === 0) {
             cmdResults.innerHTML = '<div style="padding:16px;text-align:center;color:var(--text-muted);font-size:0.85rem;">No matching commands found</div>';
@@ -15743,7 +15799,9 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
             fmtHighlightBtn.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                toggleHighlightPalette();
+                // Hover already opens the palette, so a click must keep it open.
+                // On touch there is no hover, so this click is the only opener.
+                openHighlightPalette();
             });
         }
 
