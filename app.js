@@ -5724,72 +5724,68 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         return i;
     }
 
-    // Pick the last text both clients agreed on. A stale or empty base makes
-    // the remote document look like one large insertion, so never use an empty
-    // base when both sides have text and a shared prefix exists.
+    // A stored base is usable when it shares an edge with at least one side.
+    // A wholly unrelated value (a reused tab id or a stale map) must not become
+    // the base: it would paste both whole texts together.
+    function isUsableMergeBase(base, local, remote) {
+        if (!base) return true;
+        return commonPrefixLength(base, local) > 0 || local.includes(base) ||
+            commonPrefixLength(base, remote) > 0 || remote.includes(base);
+    }
+
+    // Pick the text both clients last agreed on. A deletion removes characters
+    // from the base, so a valid base does not need to appear inside the new
+    // local or remote text. Trust the base captured at edit start and the last
+    // observed cloud body; a shared prefix is only the last fallback.
     function pickMergeBase(tid, local, remote) {
         const acked = lastSyncedServerTabs[tid] && typeof lastSyncedServerTabs[tid].content === 'string'
             ? lastSyncedServerTabs[tid].content
             : undefined;
         const previous = lastRemoteTabs[tid];
-        let base;
-        // The last non-self snapshot is the shared text both clients saw. Use
-        // it first. A local acknowledgement is only a fallback: using our own
-        // save as the base makes a concurrent remote write look like a full
-        // replacement and can drop our text.
-        if (previous !== undefined && previous !== '') {
-            base = previous;
-        } else if (acked !== undefined && acked !== '') {
-            base = acked;
-        } else if (previous !== undefined) {
-            base = previous;
-        } else if (acked !== undefined) {
-            base = acked;
-        } else {
-            base = '';
-        }
+        const capturedBase = editBaseTabs[tid];
         if (local && remote) {
+            let base = '';
             // The text captured when this local edit began is the exact base
-            // for a three-way merge. It may not be a substring of either new
-            // text (for example, when both sides changed different lines), so
-            // do not reject it with the ancestor substring test below.
-            const capturedBase = editBaseTabs[tid];
+            // for a three-way merge. It can be longer than the new text after
+            // a deletion, so do not require it to be a substring.
             if (capturedBase !== undefined && capturedBase !== '') {
-                return capturedBase;
+                base = capturedBase;
+            } else if (previous !== undefined && previous !== '') {
+                // Our own save can advance lastRemoteTabs to the local text.
+                // The body before that save is the real common ancestor. Without
+                // it, a local deletion looks like a collaborator insertion and
+                // the deleted text comes back.
+                const beforeOwnSave = previousOwnSaveBases[tid];
+                base = (previous === local && beforeOwnSave !== undefined && beforeOwnSave !== '')
+                    ? beforeOwnSave
+                    : previous;
+            } else if (acked !== undefined && acked !== '') {
+                base = acked;
             }
-            const baseInLocal = !base || local.startsWith(base) || local.includes(base);
-            const baseInRemote = !base || remote.startsWith(base) || remote.includes(base);
-            if (!base || !baseInLocal || !baseInRemote) {
-                // The current base is not a common ancestor. Try the base from
-                // before this client's own save; it is the text both clients
-                // edited before their concurrent writes.
-                const previousBase = previousOwnSaveBases[tid];
-                if (previousBase !== undefined && previousBase !== '' && previousBase !== base) {
-                    base = previousBase;
-                } else if (editBaseTabs[tid] !== undefined && editBaseTabs[tid] !== '' && editBaseTabs[tid] !== base) {
-                    base = editBaseTabs[tid];
-                } else {
-                    // No older base: use the shared prefix so two concurrent
-                    // append-only edits merge instead of replacing each other.
-                    const shared = commonPrefixLength(local, remote);
-                    base = shared > 0 ? local.slice(0, shared) : '';
-                }
+            if (!isUsableMergeBase(base, local, remote)) base = '';
+            if (!base) {
+                const shared = commonPrefixLength(local, remote);
+                if (shared > 0) base = local.slice(0, shared);
             }
+            return base;
         }
-        if (base === '' && local && remote) {
-            const shared = commonPrefixLength(local, remote);
-            if (shared > 0) base = local.slice(0, shared);
-        }
-        return base;
+        if (acked !== undefined) return acked;
+        if (previous !== undefined) return previous;
+        if (capturedBase !== undefined) return capturedBase;
+        return '';
     }
 
     // If the chosen base is exactly the remote text and the local text does not
-    // contain it, the base is not a shared ancestor. Use the shared prefix so a
-    // stale snapshot cannot erase the local client's text. A base that equals
-    // the local text is left alone: a remote deletion must still apply.
+    // contain it, the base is usually the remote's own new text. A local
+    // deletion is the exception: the local edit only removes text from the
+    // base. That base is the text from before the deletion.
     function keepSharedMergeBase(base, local, remote) {
         if (!local || !remote) return base;
         if (base === remote && !local.includes(remote)) {
+            const localChange = computeChange(base, local);
+            if (localChange && localChange.delCount > 0 && !localChange.insertedText) {
+                return base;
+            }
             return remote.slice(0, commonPrefixLength(local, remote));
         }
         return base;
@@ -5836,9 +5832,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (base === remote) return done(local);
         if (local === remote) return done(local);
 
-        // One side already holds the other: take the superset.
-        if (local.includes(remote)) return done(local);
-        if (remote.includes(local)) return done(remote);
+        // With no shared base, one side may already hold the other. Take the
+        // superset. With a base, the three-way merge below is authoritative:
+        // a local deletion can leave text that still appears in the remote
+        // copy, and taking the remote would revive it.
+        if (!base) {
+            if (local.includes(remote)) return done(local);
+            if (remote.includes(local)) return done(remote);
+        }
 
         // If both texts keep the same line count, merge whole unchanged lines.
         // This covers two people editing different lines without turning the
@@ -6696,7 +6697,12 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                             tabsData[tid].content = finalContent;
                                             dirtyTabIds.delete(tid);
                                         }
-                                        if (!isDrawTab) editBaseTabs[tid] = content;
+                                        if (!isDrawTab) {
+                                            // The base belongs to an active local edit.
+                                            // A clean tab has no edit to base.
+                                            if (dirtyTabIds.has(tid)) editBaseTabs[tid] = content;
+                                            else delete editBaseTabs[tid];
+                                        }
 
                                         // 1. Primary Editor
                                         if (tid === activeTabId) {
@@ -6768,6 +6774,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         delete tabsData[tid];
                                         delete lastSyncedServerTabs[tid];
                                         delete lastRemoteTabs[tid];
+                                        delete previousOwnSaveBases[tid];
+                                        delete editBaseTabs[tid];
                                         delete lastMergedRemoteKeys[tid];
                                         delete lastSentBodyKeys[tid];
                                         delete lastSentByMeTabs[tid];
@@ -8443,6 +8451,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (tabsData[tid].name && tabsData[tid].name.endsWith('.draw')) return;
 
         lastFocusedPane = 2;
+        if (!dirtyTabIds.has(tid)) {
+            editBaseTabs[tid] = tabsData[tid].content || '';
+        }
         tabsData[tid].content = multiPane2Editor.value;
         tabsContentDirty = true;
         dirtyTabIds.add(tid);
@@ -9515,7 +9526,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 if (document.activeElement === editor) editor.setSelectionRange(pos, pos);
                                 updatePreview();
                             }
-                            editBaseTabs[item.tid] = item.mergedText;
+                            // No edit is pending after this save. The next input
+                            // captures a fresh base.
+                            delete editBaseTabs[item.tid];
                             lastMergedRemoteKeys[item.tid] = item.mergeKey;
                             if (tab.is_secret && item.sealed) tab.encrypted_blob = item.sealed;
                             sentTabSnapshots.set(item.tid, { deleted: false, name: tab.name, content: item.mergedText, is_secret: !!tab.is_secret });
@@ -9672,11 +9685,13 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             delete lastSyncedServerTabs[tid];
                             dirtyTabIds.delete(tid);
                             deletedTabIds.delete(tid);
+                            delete editBaseTabs[tid];
                         } else {
                             lastSyncedServerTabs[tid] = { content: snap.content };
                             const cur = tabsData[tid];
                             if (cur && cur.content === snap.content && cur.name === snap.name && !!cur.is_secret === snap.is_secret) {
                                 dirtyTabIds.delete(tid);
+                                delete editBaseTabs[tid];
                                 if (!cur.is_secret) {
                                     if (lastRemoteTabs[tid] !== undefined && lastRemoteTabs[tid] !== snap.content) {
                                         previousOwnSaveBases[tid] = lastRemoteTabs[tid];
