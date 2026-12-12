@@ -1,4 +1,4 @@
-# QuickPad ⚡ (v4.8 Pro — Zero-Knowledge Real-Time Scratchpad)
+# QuickPad ⚡ (v4.9 Pro — Zero-Knowledge Real-Time Scratchpad)
 
 QuickPad is a hyper-fast, serverless, real-time scratchpad engineered for absolute privacy and frictionless productivity. Designed to eliminate the bloat of modern note-taking: **no logins, no accounts, no tracking cookies, and no data harvesting**. You open the link, type, sketch, format, and collaborate.
 
@@ -8,12 +8,19 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 
 ---
 
+## ✨ What's New in Version 4.9 Pro
+
+- 🔐 **Read-only links are separate-key snapshots.** A view link now carries its own view key, not the edit key. The live notes are sealed with the edit key; the view page can decrypt only a sealed snapshot of the current notes. Old view links that carried an edit key are rejected.
+- 🗂️ **Live notes use a one-way document id.** Firestore sees `workspace_<sha256(edit-key)>`, never the edit key itself. The key stays in the URL fragment on the client, so the database still cannot decrypt notes.
+- 🛡️ **Firestore rules split the two documents.** The bare workspace id is legacy read-only. Live note reads, writes, deletes, and strokes need the one-way live id. The sealed view snapshot has its own view-key-derived id. The rules are in `firestore.rules` and still need to be applied to the Firebase project.
+- 🧪 **Read-only flow test.** The test suite now opens a view link, checks that it cannot edit or expose the live note, checks that the view page sends no writes, and checks that old edit-key view links fail.
+
 ## ✨ What's New in Version 4.8 Pro
 
 - 🔐 **Authenticated QPV3 Encryption Engine (`qp-crypto.js`):** Notes, whiteboards, live strokes, tab names (`QPN3`), burn notes, DMs, protected share links, and P2P Wormhole signaling are all sealed with authenticated **AES-256-CBC + HMAC-SHA256** envelopes (`QPV3S` SHA-512 key schedule for workspace keys; `QPV3P` PBKDF2-SHA256 at 600,000 iterations for passphrase-protected tabs and links) with automatic backward-compatible unwrapping of legacy notes.
 - 🗒️ **Grid-First Notes Home on Every Device:** QuickPad opens on a Google Keep-style card grid. There is no tab strip: open a note card to edit, and use the **Notes** button or `Alt+G` to return to the grid. Pins, colors, labels, search, rename and delete live on the cards. Phones show a two-column grid.
 - 🛡️ **100% Self-Hosted Zero-CDN Runtime & Fail-Closed SRI Boot:** Every script, font, and stylesheet (KaTeX, Highlight.js, Marked, DOMPurify, CryptoJS, Firebase, Mermaid, PDF.js, Mammoth, Fira Code, Inter, Lora) is served directly from this origin, pinned with SHA-384 Subresource Integrity hashes, and enforced under a strict inline-free `script-src 'self'` CSP across `_headers` and `vercel.json`.
-- 🧪 **Isolated `sandbox.html` Code Runner (Online & Offline):** JavaScript, HTML, and SVG execution runs inside a dedicated sandboxed origin document with strict network-blocked CSP (`connect-src 'none'`, `default-src 'none'`) and full offline Service Worker v160 support.
+- 🧪 **Isolated `sandbox.html` Code Runner (Online & Offline):** JavaScript, HTML, and SVG execution runs inside a dedicated sandboxed origin document with strict network-blocked CSP (`connect-src 'none'`, `default-src 'none'`) and full offline Service Worker v162 support.
 - 📱 **Tablet & Mobile Touch Ergonomics:** Touch-friendly Rename (`✏️`) and Delete (`🗑️`) actions inside each note card menu, notched-device `safe-area-inset` HUD support, and `16px` mobile inputs to prevent iOS Safari auto-zoom.
 
 ---
@@ -26,7 +33,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 - 🍎 **Native macOS Quick Keys & Shortcut Overhaul:** Deep support for Mac keyboard ergonomics (`⌥ Option + M`, `⌥ Option + S`, `⌥ Option + 2`, `⌥ Option + 1`, `⌥ Option + N`) with dynamic Mac/Windows UI badges (`⌥` / `⌘` vs `Alt` / `Ctrl`), preserving native OS window/tab shortcuts and AltGr character entry.
 - 👥 **Real-Time Isolated Multi-Pane Tab Sync:** Tabs created, deleted, or synchronized remotely update secondary split-note dropdown menus immediately without closing and reopening Pane 2.
 - 🎯 **Tab-Isolated Laser Pointers & Collaborative Presence:** Multi-user laser pointers and visual presence are strictly isolated to their active note tab, preventing cross-tab pointer pollution during multi-note collaboration.
-- ⚡ **Zero-Leak Offline QR Codes & Hardened PWA Cache Engine (v160):** 100% client-side offline QR code rendering (keys never leave the browser), hardened Service Worker v160 excluding sensitive query URLs from cache storage, and clean instant PWA updates.
+- ⚡ **Zero-Leak Offline QR Codes & Hardened PWA Cache Engine (v162):** 100% client-side offline QR code rendering (keys never leave the browser), hardened Service Worker v162 excluding sensitive query URLs from cache storage, and clean instant PWA updates.
 
 ---
 
@@ -56,7 +63,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 - 🛡️ **Zero-Knowledge & Privacy Inspector:** Click the floating shield in the header to view a real-time cryptographic audit. Features split-screen plaintext vs. ciphertext comparison, the exact envelope format and random IV/salt parameters in use, a plain-language list of the non-secret metadata that does travel (cursors, timestamps, tab order), and one-click log export.
 - ✍️ **Floating Text Formatting Mini-Toolbar:** Medium/Notion-style contextual formatting bar appears automatically whenever you highlight text. Format bold, italics, headings, strikethrough, checklists, links, inline code, and blockquotes with zero markdown memory required.
 - 🎨 **Social Note & Code Card Generator:** Turn any note or code snippet into a gorgeous, high-resolution (retina 2x) image card with custom themes (*Cyber Cyan, Matrix Neon, Sunset Crimson, Neon Nebula, Midnight Slate*), macOS window chrome, tab title, and watermark. One-click PNG download or direct clipboard copy for Twitter/X, Discord, and documentation.
-- 🔐 **Password-Protected Read-Only Sharing:** Share read-only notes protected by custom or randomly generated passcodes. The decryption key is client-encrypted so observers must enter the password to decrypt the note locally.
+- 🔐 **Password-Protected View Links:** Share a view page protected by a custom or randomly generated passcode. The view link carries a separate snapshot key, never the edit key, so it cannot be turned into an edit link. The snapshot is sealed with that key; the passcode protects the key.
 - 🍅 **Pomodoro Focus Timer in the HUD:** Integrated 25-minute focus and 5-minute break cycles built directly into the bottom status bar with play/pause/reset controls and procedural Web Audio acoustic chime bells.
 - 🏷️ **Rename From the Note Card:** Open a card menu and choose **Rename note** to change its name, including switching a note to or from a whiteboard (`.draw`).
 - ⏱️ **Word Count & Reading Time HUD:** Real-time word counter and estimated reading time indicator displayed alongside character count in the live HUD.
@@ -117,11 +124,11 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 
 - 🖥️ **Adaptive Multi-Stage Desktop Responsiveness:** Automatically collapses top menu buttons into sleek glass icon buttons and streamlines the bottom HUD into an ultra-clean 28px status bar with an interactive `⚡ Tools` dropup menu, ensuring tabs and notes have maximum breathing room with zero overflow.
 - 📲 **Fluid Touch Navigation:** The bottom Live HUD supports smooth drag-and-swipe horizontal scrolling with hidden scrollbars, optimized for smartphones, tablets, and desktops alike.
-- 📴 **Progressive Web App (PWA v160):** Full offline caching with Service Worker v160, background sync resilience, and installability to home screens on iOS, Android, macOS, and Windows.
+- 📴 **Progressive Web App (PWA v162):** Full offline caching with Service Worker v162, background sync resilience, and installability to home screens on iOS, Android, macOS, and Windows.
 - 🌗 **Split View & Markdown:** Side-by-side live Markdown preview with automated syntax highlighting via Highlight.js and interactive task list checkboxes.
 - 🔤 **Typography Controls:** Switch between Monospace (`Fira Code`), Sans-Serif (`Inter`), and Serif (`Lora`) typography with instant font size scaling (`A-` / `A+`).
 - 🎨 **Custom Themes & Screensaver:** 6 cyber neon themes, custom hex background picker, and customizable idle Matrix screensaver.
-- 🔗 **Read-Only Links:** Share a special `?view=` link that allows observers to watch live without write permissions, with optional passcode encryption.
+- 🔗 **View Links:** Share a special `?view=` link that opens a sealed read-only snapshot, with optional passcode encryption. The link uses a different key from the edit link. Live notes live under a one-way id (`workspace_<sha256(edit-key)>`); the edit key stays in the URL fragment and is never sent to Firestore. The sealed snapshot lives at a view-key-derived id (`workspace_view_<sha256(view-key)>`); the bare id is legacy read-only. Firestore rules refuse note writes and deletes on the bare id.
 
 ---
 
@@ -162,30 +169,64 @@ QuickPad is engineered for **zero trust and total anonymity**. It uses a serverl
 *   **Relayed Peer Privacy:** Relayed notes, whiteboards, and DMs never expose your IP address to collaborators (direct WebRTC P2P Wormhole file beams negotiate peer-to-peer routes only when you explicitly initiate/accept a transfer).
 *   **Authenticated Encryption:** Notes, whiteboard canvases, live strokes and tab names are sealed locally in a **QPV3 envelope** (AES-256-CBC + HMAC-SHA256, fresh IV per payload). Workspace keys use a SHA-512 key schedule; passphrase-protected tabs and standalone vaults use **PBKDF2-SHA256 at 600,000 iterations** (150,000-recorded fallback where WebCrypto is unavailable). Direct messages are encrypted using **RSA-OAEP 2048-bit with SHA-256** and CSPRNG hybrid session keys. Tabs written by older releases keep their original CryptoJS bodies and plaintext names until that tab is next saved, then upgrade to QPV3. Legacy CryptoJS vaults carry no integrity tag, so a wrong passphrase can yield garbage instead of a clean rejection; QPV3 vaults reject a wrong key.
 *   **No Third-Party Code at Runtime:** Every script library is served from this origin and pinned with a subresource-integrity hash (including Mermaid, PDF.js and Mammoth, which load on demand). Fonts and stylesheets are self-hosted too; SRI cannot cover `@font-face`, and stylesheet hashes would have to be skipped for `file://` pages, so those rely on the strict `script-src 'self'` Content-Security-Policy (with `X-Frame-Options: DENY`, `nosniff` and a no-referrer policy on hosts that apply the bundled `_headers`/`vercel.json`).
-*   **Zero-Trace Ephemeral Storage:** Once a tab, workspace, or burn note is deleted or reaches expiration, ciphertext and subcollection data are wiped from the database.
+*   **Burn Cleanup:** Once a workspace is burned or reaches expiration, the live tabs, strokes, and keys are removed from the workspace. The host may keep older copies in backups for its retention period. Burn is not a guarantee of forensic erasure.
 
 ### Firestore Security Rules
-To prevent web scrapers from mass-downloading ciphertext, the database explicitly bans listing documents. A user can only access a workspace if they know the exact cryptographically random Token ID.
+To prevent web scrapers from mass-downloading ciphertext, the database explicitly bans listing documents. Live notes live under a one-way document id (`workspace_<sha256(edit-key)>`); the edit key itself never reaches Firestore. The sealed read-only snapshot lives under a second one-way id (`workspace_view_<sha256(view-key)>`). The bare workspace id is legacy read-only. A known workspace id can read only legacy ciphertext; it cannot read, change, or delete a live note or its snapshot.
 
 ```javascript
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isLiveLinkId(id) {
+      return id.matches('^[A-Za-z0-9]{6,}_[a-f0-9]{40}$');
+    }
+    function isViewSnapshotId(id) {
+      return id.matches('^[A-Za-z0-9]{6,}_view_[a-f0-9]{40}$');
+    }
+    function isBareWorkspaceId(id) {
+      // A legacy workspace id is alphanumeric and has no underscore.
+      return id.matches('^[A-Za-z0-9]{6,}$');
+    }
+
     match /workspaces/{workspaceId} {
-      allow get, create, update, delete: if true;
+      allow get: if isBareWorkspaceId(workspaceId) ||
+        isLiveLinkId(workspaceId) || isViewSnapshotId(workspaceId);
       allow list: if false; // CRITICAL: Blocks scraping
+      allow create: if isLiveLinkId(workspaceId) ||
+        (isViewSnapshotId(workspaceId) && request.resource.data.keys().hasOnly(['view']));
+      allow update: if isLiveLinkId(workspaceId) ||
+        (isViewSnapshotId(workspaceId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['view']));
+      allow delete: if isLiveLinkId(workspaceId);
 
       match /strokes/{strokeId} {
-        allow get, list, create, delete: if true; // Scoped to known workspaceId
+        allow get, list, create, delete: if isLiveLinkId(workspaceId);
       }
     }
     match /burn_notes/{burnId} {
       allow get, create, update, delete: if true;
-      allow list: if false; 
+      allow list: if false;
     }
   }
 }
 ```
+
+The canonical rules are in `firestore.rules`; keep the snippet above in sync with that file. `firebase.json` points at it. Apply them in the Firebase Console (**Firestore Database → Rules → paste → Publish**) or with `firebase deploy --only firestore:rules`. Deploy the v4.9 app before or together with the rules: a v4.8 client saves to the bare id, which these rules make read-only. Applying the rules first blocks old clients. Existing workspaces stored under the bare id are read until the next save, which moves the live note to the one-way live id.
+
+View links created by older releases are no longer valid; ask the sender for a new link.
+
+### Test the Firestore Rules Locally
+
+The rules test uses the local Firestore emulator, not the live project. It needs Java 21 (tested with Temurin 21.0.13.1) and `npm install`. `firebase-tools` is a development-only dependency.
+
+```bash
+npm run test:rules
+```
+
+Run `npm run test:all` to run the app tests and then the rules test. The rules test checks that the bare id can read only its legacy document, cannot create, update, delete, or list workspaces, and cannot read or change the live note or the view snapshot. It also checks the live and view document limits and the strokes path.
+
+The test proves path separation. A guessed 40-hex id is a different document, and a 40-hex hash is not guessable in practice. A person who has a live or view link can use that link's capability; the bare id cannot.
 
 ---
 
@@ -198,6 +239,8 @@ QuickPad is a static PWA (Progressive Web App). There is no Node.js build step o
 3. Replace the `firebaseConfig` object in `app.js` with your own Firebase project credentials.
 4. Apply the Firestore Security Rules shown above in your Firebase Console.
 5. Deploy the folder directly to Netlify, Vercel, Cloudflare Pages, or any static host.
+
+For an existing site, the order is different: deploy the v4.9 app first (or together with the rules). Never apply these rules before v4.9 is live, because a v4.8 client saves to the bare id, which these rules make read-only. Uploading to GitHub is not a deployment; wait until the host serves v4.9.
 
 **Integrity hashes:** every script in `vendor/` and `qp-crypto.js` is pinned with a SHA-384 hash in `boot-vendor.js` (fail-closed by design over HTTP/HTTPS). If you modify any pinned file, regenerate its hash (`openssl dgst -sha384 -binary <file> | openssl base64 -A`) and update `boot-vendor.js` before deploying.
 

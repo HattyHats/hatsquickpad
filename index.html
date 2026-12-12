@@ -16,7 +16,7 @@
     <!-- `file:` is listed only for pages opened from disk: Chromium matches 'self' by scheme
          there, while Firefox/Safari treat a file document as an opaque origin and would block
          every local script. Response headers stay stricter than this meta on real hosts. -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' file:; style-src 'self' 'unsafe-inline' file:; img-src 'self' data: blob: https: file:; font-src 'self' file:; connect-src 'self' https://firestore.googleapis.com https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com; frame-src 'self' blob: file:; worker-src 'self' blob: file:; media-src 'self' blob: file:; object-src 'none'; base-uri 'none'; form-action 'none'; manifest-src 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' file:; style-src 'self' 'unsafe-inline' file:; img-src 'self' data: blob: file: https://www.google.com/images/cleardot.gif; font-src 'self' file:; connect-src 'self' https://firestore.googleapis.com https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com; frame-src 'self' blob: file:; worker-src 'self' blob: file:; media-src 'self' blob: file:; object-src 'none'; base-uri 'none'; form-action 'none'; manifest-src 'self'">
 
     <!-- PWA Setup -->
     <link rel="manifest" href="manifest.json">
@@ -28,7 +28,7 @@
     <link rel="stylesheet" href="vendor/fonts.css">
     <link rel="stylesheet" href="vendor/katex/katex.min.css">
     <link rel="stylesheet" href="vendor/atom-one-dark.min.css">
-    <link rel="stylesheet" href="style.css?v=128">
+    <link rel="stylesheet" href="style.css?v=129">
 
     <!-- Every library is served from this origin; boot-vendor.js pins each one
          with subresource integrity over http(s) and loads them in order. -->
@@ -69,7 +69,7 @@
             <div id="privacy-inspector-btn" class="brand-badge" role="button" tabindex="0" title="QuickPad Zero-Knowledge Workspace • Click for Privacy Inspector">
                 <span class="brand-icon">⚡</span>
                 <span class="brand-title">QUICKPAD</span>
-                <span class="brand-ver-tag">v4.8</span>
+                <span class="brand-ver-tag">v4.9</span>
                 <span class="brand-shield" title="E2EE AES-256 Active • Zero-Knowledge Privacy Inspector">🛡️</span>
             </div>
 
@@ -654,9 +654,9 @@
             </div>
             
             <div class="form-group">
-                <label for="profile-avatar-input">Or Image Link / URL (Optional)</label>
-                <input type="url" id="profile-avatar-input" placeholder="https://example.com/avatar.png" autocomplete="off">
-                <span class="input-hint">Direct link to any PNG/JPG image or GIF online.</span>
+                <label for="profile-avatar-input">Remote Image Link (Disabled)</label>
+                <input type="url" id="profile-avatar-input" placeholder="Remote image links are blocked for privacy" autocomplete="off" disabled>
+                <span class="input-hint">Use the avatar upload button above. Remote links would reveal your IP address to another site.</span>
             </div>
             
             <button id="save-profile-btn" class="btn primary-action btn-full" style="padding:12px; font-size:1rem; margin-top:8px;">Save Profile</button>
@@ -668,9 +668,9 @@
         <div class="modal-content modal-standard info-modal-content">
             <span id="close-info" class="close-btn" role="button" tabindex="0" aria-label="Close">&times;</span>
             <div class="text-center" style="margin-bottom: 20px;">
-                <div class="splash-badge" style="display:inline-block;margin-bottom:8px;">VERSION 4.8 PRO</div>
+                <div class="splash-badge" style="display:inline-block;margin-bottom:8px;">VERSION 4.9 PRO</div>
                 <h2 class="neon-text" style="font-size: 1.8rem; margin-bottom: 4px;">QuickPad</h2>
-                <p style="color: var(--primary-color); font-family: monospace; font-size: 0.85rem;">Zero-Knowledge Real-Time Scratchpad • v4.8 Pro</p>
+                <p style="color: var(--primary-color); font-family: monospace; font-size: 0.85rem;">Zero-Knowledge Real-Time Scratchpad • v4.9 Pro</p>
             </div>
             
             <p class="info-intro">QuickPad is a hyper-fast, serverless scratchpad that syncs instantly across your devices. Engineered for pure speed and absolute privacy: <strong>no accounts, no trackers, and no server-side plaintext storage</strong>. Open the link, type, and share.</p>
@@ -847,7 +847,7 @@
         <div class="modal-content modal-standard">
             <span id="close-share" class="close-btn" role="button" tabindex="0" aria-label="Close">&times;</span>
             <h2 class="neon-text modal-title">Share Workspace</h2>
-            <p class="modal-subtitle">Collaborate live in real-time or share read-only notes with zero-knowledge privacy.</p>
+            <p class="modal-subtitle">Collaborate live in real-time. View links open a read-only page, but they are a convenience, not a write lock.</p>
             
             <div class="form-group" id="share-edit-group">
                 <label for="share-edit-link">✏️ Full Collaboration Link (Read & Write)</label>
@@ -858,11 +858,12 @@
             </div>
 
             <div class="form-group" style="margin-top:14px;">
-                <label for="share-view-link" style="color: #ffb000;">👁️ Read-Only Link (View Only)</label>
+                <label for="share-view-link" style="color: #ffb000;">👁️ View Link (opens read-only page)</label>
                 <div class="copy-input-row">
                     <input type="text" id="share-view-link" readonly class="share-url-input readonly-accent">
-                    <button type="button" id="copy-view-link" class="btn primary-action" title="Copy Read-Only Link">📋 Copy</button>
+                    <button type="button" id="copy-view-link" class="btn primary-action" title="Copy View Link">📋 Copy</button>
                 </div>
+                <span class="input-hint" style="margin-top:5px; display:block; font-size:0.75rem; color:#ffb000;">⚠️ This link contains the workspace key. A technical reader can turn it into an edit link. Share it only with people you trust with edit access.</span>
             </div>
 
             <!-- Optional Password Protection for Read-Only Link -->
@@ -881,11 +882,11 @@
             </div>
 
             <div class="share-qr-section">
-                <div class="menu-label" style="margin-bottom: 8px;">Mobile QR Code (100% On-Device)</div>
+                <div class="menu-label" id="share-qr-caption" style="margin-bottom: 8px;">Mobile QR Code (100% On-Device)</div>
                 <div class="qr-wrapper-mini">
                     <img id="share-qr-img" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="Workspace QR Code" class="share-qr-img">
                 </div>
-                <span class="input-hint">Generated offline in your browser — scan with any phone camera to open on mobile.</span>
+                <span class="input-hint" id="share-qr-hint">Generated offline in your browser. Scan with any phone camera to open it on mobile.</span>
             </div>
         </div>
     </div>

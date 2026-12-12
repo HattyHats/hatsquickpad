@@ -1,0 +1,58 @@
+rules_version = '2';
+
+// QuickPad workspace rules.
+//
+// A live note is addressed by a one-way id: <workspace>_<sha256(edit-key)>.
+// A read-only snapshot is addressed by a view-key-derived id:
+//   <workspace>_view_<sha256(view-key)>.
+// The bare workspace id is legacy-only: it may be read for migration, but it
+// cannot be created, changed, or deleted. A known bare id therefore cannot
+// read, change, or remove a live note or its read-only snapshot.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isLiveLinkId(id) {
+      return id.matches('^[A-Za-z0-9]{6,}_[a-f0-9]{40}$');
+    }
+
+    function isViewSnapshotId(id) {
+      return id.matches('^[A-Za-z0-9]{6,}_view_[a-f0-9]{40}$');
+    }
+
+    function isBareWorkspaceId(id) {
+      // A legacy workspace id is alphanumeric and has no underscore.
+      return id.matches('^[A-Za-z0-9]{6,}$');
+    }
+
+    match /workspaces/{workspaceId} {
+      // The bare id is read-only so old workspaces can migrate. The live and
+      // view documents each have a one-way id.
+      allow get: if isBareWorkspaceId(workspaceId) ||
+        isLiveLinkId(workspaceId) ||
+        isViewSnapshotId(workspaceId);
+      allow list: if false;
+
+      // Live notes may be created. A view document may start with only `view`.
+      allow create: if isLiveLinkId(workspaceId) ||
+        (isViewSnapshotId(workspaceId) &&
+          request.resource.data.keys().hasOnly(['view']));
+
+      // Live notes may change. A view document may change only its snapshot.
+      allow update: if isLiveLinkId(workspaceId) ||
+        (isViewSnapshotId(workspaceId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['view']));
+
+      // Only the full live link may delete the live document.
+      allow delete: if isLiveLinkId(workspaceId);
+
+      match /strokes/{strokeId} {
+        allow get, list, create, delete: if isLiveLinkId(workspaceId);
+      }
+    }
+
+    // Burn notes keep their existing separate link model.
+    match /burn_notes/{burnId} {
+      allow get, create, update, delete: if true;
+      allow list: if false;
+    }
+  }
+}

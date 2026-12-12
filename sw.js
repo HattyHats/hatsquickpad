@@ -1,4 +1,4 @@
-const CACHE_NAME = 'quickpad-v160';
+const CACHE_NAME = 'quickpad-v162';
 const ASSETS = [
   './',
   './index.html',
@@ -20,6 +20,7 @@ const ASSETS = [
   './vendor/katex/auto-render.min.js',
   './vendor/firebase-app-compat.js',
   './vendor/firebase-firestore-compat.js',
+  './vendor/pdf.worker.min.js',
   './icon.png',
   './icon-192.png',
   './icon-512.png',
