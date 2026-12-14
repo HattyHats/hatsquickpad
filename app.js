@@ -839,7 +839,9 @@
         // Keep a wide window. A slow connection can deliver an older own body
         // many saves late; a short window let that body be merged as if a
         // collaborator had written it, and the note repeated its last words.
-        while (recent.length > 64) recent.shift();
+        // 4096 saves cover about one hour of continuous typing; the entries
+        // are tiny hashes.
+        while (recent.length > 4096) recent.shift();
     }
     let activeTabId = 'main';
     let tabsData = { 'main': { name: 'main.txt', content: '', is_encrypted: false } };
@@ -4929,6 +4931,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     const parsedTabs = deserializeTabsFromLocalCache(cachedTabsRaw, cachedTabsKey);
                     if (parsedTabs && typeof parsedTabs === 'object' && Object.keys(parsedTabs).length > 0) {
                         tabsData = parsedTabs;
+                        // The cached body was saved by this device in an earlier
+                        // session. Remember it so a late snapshot of that body
+                        // is not merged into newer text after a reload.
+                        for (const cachedTid in tabsData) {
+                            if (tabsData[cachedTid] && !tabsData[cachedTid].is_secret) {
+                                rememberSentBody(cachedTid, tabsData[cachedTid].content || '');
+                            }
+                        }
                         // Seed lastSyncedServerTabs from cache so local deletions before first snapshot are preserved
                         for (const tid in tabsData) {
                             if (tabsData[tid] && !tabsData[tid].is_secret) {
@@ -5876,6 +5886,60 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     // two copies of the same phrase, not as two separate edits.
     const NEAR_DUPLICATE_PREFIX = 12;
 
+    // A cloud body can be an old copy of this note with one word changed or a
+    // short old tail. The local note is longer. Merging that body pasted the
+    // old words into the sentence again. This is true only when both copies
+    // agree except for a small middle part, so real edits stay separate.
+    // True when a remote insertion is mostly text the local note already
+    // holds. Adding it would copy the same passage again.
+    function insertionAlreadyInLocal(ins, local) {
+        if (!ins || !local || ins.length < 12) return false;
+        if (local.includes(ins)) return true;
+        const anchor = ins.slice(0, 8);
+        let from = 0;
+        let tries = 0;
+        while (from <= local.length - anchor.length && tries++ < 32) {
+            const q = local.indexOf(anchor, from);
+            if (q < 0) return false;
+            let matched = anchor.length;
+            while (matched < ins.length && q + matched < local.length &&
+                local.charAt(q + matched) === ins.charAt(matched)) matched++;
+            if (matched >= Math.min(ins.length, 16) && matched >= ins.length * 0.75) return true;
+            from = q + 1;
+        }
+        return false;
+    }
+
+    // A cloud body can be an old copy of this note with one word changed or a
+    // short old tail, while the local note goes on. Merging that body pasted
+    // the old words into the sentence again. Only the remote side needs a
+    // small changed part; the local text can have any amount of new text.
+    function isNearSameNoteCopy(remote, local) {
+        if (!remote || !local || local.length < remote.length || local.length < 24) return false;
+        const prefix = commonPrefixLength(remote, local);
+        // The old body ends with a short changed tail, and the local text goes on.
+        if (prefix >= remote.length - 12) return true;
+        let suffix = 0;
+        const maxSuffix = Math.min(remote.length - prefix, local.length - prefix);
+        while (suffix < maxSuffix &&
+            remote.charAt(remote.length - 1 - suffix) === local.charAt(local.length - 1 - suffix)) suffix++;
+        // The remote differs from the local text only in a small middle part.
+        return remote.length - prefix - suffix <= 32;
+    }
+
+    // True when the base can become the remote body by deleting one span and
+    // nothing else. That is a real collaborator deletion, not an old copy
+    // with changed words, so the deletion must still apply.
+    function isDeletedCopyOfBase(base, remote) {
+        if (!base || !remote || base.length <= remote.length) return false;
+        const prefix = commonPrefixLength(base, remote);
+        let suffix = 0;
+        const maxSuffix = Math.min(base.length - prefix, remote.length - prefix);
+        while (suffix < maxSuffix &&
+            base.charAt(base.length - 1 - suffix) === remote.charAt(remote.length - 1 - suffix)) suffix++;
+        return prefix + suffix === remote.length;
+    }
+
     function mergeConcurrentEdits(base, local, remote, localCursor = 0) {
         base = base || '';
         local = local || '';
@@ -5890,12 +5954,18 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (base === remote) return done(local);
         if (local === remote) return done(local);
 
-        // A cloud body that is only the beginning of the local text is an
-        // older copy of this note. It holds nothing the local text lacks, so
-        // merging it can only paste an old fragment again. Exception: when
-        // the base shows the remote deleted its own tail, apply that deletion
-        // instead of reviving the words the other writer removed.
-        if (remote && local.length > remote.length && local.startsWith(remote) &&
+        // A cloud body that is the beginning of the local text, or nearly the
+        // beginning, is an older copy of this note. It holds nothing the local
+        // text lacks, so merging it can only paste an old fragment again. A
+        // real collaborator deletion removes one span from the base; that must
+        // still apply. Exception: when the base shows the remote deleted its
+        // own tail, apply that deletion too.
+        // A clean local text (local equals the base) must still accept a
+        // remote rewrite, so the guard needs a local change.
+        const staleLocalPrefix = remote && local.length >= remote.length && local !== base &&
+            (local.startsWith(remote) ||
+                (isNearSameNoteCopy(remote, local) && !isDeletedCopyOfBase(base, remote)));
+        if (staleLocalPrefix &&
             !(base && base.length > remote.length && base.startsWith(remote))) return done(local);
 
         // With no shared base, one side may already hold the other. Take the
@@ -5963,6 +6033,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             }
             p = Math.max(0, Math.min(p, local.length));
             if (local.slice(p, p + ins.length) === ins) return done(local);
+            if (insertionAlreadyInLocal(ins, local)) return done(local);
             // Do not insert a near-identical phrase that the local text at the
             // insertion point already holds. This is the old-tail duplicate.
             if (commonPrefixLength(ins, local.slice(p)) >= NEAR_DUPLICATE_PREFIX) return done(local);
@@ -5980,10 +6051,20 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             if (cLocal.insertedText === cRemote.insertedText) return done(local);
             if (!cLocal.insertedText) return done(remote);
             if (!cRemote.insertedText) return done(local);
+            // The other side's replacement is already in this text. Adding it
+            // would copy the same passage again.
+            const remoteAlreadyLocal = insertionAlreadyInLocal(cRemote.insertedText, local);
+            const localAlreadyRemote = insertionAlreadyInLocal(cLocal.insertedText, remote);
+            if (remoteAlreadyLocal || localAlreadyRemote) {
+                return done(remoteAlreadyLocal ? local : remote);
+            }
             // Both clients replaced the same text with different words. Keep
             // both words instead of silently dropping one side.
             const first = cLocal.insertedText;
             const second = cRemote.insertedText;
+            if (commonPrefixLength(first, second) >= NEAR_DUPLICATE_PREFIX) {
+                return done(first.length >= second.length ? local : remote);
+            }
             const separator = (/[A-Za-z0-9]$/.test(first) && /^[A-Za-z0-9]/.test(second)) ? ' ' : '';
             const combined = base.slice(0, cLocal.start) + first + separator + second + base.slice(cRemote.start + cRemote.delCount);
             return done(combined);
