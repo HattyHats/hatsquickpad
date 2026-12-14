@@ -814,12 +814,32 @@
             !options.isInitialLoad && options.content !== options.localContent;
     }
 
+    // True when a cloud body is a note body this device sent in this session.
+    // Such a body is our own history, not a collaborator edit. Merging it into
+    // newer local text pasted the old tail into the sentence again.
+    function isOwnSentBody(tid, text) {
+        if (!tid || typeof text !== 'string' || text === '') return false;
+        if (lastSentByMeTabs[tid] !== undefined && lastSentByMeTabs[tid] === text) return true;
+        const keys = lastSentBodyKeys[tid];
+        return Array.isArray(keys) && keys.includes(contentFingerprint(text));
+    }
+
+    // True when a snapshot must never be merged into the local note: this
+    // device already sent that body earlier, so the local text is newer.
+    function isStaleOwnHistoryBody(tid, localText, remoteText) {
+        return typeof remoteText === 'string' && remoteText !== '' &&
+            remoteText !== localText && isOwnSentBody(tid, remoteText);
+    }
+
     function rememberSentBody(tid, text) {
         if (!tid) return;
         const key = contentFingerprint(text);
         const recent = lastSentBodyKeys[tid] || (lastSentBodyKeys[tid] = []);
         if (recent[recent.length - 1] !== key) recent.push(key);
-        while (recent.length > 8) recent.shift();
+        // Keep a wide window. A slow connection can deliver an older own body
+        // many saves late; a short window let that body be merged as if a
+        // collaborator had written it, and the note repeated its last words.
+        while (recent.length > 64) recent.shift();
     }
     let activeTabId = 'main';
     let tabsData = { 'main': { name: 'main.txt', content: '', is_encrypted: false } };
@@ -5069,8 +5089,17 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 const base = (lastSyncedServerTabs[data.tid] && lastSyncedServerTabs[data.tid].content) || '';
                                 const localStr = tabsData[data.tid].content || '';
                                 if (localStr !== incomingContent) {
-                                    const mergedRes = mergeConcurrentEdits(base, localStr, incomingContent, editor ? editor.selectionStart : 0);
-                                    incomingContent = mergedRes.text;
+                                    // Another tab of this user can hold an older copy of
+                                    // the note. The longer text already holds the shorter
+                                    // one, so never merge an old tail back into it.
+                                    if (incomingContent.startsWith(localStr)) {
+                                        // The incoming text already holds the local copy.
+                                    } else if (localStr.startsWith(incomingContent)) {
+                                        incomingContent = localStr;
+                                    } else {
+                                        const mergedRes = mergeConcurrentEdits(base, localStr, incomingContent, editor ? editor.selectionStart : 0);
+                                        incomingContent = mergedRes.text;
+                                    }
                                 }
                             } else {
                                 dirtyTabIds.delete(data.tid);
@@ -5843,6 +5872,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         return changed ? merged.join('\n') : null;
     }
 
+    // Two insertions that share this many leading characters are treated as
+    // two copies of the same phrase, not as two separate edits.
+    const NEAR_DUPLICATE_PREFIX = 12;
+
     function mergeConcurrentEdits(base, local, remote, localCursor = 0) {
         base = base || '';
         local = local || '';
@@ -5856,6 +5889,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (base === local) return done(remote);
         if (base === remote) return done(local);
         if (local === remote) return done(local);
+
+        // A cloud body that is only the beginning of the local text is an
+        // older copy of this note. It holds nothing the local text lacks, so
+        // merging it can only paste an old fragment again. Exception: when
+        // the base shows the remote deleted its own tail, apply that deletion
+        // instead of reviving the words the other writer removed.
+        if (remote && local.length > remote.length && local.startsWith(remote) &&
+            !(base && base.length > remote.length && base.startsWith(remote))) return done(local);
 
         // With no shared base, one side may already hold the other. Take the
         // superset. With a base, the three-way merge below is authoritative:
@@ -5890,6 +5931,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     if (cLocal.insertedText === ins) return done(local);
                     if (cLocal.insertedText.includes(ins)) return done(local);
                     if (ins.includes(cLocal.insertedText)) return done(remote);
+                    // The local text already starts with the same words. A
+                    // stale copy of this note must not paste them a second time.
+                    if (commonPrefixLength(ins, local.slice(cLocal.start)) >= NEAR_DUPLICATE_PREFIX) return done(local);
                     const first = cLocal.insertedText <= ins ? cLocal.insertedText : ins;
                     const second = cLocal.insertedText <= ins ? ins : cLocal.insertedText;
                     // Both users typed the same separator before their words. The
@@ -5919,6 +5963,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             }
             p = Math.max(0, Math.min(p, local.length));
             if (local.slice(p, p + ins.length) === ins) return done(local);
+            // Do not insert a near-identical phrase that the local text at the
+            // insertion point already holds. This is the old-tail duplicate.
+            if (commonPrefixLength(ins, local.slice(p)) >= NEAR_DUPLICATE_PREFIX) return done(local);
             const merged = local.slice(0, p) + ins + local.slice(p);
             return done(merged, localCursor >= p ? localCursor + ins.length : localCursor);
         }
@@ -6404,6 +6451,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     (!isServerSecret || !wasSealed || (Number(sTab.lock_epoch) || 0) < manifestEpoch);
                                 const lockedNow = isServerSecret || manifestLocked;
                                 const serverMeta = (sTab.meta && typeof sTab.meta === 'object') ? normalizeNoteMeta(sTab.meta) : null;
+                                // Set below when the cloud body is an older save from
+                                // this device. Declared here so the end of the loop can
+                                // keep the newer sync base.
+                                let isOwnHistoryBody = false;
 
                                 if (!tabsData[tid]) { 
                                     const baseMeta = serverMeta || emptyNoteMeta();
@@ -6647,6 +6698,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         }
                                         continue;
                                     }
+                                    // A body this device sent earlier is our own history.
+                                    // The incoming snapshot is then older than the local text,
+                                    // so it must never be merged into the note.
+                                    isOwnHistoryBody = isStaleOwnHistoryBody(tid, localContent, content);
                                     // Keep the base from before the first snapshot. If the
                                     // user typed while the snapshot was in flight, merging
                                     // against the incoming text would discard the remote
@@ -6711,14 +6766,21 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                             // older prefix (a late echo).
                                             const stalePrefix = isDirtyLocally && tabsData[tid].is_secret &&
                                                 localContent !== content && localContent.includes(content);
-                                            const mergeResult = stalePrefix
+                                            const mergeResult = (stalePrefix || isOwnHistoryBody)
                                                 ? { text: localContent, cursor: currentCursor }
                                                 : mergeRemoteSnapshot(tid, baseContent, localContent, content, currentCursor, lastMergedRemoteKeys);
                                             finalContent = mergeResult.text;
                                             newCursorPos = mergeResult.cursor;
 
                                             tabsData[tid].content = finalContent;
-                                            if (finalContent !== localContent) {
+                                            if (isOwnHistoryBody) {
+                                                // The cloud can be behind this device. Keep
+                                                // the newer text and push it again so the
+                                                // next acknowledgement makes them match.
+                                                dirtyTabIds.add(tid);
+                                                tabsContentDirty = true;
+                                                scheduleWorkspaceSave();
+                                            } else if (finalContent !== localContent) {
                                                 dirtyTabIds.add(tid);
                                                 tabsContentDirty = true;
                                                 scheduleWorkspaceSave();
@@ -6732,8 +6794,11 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         }
                                         if (!isDrawTab) {
                                             // The base belongs to an active local edit.
-                                            // A clean tab has no edit to base.
-                                            if (dirtyTabIds.has(tid)) editBaseTabs[tid] = content;
+                                            // A clean tab has no edit to base. An old own
+                                            // body is not a merge base either.
+                                            if (isOwnHistoryBody) {
+                                                // Keep the current edit base.
+                                            } else if (dirtyTabIds.has(tid)) editBaseTabs[tid] = content;
                                             else delete editBaseTabs[tid];
                                         }
 
@@ -6797,8 +6862,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         }
                                     }
                                 }
-                                    lastSyncedServerTabs[tid] = { content: content };
-                                    if ((!isSelfWriter || lastRemoteTabs[tid] === undefined) && (!isServerSecret || tabsData[tid].secret_pass)) {
+                                    if (!isOwnHistoryBody) lastSyncedServerTabs[tid] = { content: content };
+                                    if (!isOwnHistoryBody && (!isSelfWriter || lastRemoteTabs[tid] === undefined) && (!isServerSecret || tabsData[tid].secret_pass)) {
                                         lastRemoteTabs[tid] = content;
                                         lastRemoteWasOwnSave[tid] = false;
                                     }
@@ -9516,9 +9581,15 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     }
                                 }
                                 const base = pickMergeBase(tid, localText, remoteText);
+                                // The cloud body can be an earlier save from this device.
+                                // Never merge own history into newer local text: that is
+                                // what pasted the last part of the sentence again.
+                                const remoteIsOwnHistory = isStaleOwnHistoryBody(tid, localText, remoteText);
                                 // No memo inside the retryable transaction. The memo
                                 // is updated only after the commit succeeds.
-                                const mergedText = mergeConcurrentEdits(base, localText, remoteText, 0).text;
+                                const mergedText = remoteIsOwnHistory
+                                    ? localText
+                                    : mergeConcurrentEdits(base, localText, remoteText, 0).text;
                                 const mergeKey = contentFingerprint(base) + '|' + contentFingerprint(remoteText);
                                 if (mergedText === localText && localText === remoteText) {
                                     results.push({ tid, mergedText, localText, mergeKey, wrote: false });
