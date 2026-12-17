@@ -1,4 +1,4 @@
-// Firestore rules test for QuickPad v4.9.
+// Firestore rules test for QuickPad v5.0.
 //
 // Run: npm run test:rules
 // Needs: Java 11+ and the firebase-tools dev dependency.

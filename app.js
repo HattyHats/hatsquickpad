@@ -1,4 +1,4 @@
-// QuickPad v4.9 - Universal Client Script
+// QuickPad v5.0 - Universal Client Script
 (function() {
     'use strict';
 
@@ -546,7 +546,7 @@
     const multiPane2CloseBtn = document.getElementById('multi-pane-2-close-btn');
     const multiPane2Editor = document.getElementById('multi-pane-2-editor');
     const multiPane2Preview = document.getElementById('multi-pane-2-preview');
-    const liveHud = document.getElementById('live-hud');
+    let liveHud = document.getElementById('live-hud');
     const hudChars = document.getElementById('hud-chars');
     const hudWords = document.getElementById('hud-words');
     const hudRead = document.getElementById('hud-read');
@@ -748,8 +748,15 @@
     const SAVE_DEBOUNCE_MS = 300;
     const SAVE_MAX_WAIT_MS = 1000;
 
+    // Status only: a late cloud acknowledgement must not certify a newer edit.
+    let saveUiRevision = 0;
+    let localSaveCheckpoint = null;
+    let cloudSaveCheckpoint = null;
+
     function scheduleWorkspaceSave() {
         if (isReadOnly || isBurnMode) return;
+        ++saveUiRevision;
+        setSaveStatus('editing');
         if (debounceTimeout) clearTimeout(debounceTimeout);
         debounceTimeout = setTimeout(() => {
             if (saveMaxWaitTimer) {
@@ -1053,8 +1060,8 @@
     let myUsername = safeStorageGet('quickpad_username', 'Anon');
     let myAvatarUrl = safeStorageGet('quickpad_avatar', '');
 
-    // v4.9 Pro Welcome Template
-    const WELCOME_CHECKLIST_TEMPLATE = `# ⚡ Welcome to QuickPad v4.9 Pro
+    // v5.0 Pro Welcome Template
+    const WELCOME_CHECKLIST_TEMPLATE = `# ⚡ Welcome to QuickPad v5.0 Pro
 
 Your hyper-fast, serverless scratchpad with **zero-knowledge end-to-end encryption**.
 Everything you type is encrypted directly in your browser with AES-256 before leaving your device. No signups, no trackers, 100% private.
@@ -1312,7 +1319,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         return buildTabsSnapshotCore(tabsObj, true);
     }
 
-    async function buildSanitizedTabsSnapshot(tabsObj) {
+    async function buildSanitizedTabsSnapshot(tabsObj, onStaleSecret) {
         const safeTabs = buildTabsSnapshotCore(tabsObj, false);
         if (!tabsObj || typeof tabsObj !== 'object') return safeTabs;
         // Key-cache miss: derive once so a backup or recovery cache is never blank
@@ -1326,6 +1333,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
                 encBlob = await encryptSecretTabContentAsync(t.content || '', t.secret_pass);
             }
             if (!encBlob) {
+                if (t.secret_pass && onStaleSecret) onStaleSecret();
                 if (t.encrypted_blob) encBlob = t.encrypted_blob;
                 else if (t.content && isSecretEnvelope(t.content)) encBlob = t.content;
             }
@@ -1334,8 +1342,8 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         return safeTabs;
     }
 
-    async function serializeTabsForLocalCache(tabsObj) {
-        const json = JSON.stringify(await buildSanitizedTabsSnapshot(tabsObj));
+    async function serializeTabsForLocalCache(tabsObj, onStaleSecret) {
+        const json = JSON.stringify(await buildSanitizedTabsSnapshot(tabsObj, onStaleSecret));
         // Fail closed: never persist note bodies to localStorage in the clear.
         if (!vaultPassword || !QP) return null;
         try {
@@ -1350,26 +1358,37 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     async function persistTabsCache(token) {
         if (!token) return;
         const generation = ++tabsCacheWriteGeneration;
-        const cache = await serializeTabsForLocalCache(tabsData);
+        let complete = true;
+        const cache = await serializeTabsForLocalCache(tabsData, () => { complete = false; });
         // A newer mutation may have written the cache while this snapshot was
         // being built. Never let an older, unlocked snapshot win the race.
-        if (generation !== tabsCacheWriteGeneration) return;
-        if (cache) safeStorageSet('quickpad_cached_tabs_' + token, cache);
+        if (generation !== tabsCacheWriteGeneration) return null;
+        return !!cache && safeStorageSet('quickpad_cached_tabs_' + token, cache) && complete;
     }
 
     // Write the locked snapshot synchronously before returning to the event
     // loop. This gives an immediate reload the locked state without waiting for
     // a potentially slow multi-tab PBKDF2 pass, and it invalidates any cache
     // write that was already in flight from before the lock.
-    function persistTabsCacheSync(token) {
+    function persistTabsCacheSync(token, keepPreviousOnFailure = false) {
         if (!token || !vaultPassword || !QP) return false;
-        ++tabsCacheWriteGeneration;
+        if (!keepPreviousOnFailure) ++tabsCacheWriteGeneration;
         const key = 'quickpad_cached_tabs_' + token;
         try {
             const json = JSON.stringify(sanitizeTabsSnapshotSync(tabsData));
             const sealed = sealWorkspaceContent(json);
-            if (!sealed) { safeStorageRemove(key); return false; }
+            if (!sealed) {
+                if (!keepPreviousOnFailure) safeStorageRemove(key);
+                return false;
+            }
             const payload = 'QP_LC_ENC1:' + sealed;
+            if (keepPreviousOnFailure) {
+                // Unlike the normal cache helper, do not evict unrelated
+                // workspaces when this best-effort checkpoint hits quota.
+                localStorage.setItem(key, payload);
+                ++tabsCacheWriteGeneration;
+                return true;
+            }
             if (safeStorageSet(key, payload)) return true;
             // Quota can be caused by the old snapshot itself. Drop it and retry
             // once; if that still fails, leave no readable pre-lock cache behind.
@@ -1378,8 +1397,8 @@ Everything you type is encrypted directly in your browser with AES-256 before le
             safeStorageRemove(key);
             return false;
         } catch (e) {
-            console.warn("Could not write synchronous locked cache:", e);
-            safeStorageRemove(key);
+            console.warn("Could not write synchronous workspace cache:", e);
+            if (!keepPreviousOnFailure) safeStorageRemove(key);
             return false;
         }
     }
@@ -4754,6 +4773,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     // --- App Initialization ---
     async function init() {
+        // Dynamic vendor loading can run before the parser reaches the HUD.
+        liveHud = document.getElementById('live-hud');
+        hudSaveStatus = document.getElementById('hud-save-status');
+        hudSaveText = document.getElementById('hud-save-text');
         updateProfileUI();
         loadRecentWorkspaces().catch(() => {});
 
@@ -5688,8 +5711,29 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         }
     }
 
-    window.addEventListener('beforeunload', () => removeMyCloudPresence(true));
-    window.addEventListener('pagehide', () => removeMyCloudPresence(true));
+    function checkpointPendingLocalEdits() {
+        if (!currentToken || !editor || isReadOnly || isBurnMode || isDuressUnlocked) return;
+        if (!debounceTimeout && !tabsContentDirty && !dirtyTabIds.size
+            && !metadataDirtyTabIds.size && !isTabOrderDirty) return;
+        try {
+            captureActiveEditorState();
+            // This is a synchronous, encrypted local checkpoint only. The browser
+            // may suspend before async writes complete, and a failed seal or full
+            // storage must not erase the last good recovery copy.
+            persistTabsCacheSync(currentToken, true);
+        } catch (e) {
+            // Leaving the page must not depend on a successful checkpoint.
+        }
+    }
+
+    window.addEventListener('beforeunload', () => {
+        checkpointPendingLocalEdits();
+        removeMyCloudPresence(true);
+    });
+    window.addEventListener('pagehide', () => {
+        checkpointPendingLocalEdits();
+        removeMyCloudPresence(true);
+    });
 
     // Heartbeat to keep collaborator presence in sync across tabs and cloud (tracked for clean burn teardown)
     let presenceHeartbeatInterval = setInterval(() => {
@@ -5711,6 +5755,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     document.addEventListener('visibilitychange', () => {
         if (isBurnMode || isDuressUnlocked) return;
         if (document.visibilityState === 'hidden') {
+            checkpointPendingLocalEdits();
             lastHiddenTimestamp = Date.now();
             if (typeof cursorBroadcastTimeout !== 'undefined' && cursorBroadcastTimeout) {
                 clearTimeout(cursorBroadcastTimeout);
@@ -8672,7 +8717,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
         isTyping = true;
         typingTabId = tid;
-        setSaveStatus('saving');
         clearTimeout(typingResetTimeout);
         typingResetTimeout = setTimeout(() => { isTyping = false; typingTabId = null; }, 500);
 
@@ -9281,7 +9325,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     // Read by boot-sw.js before a controllerchange reload: never discard typing.
     window.__qpCanAutoReload = function () {
         try {
-            return !tabsContentDirty && dirtyTabIds.size === 0 && metadataDirtyTabIds.size === 0 && !isSavingWorkspace && !document.querySelector('.modal:not(.hidden)');
+            return !tabsContentDirty && dirtyTabIds.size === 0 && metadataDirtyTabIds.size === 0 && !isSavingWorkspace && !document.querySelector('.modal:not(.hidden), #restore-backup-dialog[open]');
         } catch (e) { return false; }
     };
     let pendingSaveAfterCurrent = false;
@@ -9305,13 +9349,21 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         // before waiting on Firestore. A pending cloud acknowledgement must
         // never block the next local snapshot.
         captureActiveEditorState();
+        const saveToken = currentToken;
+        const revision = saveUiRevision;
+        if (tabsContentDirty || dirtyTabIds.size || metadataDirtyTabIds.size
+            || isTabOrderDirty || isPollsDirty || timerMinutes) cloudSaveCheckpoint = null;
         if (currentToken) {
             const fullHash = window.location.hash && window.location.hash.length > 1
                 ? window.location.hash.substring(1)
                 : (urlKey ? `${currentToken}_${urlKey}` : currentToken);
             persistActiveHash(fullHash);
             updateRecentWorkspaces(fullHash).catch(() => {});
-            await persistTabsCache(currentToken);
+            const savedHere = await persistTabsCache(saveToken);
+            if (savedHere !== null && currentToken === saveToken && revision === saveUiRevision) {
+                localSaveCheckpoint = { token: saveToken, revision, ok: savedHere };
+                setSaveStatus(db ? (isCloudQuotaExceeded ? 'quota' : 'waiting') : 'local');
+            }
         }
 
         if (isSavingWorkspace) {
@@ -9329,7 +9381,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 setSaveStatus('error');
                 if (!hasWarnedOversize) {
                     hasWarnedOversize = true;
-                    showToast(`Workspace is ${Math.round(workspaceBytes / 1024)} KB, above the safe 800 KB cloud limit. It is saved on this device only. Remove large images or split the note.`, 'error', 9000);
+                    showToast(`Workspace is ${Math.round(workspaceBytes / 1024)} KB, above the safe 800 KB cloud limit. Remove large images or split the note to resume sync.`, 'error', 9000);
                 }
                 return;
             }
@@ -9339,12 +9391,12 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             // Guard against overwriting cloud tabs before the initial Firestore snapshot arrives
             if (db && !hasLoadedInitialCloudSnapshot) {
                 pendingCloudSaveAfterInit = true;
-                setSaveStatus(navigator.onLine ? 'local' : 'error');
+                setSaveStatus('waiting');
                 return;
             }
 
             if (!needsTabsSave && !timerMinutes && !isPollsDirty) {
-                setSaveStatus(isCloudQuotaExceeded ? 'quota' : 'saved');
+                setSaveStatus(isCloudQuotaExceeded ? 'quota' : 'settled');
                 return;
             }
 
@@ -9790,12 +9842,12 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             // A burned workspace must not receive cursors, tab order or names
             // from an in-flight save. The listener will show the burn screen.
             if (contentTxSawBurned) {
-                setSaveStatus('local');
+                setSaveStatus('stopped');
                 return;
             }
 
             if (db) {
-                setSaveStatus('saving');
+                setSaveStatus('waiting');
                 showLoader();
                 try {
                     if (isInitialSave) {
@@ -9940,13 +9992,18 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     hasWarnedCloudTimeout = false;
                     if (cloudRetryTimer) { clearTimeout(cloudRetryTimer); cloudRetryTimer = null; }
                     if (contentMergeIncomplete) {
-                        setSaveStatus('local');
+                        setSaveStatus('error');
                         if (!hasWarnedContentMergeFailure) {
                             hasWarnedContentMergeFailure = true;
-                            showToast("Cloud merge could not read the latest copy. This note stays on this device until the next successful sync.", 'warning', 7000);
+                            showToast("Cloud merge could not read the latest copy. Quick-Pad will try again.", 'warning', 7000);
                         }
                     } else {
-                        setSaveStatus('saved');
+                        const fullyAcknowledged = currentToken === saveToken && revision === saveUiRevision
+                            && !pendingSaveAfterCurrent && !debounceTimeout
+                            && !tabsContentDirty && !dirtyTabIds.size && !metadataDirtyTabIds.size
+                            && !isTabOrderDirty && !isPollsDirty && !timerMinutes;
+                        if (fullyAcknowledged) cloudSaveCheckpoint = { token: saveToken, revision };
+                        setSaveStatus(fullyAcknowledged ? 'settled' : 'waiting');
                         if (viewKey) publishViewSnapshot().catch(() => {});
                         if (migratingLegacyWorkspace) {
                             migratingLegacyWorkspace = false;
@@ -9959,7 +10016,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         setSaveStatus('error');
                         if (!hasWarnedCloudTimeout) {
                             hasWarnedCloudTimeout = true;
-                            showToast("☁️ Cloud sync is unreachable. Changes are saved on this device and will sync when the connection returns.", "warning", 8000);
+                            showToast("☁️ Cloud sync is unreachable. Quick-Pad will try again.", "warning", 8000);
                         }
                     } else {
                         console.warn("Firestore save error:", netErr);
@@ -9968,7 +10025,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             setSaveStatus('quota');
                             if (!hasWarnedQuota) {
                                 hasWarnedQuota = true;
-                                showToast("⚠️ Firebase daily write quota exceeded. Notes are saved locally & syncing between your tabs.", "warning", 8000);
+                                showToast("⚠️ Cloud write quota reached. Cloud sync is paused.", "warning", 8000);
                             }
                         } else {
                             setSaveStatus('error');
@@ -10298,10 +10355,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     // Network status indicators
     window.addEventListener('offline', () => {
-        if (loaderText) loaderText.textContent = "Offline (Buffered Locally)";
+        if (loaderText) loaderText.textContent = "Offline";
         if (loader) loader.classList.add('offline', 'visible');
-        setSaveStatus('error');
-        showToast("You are offline. Edits are saved locally.", 'info');
+        setSaveStatus(db ? (cloudSaveCheckpoint ? 'settled' : 'waiting') : 'local');
+        showToast("You are offline. Check the note’s save status below.", 'info');
     });
 
     window.addEventListener('online', async () => {
@@ -10312,7 +10369,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             if (!document.hidden && document.visibilityState !== 'hidden') {
                 syncMyCursor(true);
             }
-            if (!isCloudQuotaExceeded && hudSaveStatus && hudSaveStatus.classList.contains('saved')) {
+            if (!isCloudQuotaExceeded && hudSaveStatus && hudSaveStatus.dataset.saveStatus === 'synced') {
                 showToast("Reconnected! Notes synchronized.", 'success');
             }
         }
@@ -10411,7 +10468,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             });
             isTyping = true;
             typingTabId = activeTabId;
-            setSaveStatus('saving');
             clearTimeout(typingResetTimeout);
             typingResetTimeout = setTimeout(() => { isTyping = false; typingTabId = null; }, 500);
             updateHUD(editor);
@@ -11579,9 +11635,11 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
             if (glitchInterval) stopCipherGlitchAnimation();
             try {
                 // Always strip plaintext secret_pass and preserve secret tab encryption envelopes
+                captureActiveEditorState();
                 const sanitizedTabs = await buildSanitizedTabsSnapshot(tabsData);
                 const backup = {
-                    version: "4.9",
+                    format: "quickpad-workspace",
+                    version: "5.0",
                     exported_at: new Date().toISOString(),
                     // Backups are plaintext by design so they can be re-imported
                     // without a second secret; label that clearly before download.
@@ -11742,23 +11800,257 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
         return out.replace(/\n{3,}/g, '\n\n').trim();
     }
 
-    async function processAndImportFile(file) {
-        if (!file) return;
-        if (isReadOnly || isBurnMode) {
-            showToast("Cannot import files in Read-Only mode.", "error");
+    const BACKUP_FILE_LIMIT = 5 * 1024 * 1024;
+    const BACKUP_NOTE_LIMIT = 512000;
+    const BACKUP_NOTE_COUNT_LIMIT = 500;
+    const blockedBackupIds = new Set(['__proto__', 'constructor', 'prototype', 'hasOwnProperty']);
+    const backupRecord = value => !!value && typeof value === 'object' && !Array.isArray(value);
+
+    function looksLikeQuickPadBackup(value) {
+        if (!backupRecord(value)) return false;
+        if (value.format === 'quickpad-workspace') return true;
+        return value.format === undefined && typeof value.version === 'string' &&
+            /^\d+(?:\.\d+)+$/.test(value.version) && typeof value.exported_at === 'string' &&
+            Number.isFinite(Date.parse(value.exported_at)) && Array.isArray(value.tab_order) &&
+            backupRecord(value.tabs) && Object.values(value.tabs).some(t =>
+                backupRecord(t) && typeof t.name === 'string' &&
+                (typeof t.content === 'string' || t.is_secret === true));
+    }
+
+    function backupDate(value) {
+        const milliseconds = typeof value === 'number' ? value :
+            typeof value === 'string' ? (Number(value) || Date.parse(value)) : 0;
+        const date = new Date(milliseconds);
+        return milliseconds > 0 && Number.isFinite(date.getTime()) ? date : null;
+    }
+
+    function backupNoteRows(parsed) {
+        if (!backupRecord(parsed.tabs) || parsed.encrypted === true) return null;
+        const keys = Object.keys(parsed.tabs);
+        if (!keys.length || keys.length > BACKUP_NOTE_COUNT_LIMIT) return null;
+        const order = Array.isArray(parsed.tab_order) ? parsed.tab_order
+            .filter(k => typeof k === 'string' && Object.hasOwn(parsed.tabs, k)) : [];
+        return [...new Set([...order, ...keys])].map((key, i) => {
+            const raw = parsed.tabs[key];
+            const fallback = 'Note ' + (i + 1);
+            if (!backupRecord(raw)) return { name: fallback, type: 'Unreadable', reason: 'Invalid entry' };
+            const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 64) : 'Untitled';
+            const date = backupDate(raw.updated_at);
+            const content = raw.content;
+            const sealed = raw.is_secret || raw.locked || raw.is_locked || raw.is_sealed || raw.encrypted_blob ||
+                (typeof content === 'string' && (looksLikeSecretBody(content) || isEnvelopeContent(content))) ||
+                name.startsWith(TAB_NAME_ENVELOPE_PREFIX) || looksLikeSecretBody(name) || isEnvelopeContent(name);
+            if (sealed) return { name: 'Protected note ' + (i + 1), date, type: 'Locked / sealed', reason: 'Skipped: cannot be verified without unlocking' };
+            const draw = name.endsWith('.draw');
+            const type = draw ? 'Whiteboard' : /\.m(?:d|arkdown)$/i.test(name) ? 'Markdown' :
+                /\.txt$/i.test(name) ? 'Text' : 'Document';
+            if (blockedBackupIds.has(key) || !key || key.length > 80 || typeof content !== 'string')
+                return { name, date, type, reason: 'Skipped: invalid entry' };
+            if (new Blob([content]).size > BACKUP_NOTE_LIMIT)
+                return { name, date, type, reason: 'Skipped: note exceeds the 512 KB limit' };
+            if (draw && content && !/^data:image\/(?:png|webp|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/i.test(content))
+                return { name, date, type, reason: 'Skipped: unsupported whiteboard data' };
+            return { name, date, type, content, meta: {
+                pinned: raw.pinned === true, color: normalizeNoteColor(raw.color), labels: normalizeNoteLabels(raw.labels)
+            } };
+        });
+    }
+
+    function canRestoreBackup(token) {
+        return currentToken === token && !isReadOnly && !isBurnMode && !isDuressUnlocked;
+    }
+
+    function chooseBackupNotes(filename, parsed, rows) {
+        const dialog = document.getElementById('restore-backup-dialog');
+        const list = document.getElementById('restore-backup-list');
+        const all = document.getElementById('restore-backup-all');
+        const copies = document.getElementById('restore-backup-copies');
+        const replace = document.getElementById('restore-backup-replace');
+        const cancel = document.getElementById('restore-backup-cancel');
+        const summary = document.getElementById('restore-backup-summary');
+        const count = document.getElementById('restore-backup-count');
+        const unavailable = document.getElementById('restore-backup-replace-note');
+        if (!dialog || dialog.open) return Promise.resolve(null);
+        const available = rows.filter(row => !row.reason);
+        const skipped = rows.length - available.length;
+        const date = backupDate(parsed.exported_at);
+        summary.textContent = filename + ' · ' + rows.length + ' ' + (rows.length === 1 ? 'note' : 'notes') +
+            (skipped ? ' · ' + skipped + ' skipped' : '') + (date ? ' · Backup ' + date.toLocaleDateString() : '');
+        replace.disabled = skipped > 0 || !available.length;
+        unavailable.hidden = !replace.disabled;
+        list.replaceChildren();
+        const selections = new Map();
+        function update() {
+            const n = [...selections.keys()].filter(box => box.checked).length;
+            all.checked = n > 0 && n === selections.size;
+            all.indeterminate = n > 0 && n < selections.size;
+            copies.disabled = n === 0;
+            count.textContent = n + ' of ' + selections.size + ' available selected';
+        }
+        for (const row of rows) {
+            const li = document.createElement('li');
+            li.className = 'restore-backup-row';
+            const label = document.createElement('label');
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.disabled = !!row.reason;
+            const info = document.createElement('span');
+            const name = document.createElement('strong');
+            name.textContent = row.name;
+            const detail = document.createElement('small');
+            detail.textContent = row.type + ' · ' + (row.date ? 'Edited ' + row.date.toLocaleDateString() : 'Edit date unavailable') +
+                (row.reason ? ' · ' + row.reason : '');
+            info.append(name, detail);
+            label.append(box, info);
+            li.append(label);
+            list.append(li);
+            if (!row.reason) {
+                selections.set(box, row);
+                box.addEventListener('change', update);
+            }
+        }
+        all.disabled = !available.length;
+        update();
+        return new Promise(resolve => {
+            let choice = null;
+            all.onchange = () => {
+                for (const box of selections.keys()) box.checked = all.checked;
+                update();
+            };
+            copies.onclick = () => {
+                const picked = [...selections].filter(([box]) => box.checked).map(([, row]) => row);
+                if (!picked.length) return;
+                choice = { replace: false, rows: picked };
+                dialog.close();
+            };
+            replace.onclick = () => {
+                if (replace.disabled) return;
+                choice = { replace: true, rows: available };
+                dialog.close();
+            };
+            cancel.onclick = () => dialog.close();
+            dialog.addEventListener('close', () => {
+                all.onchange = copies.onclick = replace.onclick = cancel.onclick = null;
+                list.replaceChildren();
+                summary.textContent = count.textContent = '';
+                resolve(choice);
+            }, { once: true });
+            dialog.showModal();
+            document.getElementById('restore-backup-title').focus();
+        });
+    }
+
+    async function restoreQuickPadBackup(parsed, filename, token) {
+        if (!canRestoreBackup(token)) return;
+        const rows = backupNoteRows(parsed);
+        if (!rows) {
+            showToast('Invalid or unsupported Quick-Pad backup. Try an unencrypted workspace backup with up to 500 notes.', 'error', 6500);
             return;
         }
+        const choice = await chooseBackupNotes(filename, parsed, rows);
+        if (!choice || !canRestoreBackup(token)) return;
+        if (choice.replace) {
+            const existingCount = Object.keys(tabsData).length;
+            const overwrite = await showCustomConfirm('Replace Workspace?',
+                'This will replace all ' + existingCount + ' current notes, including locked notes, with ' + choice.rows.length +
+                ' backup notes. Nothing will be merged. Back up your current notes first if you need them. Continue?');
+            if (!overwrite || !canRestoreBackup(token)) {
+                showToast('Workspace restore canceled.', 'info');
+                return;
+            }
+        }
+        // Capture pending input after the user commits, before any note is added or replaced.
+        captureActiveEditorState();
+        const usedIds = new Set([...Object.keys(tabsData), ...deletedTabIds]);
+        const usedNames = new Set(choice.replace ? [] : Object.values(tabsData)
+            .filter(t => typeof t?.name === 'string').map(t => t.name.trim().toLowerCase()));
+        const staged = [];
+        for (const row of choice.rows) {
+            let tid;
+            do { tid = generateToken(); } while (usedIds.has(tid));
+            usedIds.add(tid);
+            let name = row.name;
+            const ext = name.match(/\.[^/.]+$/)?.[0] || '';
+            const base = ext ? name.slice(0, -ext.length) : name;
+            for (let n = 2; usedNames.has(name.toLowerCase()); n++) {
+                const tail = '-' + n + ext;
+                name = base.slice(0, Math.max(1, 64 - tail.length)) + tail;
+            }
+            usedNames.add(name.toLowerCase());
+            staged.push([tid, {
+                name, content: row.content, is_encrypted: false, is_secret: false,
+                updated_at: row.date?.getTime() || Date.now(), ...row.meta
+            }]);
+        }
+        const nextTabs = Object.assign(choice.replace ? {} : { ...tabsData }, Object.fromEntries(staged));
+        const projectedSize = new Blob([JSON.stringify({ tabs: nextTabs, polls: workspacePolls, dms: globalDms })]).size;
+        if (projectedSize > MAX_WORKSPACE_BYTES) {
+            showToast('Nothing was imported. These notes exceed the workspace size limit. Select fewer notes or restore to an empty workspace.', 'error', 8000);
+            return;
+        }
+        if (choice.replace) {
+            for (const oldTid of Object.keys(tabsData)) {
+                deletedTabIds.add(oldTid);
+                dirtyTabIds.delete(oldTid);
+                metadataDirtyTabIds.delete(oldTid);
+            }
+            tabOrder = [];
+            activeTabId = staged[0][0];
+            // A replaced pane must never carry a stale tab ID into later saves.
+            if (multiNoteMode === 2) multiPaneTabs.pane2 = null;
+        }
+        tabsData = nextTabs;
+        for (const [tid, restored] of staged) {
+            tabOrder.push(tid);
+            dirtyTabIds.add(tid);
+            if (restored.pinned || restored.color || restored.labels.length) metadataDirtyTabIds.add(tid);
+        }
+        ensureTabOrder();
+        tabsContentDirty = true;
+        isTabOrderDirty = true;
+        await switchTab(staged[0][0], true);
+        if (multiNoteMode === 2) {
+            updateMultiPaneSelectors();
+            loadMultiPaneContent(2);
+        }
+        broadcastLocalSync({ type: 'tabs_structure', tabs: tabsData, tab_order: tabOrder, senderId: myDeviceId });
+        saveWorkspace();
+        const n = staged.length;
+        showToast(choice.replace ? 'Workspace notes replaced from backup.' :
+            'Imported ' + n + ' ' + (n === 1 ? 'copy' : 'copies') + '. Existing notes were kept.', 'success');
+    }
+
+    const restoreBackupBtn = document.getElementById('restore-backup-btn');
+    const restoreBackupInput = document.getElementById('restore-backup-input');
+    restoreBackupBtn?.addEventListener('click', () => restoreBackupInput?.click());
+    restoreBackupInput?.addEventListener('change', async () => {
+        const file = restoreBackupInput.files?.[0];
+        restoreBackupInput.value = '';
+        if (file) await processAndImportFile(file, true);
+    });
+
+    async function processAndImportFile(file, backupOnly = false) {
+        if (!file) return;
+        if (isReadOnly || isBurnMode || isDuressUnlocked) {
+            showToast('Cannot import files in this mode.', 'error');
+            return;
+        }
+        const importToken = currentToken;
         const filename = file.name;
         const lowerName = filename.toLowerCase();
+        if (backupOnly && !lowerName.endsWith('.json')) {
+            showToast('Choose a Quick-Pad .json backup.', 'error');
+            return;
+        }
 
-        // 0. Image Files Dropped or Imported -> Embed via handleImageFile
-        if (file.type && file.type.startsWith('image/')) {
+        // Images use the existing image import path, not the backup picker.
+        if (!backupOnly && file.type && file.type.startsWith('image/')) {
             handleImageFile(file);
             return;
         }
 
         const maxRawBytes = (lowerName.endsWith('.pdf') || lowerName.endsWith('.docx') || lowerName.endsWith('.json'))
-            ? 5 * 1024 * 1024
+            ? BACKUP_FILE_LIMIT
             : 1024 * 1024;
         if (file.size > maxRawBytes) {
             showToast(`"${filename}" exceeds the ${Math.round(maxRawBytes / (1024 * 1024))} MB import limit.`, 'error', 5000);
@@ -11767,105 +12059,16 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
 
         try {
             let content = '';
-
-            // 1. QuickPad JSON Backup
             if (lowerName.endsWith('.json')) {
                 const text = await file.text();
-                let isWorkspaceBackup = false;
                 let parsed = null;
-                try {
-                    parsed = JSON.parse(text);
-                    isWorkspaceBackup = !!(
-                        parsed &&
-                        typeof parsed === 'object' &&
-                        !Array.isArray(parsed) &&
-                        parsed.tabs &&
-                        typeof parsed.tabs === 'object' &&
-                        !Array.isArray(parsed.tabs) &&
-                        Object.keys(parsed.tabs).length > 0
-                    );
-                } catch (e) {
-                    isWorkspaceBackup = false;
+                try { parsed = JSON.parse(text.replace(/^\uFEFF/, '')); } catch (e) {}
+                if (looksLikeQuickPadBackup(parsed)) {
+                    await restoreQuickPadBackup(parsed, filename, importToken);
+                    return;
                 }
-
-                if (isWorkspaceBackup) {
-                    const currentNoteCount = Object.keys(tabsData || {}).length;
-                    const overwrite = await showCustomConfirm(
-                        "Replace Workspace?",
-                        `"${filename}" contains a workspace backup. This will REPLACE all ${currentNoteCount} current note${currentNoteCount === 1 ? '' : 's'} in this workspace. Export a backup first if you need the current notes. Continue?`
-                    );
-                    if (!overwrite) {
-                        showToast("Workspace restore canceled.", "info");
-                        return;
-                    }
-                    const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-                    const sanitizedImportedTabs = {};
-                    for (const rawTid of Object.keys(parsed.tabs)) {
-                        if (FORBIDDEN_KEYS.has(rawTid) || !rawTid || rawTid.length > 80) continue;
-                        const rawTab = parsed.tabs[rawTid];
-                        if (!rawTab || typeof rawTab !== 'object' || Array.isArray(rawTab)) continue;
-                        const safeName = typeof rawTab.name === 'string' && rawTab.name.trim() ? rawTab.name.trim().slice(0, 64) : 'Untitled';
-                        const isSec = !!rawTab.is_secret;
-                        const encBlob = isSec
-                            ? (typeof rawTab.encrypted_blob === 'string' ? rawTab.encrypted_blob : (typeof rawTab.content === 'string' && isSecretEnvelope(rawTab.content) ? rawTab.content : ''))
-                            : '';
-                        const restoredMeta = normalizeNoteMeta(rawTab);
-                        sanitizedImportedTabs[rawTid] = {
-                            name: safeName,
-                            content: isSec ? '' : (typeof rawTab.content === 'string' ? rawTab.content : ''),
-                            encrypted_blob: isSec ? encBlob : undefined,
-                            is_encrypted: !!rawTab.is_encrypted,
-                            is_secret: isSec,
-                            lock_epoch: isSec ? (Number(rawTab.lock_epoch) || Date.now()) : 0,
-                            pinned: restoredMeta.pinned,
-                            pin_rev: restoredMeta.pin_rev,
-                            color: restoredMeta.color,
-                            color_rev: restoredMeta.color_rev,
-                            labels: restoredMeta.labels.slice(),
-                            label_revs: cloneNoteLabelRevs(restoredMeta.label_revs),
-                            updated_at: Number(rawTab.updated_at) > 0 ? Number(rawTab.updated_at) : 0,
-                            secret_pass: null
-                        };
-                    }
-                    const importedIds = Object.keys(sanitizedImportedTabs);
-                    if (importedIds.length === 0) {
-                        showToast("Backup file contained no valid tabs.", "error");
-                        return;
-                    }
-                    // Track removed old tabs so Firestore deletes stale keys cleanly
-                    Object.keys(tabsData).forEach(oldTid => {
-                        if (!sanitizedImportedTabs[oldTid]) deletedTabIds.add(oldTid);
-                    });
-                    tabsData = sanitizedImportedTabs;
-                    const validOrder = Array.isArray(parsed.tab_order)
-                        ? parsed.tab_order.filter(id => typeof id === 'string' && !!tabsData[id])
-                        : [];
-                    tabOrder = validOrder.length > 0 ? validOrder : importedIds;
-                    ensureTabOrder();
-                    activeTabId = tabOrder[0] || importedIds[0];
-                    importedIds.forEach(tid => {
-                        deletedTabIds.delete(tid);
-                        dirtyTabIds.add(tid);
-                        const restored = tabsData[tid];
-                        if (restored && (restored.pinned || restored.color || (restored.labels && restored.labels.length))) {
-                            metadataDirtyTabIds.add(tid);
-                        }
-                    });
-                    tabsContentDirty = true;
-                    isTabOrderDirty = true;
-                    switchTab(activeTabId, true);
-                    if (multiNoteMode === 2) {
-                        updateMultiPaneSelectors();
-                        loadMultiPaneContent(2);
-                    }
-                    broadcastLocalSync({
-                        type: 'tabs_structure',
-                        tabs: tabsData,
-                        tab_order: tabOrder,
-                        senderId: myDeviceId
-                    });
-                    saveWorkspace();
-                    showToast(`Workspace restored from "${filename}"`, 'success');
+                if (backupOnly) {
+                    showToast('This file is not a valid Quick-Pad backup. No notes were changed.', 'error', 6500);
                     return;
                 }
                 content = text;
@@ -11980,21 +12183,21 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
         }
     });
 
-    // --- Automatic Guide Upgrader (v4.9 Pro — Non-Destructive) ---
+    // --- Automatic Guide Upgrader (v5.0 Pro — Non-Destructive) ---
     async function upgradeExistingGuideTabs() {
         if (!tabsData || typeof tabsData !== 'object' || isReadOnly || isBurnMode || isDuressUnlocked) return false;
         let upgraded = false;
         for (let tid in tabsData) {
             const tab = tabsData[tid];
             if (!tab || typeof tab.content !== 'string' || tab.is_secret || (tab.name && tab.name.endsWith('.draw'))) continue;
-            if (!tab.content.trim()) continue;
+            if (!tab.content.trim() || !/^Guide ⚡(?:-\d+)?$/.test(tab.name || '')) continue;
 
-            const hasOlderGuideHeader = /^#\s*⚡?\s*Welcome to QuickPad v[0-9]+(\.[0-9]+)?(\s*Pro)?/im.test(tab.content);
-            const hasExactV49 = tab.content.includes('# ⚡ Welcome to QuickPad v4.9 Pro');
+            const hasOlderGuideHeader = /^#\s*⚡?\s*Welcome to QuickPad v[0-9]+(\.[0-9]+)?(\s*Pro)?/i.test(tab.content);
+            const hasExactV50 = tab.content.includes('# ⚡ Welcome to QuickPad v5.0 Pro');
 
             // Only update the header version line non-destructively so user edits/checklists are never wiped
-            if (hasOlderGuideHeader && !hasExactV49) {
-                tab.content = tab.content.replace(/^#\s*⚡?\s*Welcome to QuickPad v[0-9]+(\.[0-9]+)?(\s*Pro)?/im, '# ⚡ Welcome to QuickPad v4.9 Pro');
+            if (hasOlderGuideHeader && !hasExactV50) {
+                tab.content = tab.content.replace(/^#\s*⚡?\s*Welcome to QuickPad v[0-9]+(\.[0-9]+)?(\s*Pro)?/i, '# ⚡ Welcome to QuickPad v5.0 Pro');
                 dirtyTabIds.add(tid);
                 upgraded = true;
             }
@@ -12045,7 +12248,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                 senderId: myDeviceId
             });
             saveWorkspace();
-            showToast("Example Guide (v4.9 Pro) loaded into workspace", "success");
+            showToast("Example Guide (v5.0 Pro) loaded into workspace", "success");
         } else {
             // Only match an explicit non-secret Guide tab (never clobber user notes that merely mention QuickPad)
             let existingGuideTid = null;
@@ -12072,7 +12275,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                     senderId: myDeviceId
                 });
                 saveWorkspace();
-                showToast("Updated and switched to Example Guide (v4.9 Pro)", "success");
+                showToast("Updated and switched to Example Guide (v5.0 Pro)", "success");
             } else {
                 const guideTid = 'guide_' + Date.now();
                 tabsData[guideTid] = {
@@ -12093,7 +12296,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                     senderId: myDeviceId
                 });
                 saveWorkspace();
-                showToast("Opened Example Guide (v4.9 Pro) in a new tab", "success");
+                showToast("Opened Example Guide (v5.0 Pro) in a new tab", "success");
             }
         }
     }
@@ -15630,37 +15833,47 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
     // ============================================================
 
     // 1. Auto-Save & Sync Status Indicator
-    const hudSaveStatus = document.getElementById('hud-save-status');
-    const hudSaveText = document.getElementById('hud-save-text');
+    let hudSaveStatus = null;
+    let hudSaveText = null;
 
     function setSaveStatus(status) {
         if (!hudSaveStatus || !hudSaveText) return;
-        hudSaveStatus.classList.remove('saving', 'saved', 'quota', 'error');
-        if (status === 'saving') {
-            hudSaveStatus.classList.add('saving');
-            hudSaveText.textContent = 'Syncing...';
-            hudSaveStatus.title = 'Encrypting & syncing workspace...';
+
+        const isCurrent = checkpoint => checkpoint && checkpoint.token === currentToken
+            && checkpoint.revision === saveUiRevision;
+        const savedHere = isCurrent(localSaveCheckpoint) && localSaveCheckpoint.ok;
+        const localFailed = isCurrent(localSaveCheckpoint) && !localSaveCheckpoint.ok;
+        const synced = isCurrent(cloudSaveCheckpoint);
+        let state, tone, label, detail;
+        if (isReadOnly || status === 'readonly') {
+            [state, tone, label, detail] = ['readonly', 'saved', 'Read-only', 'This link cannot save changes.'];
+        } else if (isBurnMode || isDuressUnlocked || status === 'stopped') {
+            [state, tone, label, detail] = ['stopped', 'error', 'Saving off', 'Saving is not active for this view.'];
+        } else if (status === 'settled' && synced) {
+            [state, tone, label, detail] = ['synced', 'saved', 'Synced', 'The cloud confirmed the latest changes.'];
+            if (!savedHere && localFailed) detail += ' This device could not keep an offline copy.';
+        } else if (localFailed && status !== 'editing') {
+            [state, tone, label, detail] = ['not-saved', 'error', 'Not saved on device', 'This browser could not store an encrypted copy. Keep this page open.'];
         } else if (status === 'quota') {
-            hudSaveStatus.classList.add('quota');
-            hudSaveText.textContent = 'Local (Quota)';
-            hudSaveStatus.title = 'Firebase daily write quota exceeded. Notes are saved locally & syncing between your tabs.';
-        } else if (status === 'local') {
-            hudSaveStatus.classList.add('saved');
-            hudSaveText.textContent = 'Local Only';
-            hudSaveStatus.title = 'Saved locally in browser storage only.';
-        } else if (status === 'readonly') {
-            hudSaveStatus.classList.add('saved');
-            hudSaveText.textContent = 'Read-Only';
-            hudSaveStatus.title = 'Viewing workspace in Read-Only mode.';
-        } else if (status === 'error') {
-            hudSaveStatus.classList.add('error');
-            hudSaveText.textContent = 'Offline (Saved)';
-            hudSaveStatus.title = 'Offline or cloud sync error. Saved locally.';
+            [state, tone, label, detail] = ['quota', 'quota', savedHere ? 'Saved on this device' : 'Sync paused', 'Cloud write quota reached.'];
+        } else if (status === 'waiting' || status === 'error') {
+            [state, tone, label, detail] = ['waiting', status === 'error' ? 'error' : 'saving', 'Waiting to sync',
+                savedHere ? 'An encrypted note copy is saved on this device; cloud sync is not confirmed.'
+                    : 'Cloud sync and local saving have not yet been confirmed.'];
+            if (!navigator.onLine) detail += ' You’re offline.';
+        } else if (savedHere && status !== 'editing') {
+            [state, tone, label, detail] = ['local', 'saved', 'Saved on this device', 'An encrypted note copy is stored in this browser.'];
         } else {
-            hudSaveStatus.classList.add('saved');
-            hudSaveText.textContent = 'Saved';
-            hudSaveStatus.title = '✓ Encrypted & Saved';
+            [state, tone, label, detail] = ['editing', 'saving', 'Saving…', 'Checking whether the latest changes can be saved.'];
         }
+        if (status === 'settled' && !savedHere && !localFailed && !synced) {
+            [state, tone, label, detail] = ['unconfirmed', 'quota', 'Save not confirmed', 'No save has been confirmed in this session.'];
+        }
+        hudSaveStatus.classList.remove('saving', 'saved', 'quota', 'error');
+        hudSaveStatus.classList.add(tone);
+        hudSaveStatus.dataset.saveStatus = state;
+        if (hudSaveText.textContent !== label) hudSaveText.textContent = label;
+        hudSaveStatus.title = detail;
     }
 
     // 2. Floating Medium/Notion-Style Text Formatting Mini-Bar & Highlighting

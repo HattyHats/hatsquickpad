@@ -21,7 +21,7 @@
         { src: 'vendor/katex/katex.min.js', sri: 'sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8' },
         { src: 'vendor/katex/auto-render.min.js', sri: 'sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05' },
         { src: 'qp-crypto.js', sri: 'sha384-lisqdu1I5Gx7GK9uTb0ESmH8fCDsj5vhxZPexkDHZMUBFpw+rL0mXXLksk0pUNAv' },
-        { src: 'app.js?v=152', sri: null },
+        { src: 'app.js?v=155', sri: null },
         // Loaded on demand by app.js (mermaid diagrams, .pdf and .docx import).
         { src: 'vendor/mermaid.min.js', sri: 'sha384-WmdflGW9aGfoBdHc4rRyWzYuAjEmDwMdGdiPNacbwfGKxBW/SO6guzuQ76qjnSlr', lazy: true },
         { src: 'vendor/pdf.min.js', sri: 'sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e', lazy: true },

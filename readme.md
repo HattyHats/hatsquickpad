@@ -1,4 +1,4 @@
-# QuickPad ⚡ (v4.9 Pro — Zero-Knowledge Real-Time Scratchpad)
+# QuickPad ⚡ (v5.0 Pro — Zero-Knowledge Real-Time Scratchpad)
 
 QuickPad is a hyper-fast, serverless, real-time scratchpad engineered for absolute privacy and frictionless productivity. Designed to eliminate the bloat of modern note-taking: **no logins, no accounts, no tracking cookies, and no data harvesting**. You open the link, type, sketch, format, and collaborate.
 
@@ -7,6 +7,12 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 ### 🌐 Live Website: [https://www.quickpad.org/](https://www.quickpad.org/)
 
 ---
+
+## ✨ What's New in Version 5.0 Pro
+
+- **Clear save status:** Local recovery and confirmed cloud sync are reported separately. Check the save status before switching devices.
+- **Restore selected notes:** Use File Actions → Restore Quick-Pad Backup to review a backup and import chosen notes as new copies. Replacing the whole workspace is separate and requires confirmation.
+- **Local draft recovery:** When you leave with pending edits, QuickPad attempts an encrypted local checkpoint without waiting for cloud sync. This is a recovery copy in that browser, not a confirmed cloud save or a substitute for a backup.
 
 ## ✨ What's New in Version 4.9 Pro
 
@@ -20,7 +26,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 - 🔐 **Authenticated QPV3 Encryption Engine (`qp-crypto.js`):** Notes, whiteboards, live strokes, tab names (`QPN3`), burn notes, DMs, protected share links, and P2P Wormhole signaling are all sealed with authenticated **AES-256-CBC + HMAC-SHA256** envelopes (`QPV3S` SHA-512 key schedule for workspace keys; `QPV3P` PBKDF2-SHA256 at 600,000 iterations for passphrase-protected tabs and links) with automatic backward-compatible unwrapping of legacy notes.
 - 🗒️ **Grid-First Notes Home on Every Device:** QuickPad opens on a Google Keep-style card grid. There is no tab strip: open a note card to edit, and use the **Notes** button or `Alt+G` to return to the grid. Pins, colors, labels, search, rename and delete live on the cards. Phones show a two-column grid.
 - 🛡️ **100% Self-Hosted Zero-CDN Runtime & Fail-Closed SRI Boot:** Every script, font, and stylesheet (KaTeX, Highlight.js, Marked, DOMPurify, CryptoJS, Firebase, Mermaid, PDF.js, Mammoth, Fira Code, Inter, Lora) is served directly from this origin, pinned with SHA-384 Subresource Integrity hashes, and enforced under a strict inline-free `script-src 'self'` CSP across `_headers` and `vercel.json`.
-- 🧪 **Isolated `sandbox.html` Code Runner (Online & Offline):** JavaScript, HTML, and SVG execution runs inside a dedicated sandboxed origin document with strict network-blocked CSP (`connect-src 'none'`, `default-src 'none'`) and full offline Service Worker v162 support.
+- 🧪 **Isolated `sandbox.html` Code Runner (Online & Offline):** JavaScript, HTML, and SVG execution runs inside a dedicated sandboxed origin document with strict network-blocked CSP (`connect-src 'none'`, `default-src 'none'`) and full offline Service Worker v165 support.
 - 📱 **Tablet & Mobile Touch Ergonomics:** Touch-friendly Rename (`✏️`) and Delete (`🗑️`) actions inside each note card menu, notched-device `safe-area-inset` HUD support, and `16px` mobile inputs to prevent iOS Safari auto-zoom.
 
 ---
@@ -33,7 +39,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 - 🍎 **Native macOS Quick Keys & Shortcut Overhaul:** Deep support for Mac keyboard ergonomics (`⌥ Option + M`, `⌥ Option + S`, `⌥ Option + 2`, `⌥ Option + 1`, `⌥ Option + N`) with dynamic Mac/Windows UI badges (`⌥` / `⌘` vs `Alt` / `Ctrl`), preserving native OS window/tab shortcuts and AltGr character entry.
 - 👥 **Real-Time Isolated Multi-Pane Tab Sync:** Tabs created, deleted, or synchronized remotely update secondary split-note dropdown menus immediately without closing and reopening Pane 2.
 - 🎯 **Tab-Isolated Laser Pointers & Collaborative Presence:** Multi-user laser pointers and visual presence are strictly isolated to their active note tab, preventing cross-tab pointer pollution during multi-note collaboration.
-- ⚡ **Zero-Leak Offline QR Codes & Hardened PWA Cache Engine (v162):** 100% client-side offline QR code rendering (keys never leave the browser), hardened Service Worker v162 excluding sensitive query URLs from cache storage, and clean instant PWA updates.
+- ⚡ **Zero-Leak Offline QR Codes & Hardened PWA Cache Engine (v165):** 100% client-side offline QR code rendering (keys never leave the browser), the service worker does not cache sensitive query URLs, and updates only clean up older QuickPad caches.
 
 ---
 
@@ -124,7 +130,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 
 - 🖥️ **Adaptive Multi-Stage Desktop Responsiveness:** Automatically collapses top menu buttons into sleek glass icon buttons and streamlines the bottom HUD into an ultra-clean 28px status bar with an interactive `⚡ Tools` dropup menu, ensuring tabs and notes have maximum breathing room with zero overflow.
 - 📲 **Fluid Touch Navigation:** The bottom Live HUD supports smooth drag-and-swipe horizontal scrolling with hidden scrollbars, optimized for smartphones, tablets, and desktops alike.
-- 📴 **Progressive Web App (PWA v162):** Full offline caching with Service Worker v162, background sync resilience, and installability to home screens on iOS, Android, macOS, and Windows.
+- 📴 **Progressive Web App (PWA v165):** Full offline caching with Service Worker v165, background sync resilience, and installability to home screens on iOS, Android, macOS, and Windows.
 - 🌗 **Split View & Markdown:** Side-by-side live Markdown preview with automated syntax highlighting via Highlight.js and interactive task list checkboxes.
 - 🔤 **Typography Controls:** Switch between Monospace (`Fira Code`), Sans-Serif (`Inter`), and Serif (`Lora`) typography with instant font size scaling (`A-` / `A+`).
 - 🎨 **Custom Themes & Screensaver:** 6 cyber neon themes, custom hex background picker, and customizable idle Matrix screensaver.
@@ -240,7 +246,7 @@ QuickPad is a static PWA (Progressive Web App). There is no Node.js build step o
 4. Apply the Firestore Security Rules shown above in your Firebase Console.
 5. Deploy the folder directly to Netlify, Vercel, Cloudflare Pages, or any static host.
 
-For an existing site, the order is different: deploy the v4.9 app first (or together with the rules). Never apply these rules before v4.9 is live, because a v4.8 client saves to the bare id, which these rules make read-only. Uploading to GitHub is not a deployment; wait until the host serves v4.9.
+For an existing site, the order is different: deploy a compatible app (v4.9 or newer) first or together with the rules. Never apply these rules before a compatible release is live, because a v4.8 client saves to the bare id, which these rules make read-only. Uploading to GitHub is not a deployment; wait until the host serves v4.9.
 
 **Integrity hashes:** every script in `vendor/` and `qp-crypto.js` is pinned with a SHA-384 hash in `boot-vendor.js` (fail-closed by design over HTTP/HTTPS). If you modify any pinned file, regenerate its hash (`openssl dgst -sha384 -binary <file> | openssl base64 -A`) and update `boot-vendor.js` before deploying.
 

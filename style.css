@@ -5424,3 +5424,22 @@ body.notes-home-open #workspace-main > :not(#notes-home) { display: none !import
     word-break: break-all;
     text-decoration: none;
 }
+
+/* Backup preview: a native modal keeps focus inside while reviewing a file. */
+#restore-backup-dialog{box-sizing:border-box;margin:auto;width:min(38rem,calc(100% - 24px));max-height:min(90dvh,48rem);overflow:auto;padding:clamp(14px,4vw,24px);border:1px solid var(--border-highlight);border-radius:16px;background:var(--bg-color);color:var(--text-color);box-shadow:0 16px 64px #0008;font-family:var(--font-sans)}
+#restore-backup-dialog::backdrop{background:#020617c9}
+#restore-backup-dialog h2{margin:0 0 10px;font-size:clamp(18px,5vw,25px)}
+#restore-backup-dialog p{margin:8px 0;overflow-wrap:anywhere}
+.restore-backup-summary,#restore-backup-count{font-size:.86rem;color:var(--text-muted)}
+.restore-backup-all,.restore-backup-row>label{display:flex;align-items:center;gap:.72rem;min-height:44px}
+.restore-backup-row>label{padding:5px 9px;cursor:pointer}
+#restore-backup-dialog input[type=checkbox]{width:19px;height:19px;flex:none;accent-color:var(--primary-color)}
+#restore-backup-list{margin:6px 0 9px;padding:0;list-style:none;max-height:min(36dvh,16rem);overflow:auto;border:1px solid var(--border-color);border-radius:10px}
+.restore-backup-row+.restore-backup-row{border-top:1px solid var(--border-color)}
+.restore-backup-row strong,.restore-backup-row small{display:block;overflow-wrap:anywhere}
+.restore-backup-row small{color:var(--text-muted);font-size:.78rem}
+.restore-backup-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:7px}
+.restore-backup-actions .btn{min-height:44px;white-space:normal;text-align:center}
+.restore-backup-actions .btn:disabled{opacity:.58;cursor:not-allowed}
+.restore-backup-replace{margin-right:auto;color:var(--text-muted);background:transparent}
+@media(max-width:480px){.restore-backup-actions .btn{flex:1 1 auto}.restore-backup-actions #restore-backup-replace{flex:1 0 100%;margin:0}}

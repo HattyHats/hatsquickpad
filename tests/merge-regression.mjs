@@ -27,7 +27,6 @@ ${appSource.slice(mergeStart, mergeEnd)}
         isStaleSelfEchoBody,
         shouldDelayPendingBody,
         computeChange,
-        keepSharedMergeBase,
         mergeConcurrentEdits,
         mergeRemoteSnapshot
     };`);
@@ -36,7 +35,6 @@ const {
     isStaleSelfEchoBody,
     shouldDelayPendingBody,
     computeChange,
-    keepSharedMergeBase,
     mergeConcurrentEdits,
     mergeRemoteSnapshot
 } = factory();
@@ -179,8 +177,7 @@ check('clean local note accepts a collaborator deletion', () => {
     const base = 'keep this remove-me keep that';
     const local = base;
     const remote = 'keep this  keep that';
-    const start = keepSharedMergeBase(base, local, remote);
-    const merged = mergeConcurrentEdits(start, local, remote, local.length).text;
+    const merged = mergeRemoteSnapshot('main', base, local, remote, local.length, {}).text;
     assert.equal(merged, remote, `deletion was rejected: ${JSON.stringify(merged)}`);
 });
 
@@ -189,19 +186,17 @@ check('clean local note accepts a collaborator rewrite', () => {
     const base = 'hello world';
     const local = base;
     const remote = 'hi';
-    const start = keepSharedMergeBase(base, local, remote);
-    const merged = mergeConcurrentEdits(start, local, remote, local.length).text;
+    const merged = mergeRemoteSnapshot('main', base, local, remote, local.length, {}).text;
     assert.equal(merged, 'hi', `rewrite was mixed with the old text: ${JSON.stringify(merged)}`);
 });
 
-// 10. When the other side's new text was chosen as the base by mistake, the
-// shared prefix must still keep both edits.
-check('other side text is not used as a shared base', () => {
-    const chosenBase = 'SECRET BASE ALPHA';
+// 10. Both users extended the same previously synced body. Neither append may
+// be discarded. The current app supplies that synced body to mergeRemoteSnapshot.
+check('independent appends to the common body are both kept once', () => {
+    const base = 'SECRET BASE ';
     const local = 'SECRET BASE BETA';
     const remote = 'SECRET BASE ALPHA';
-    const start = keepSharedMergeBase(chosenBase, local, remote);
-    const merged = mergeConcurrentEdits(start, local, remote, local.length).text;
+    const merged = mergeRemoteSnapshot('main', base, local, remote, local.length, {}).text;
     assert.equal(merged.split('ALPHA').length - 1, 1, `remote edit missing: ${JSON.stringify(merged)}`);
     assert.equal(merged.split('BETA').length - 1, 1, `local edit missing: ${JSON.stringify(merged)}`);
 });

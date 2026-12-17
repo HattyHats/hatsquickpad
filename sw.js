@@ -1,4 +1,5 @@
-const CACHE_NAME = 'quickpad-v162';
+const CACHE_NAME = 'quickpad-v165';
+const LEGACY_QUICKPAD_CACHE = /^quickpad-v[0-9]+$/;
 const ASSETS = [
   './',
   './index.html',
@@ -41,7 +42,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((cacheNames) => {
       return Promise.all(
         cacheNames.map((cache) => {
-          if (cache !== CACHE_NAME) {
+          if (cache !== CACHE_NAME && LEGACY_QUICKPAD_CACHE.test(cache)) {
             return caches.delete(cache);
           }
         })
@@ -53,24 +54,11 @@ self.addEventListener('activate', (event) => {
 // Network-First Strategy for static GET assets (never caches workspace/burn query URLs)
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
-  if (!event.request.url.startsWith('http')) return;
+  const parsedUrl = new URL(event.request.url);
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') return;
+  if (parsedUrl.origin !== self.location.origin) return;
 
-  const url = event.request.url;
-  if (url.includes('firestore.googleapis.com') ||
-      url.includes('identitytoolkit.googleapis.com') ||
-      url.includes('firebaseio.com')) {
-    return;
-  }
-
-  let parsedUrl;
-  try {
-    parsedUrl = new URL(url);
-  } catch (e) {
-    return;
-  }
-
-  const isSameOrigin = parsedUrl.origin === self.location.origin;
-  const hasSensitiveQuery = isSameOrigin && (
+  const hasSensitiveQuery = (
     parsedUrl.searchParams.has('view') ||
     parsedUrl.searchParams.has('burn') ||
     parsedUrl.searchParams.has('pad') ||
@@ -78,14 +66,13 @@ self.addEventListener('fetch', (event) => {
   );
 
   // Normalize same-origin versioned static assets (?v=...) so they share one cache entry
-  const cacheKeyUrl = isSameOrigin && !hasSensitiveQuery
-    ? parsedUrl.origin + parsedUrl.pathname
-    : event.request;
+  const cacheKeyUrl = parsedUrl.origin + parsedUrl.pathname;
+  const scopedIndex = new URL('./index.html', self.registration.scope).href;
 
   event.respondWith(
     fetch(event.request)
       .then((response) => {
-        if (response && response.status === 200 && !hasSensitiveQuery && (response.type === 'basic' || response.type === 'cors')) {
+        if (response && response.status === 200 && !hasSensitiveQuery && response.type === 'basic') {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => {
             cache.put(cacheKeyUrl, clone).catch(() => {});
@@ -93,18 +80,18 @@ self.addEventListener('fetch', (event) => {
         }
         return response;
       })
-      .catch(() => {
-        return caches.match(cacheKeyUrl, { ignoreSearch: true }).then((cached) => {
+      .catch(async () => {
+        const cache = await caches.open(CACHE_NAME);
+        // A shared-link navigation can load the cached shell, never a cached shared URL.
+        if (!hasSensitiveQuery) {
+          const cached = await cache.match(cacheKeyUrl);
           if (cached) return cached;
-          if (event.request.mode === 'navigate' && event.request.destination === 'document') {
-            return caches.match('./index.html', { ignoreSearch: true }).then((cachedDoc) => {
-              return cachedDoc || new Response('', { status: 503, statusText: 'Offline' });
-            });
-          }
-          return caches.match(event.request, { ignoreSearch: true }).then((fallback) => {
-            return fallback || new Response('', { status: 503, statusText: 'Offline' });
-          });
-        });
+        }
+        if (event.request.mode === 'navigate' && event.request.destination === 'document') {
+          const shell = await cache.match(scopedIndex);
+          if (shell) return shell;
+        }
+        return new Response('', { status: 503, statusText: 'Offline' });
       })
   );
 });

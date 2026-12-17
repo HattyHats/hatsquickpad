@@ -28,7 +28,7 @@
     <link rel="stylesheet" href="vendor/fonts.css">
     <link rel="stylesheet" href="vendor/katex/katex.min.css">
     <link rel="stylesheet" href="vendor/atom-one-dark.min.css">
-    <link rel="stylesheet" href="style.css?v=129">
+    <link rel="stylesheet" href="style.css?v=130">
 
     <!-- Every library is served from this origin; boot-vendor.js pins each one
          with subresource integrity over http(s) and loads them in order. -->
@@ -69,7 +69,7 @@
             <div id="privacy-inspector-btn" class="brand-badge" role="button" tabindex="0" title="QuickPad Zero-Knowledge Workspace • Click for Privacy Inspector">
                 <span class="brand-icon">⚡</span>
                 <span class="brand-title">QUICKPAD</span>
-                <span class="brand-ver-tag">v4.9</span>
+                <span class="brand-ver-tag">v5.0</span>
                 <span class="brand-shield" title="E2EE AES-256 Active • Zero-Knowledge Privacy Inspector">🛡️</span>
             </div>
 
@@ -108,6 +108,9 @@
                         <span>⚡ P2P Wormhole File Beam...</span>
                     </button>
                     <div class="menu-divider"></div>
+                    <button id="restore-backup-btn" class="menu-action-btn" type="button">
+                        <span>↺ Restore Quick-Pad Backup (.json)</span>
+                    </button>
                     <button id="import-file-btn" class="menu-action-btn">
                         <span>📄 Upload Document (Word, PDF, Text, Code)...</span>
                     </button>
@@ -295,6 +298,8 @@
 
     <!-- Hidden File Input for Document Import -->
     <input type="file" id="file-import-input" class="hidden" multiple accept=".txt,.md,.markdown,.json,.docx,.pdf,.rtf,.csv,.tsv,.html,.htm,.css,.js,.ts,.tsx,.jsx,.py,.c,.cpp,.h,.cs,.java,.kt,.go,.rs,.rb,.php,.sh,.yaml,.yml,.xml,.sql,*/*">
+
+    <input type="file" id="restore-backup-input" class="hidden" accept=".json,application/json">
 
     <!-- Workspace Main Editor, Previews & Whiteboard Canvas -->
     <main id="workspace-main">
@@ -539,9 +544,9 @@
 
         <div class="hud-right-section">
             <!-- Explicit Auto-Save & Cryptographic Sync Status Indicator -->
-            <div id="hud-save-status" class="hud-save-status saved" title="Auto-Save & Cryptographic Sync Status">
-                <span class="save-status-dot"></span>
-                <span id="hud-save-text">Saved</span>
+            <div id="hud-save-status" class="hud-save-status saving" role="status" aria-live="polite" aria-atomic="true">
+                <span class="save-status-dot" aria-hidden="true"></span>
+                <span id="hud-save-text">Checking save status…</span>
             </div>
 
             <!-- Pomodoro Focus Timer Widget -->
@@ -671,9 +676,9 @@
         <div class="modal-content modal-standard info-modal-content">
             <span id="close-info" class="close-btn" role="button" tabindex="0" aria-label="Close">&times;</span>
             <div class="text-center" style="margin-bottom: 20px;">
-                <div class="splash-badge" style="display:inline-block;margin-bottom:8px;">VERSION 4.9 PRO</div>
+                <div class="splash-badge" style="display:inline-block;margin-bottom:8px;">VERSION 5.0 PRO</div>
                 <h2 class="neon-text" style="font-size: 1.8rem; margin-bottom: 4px;">QuickPad</h2>
-                <p style="color: var(--primary-color); font-family: monospace; font-size: 0.85rem;">Zero-Knowledge Real-Time Scratchpad • v4.9 Pro</p>
+                <p style="color: var(--primary-color); font-family: monospace; font-size: 0.85rem;">Zero-Knowledge Real-Time Scratchpad • v5.0 Pro</p>
             </div>
             
             <p class="info-intro">QuickPad is a hyper-fast, serverless scratchpad that syncs instantly across your devices. Engineered for pure speed and absolute privacy: <strong>no accounts, no trackers, and no server-side plaintext storage</strong>. Open the link, type, and share.</p>
@@ -1274,6 +1279,23 @@
             </div>
         </div>
     </div>
+
+    <dialog id="restore-backup-dialog" aria-labelledby="restore-backup-title" aria-describedby="restore-backup-desc">
+        <h2 id="restore-backup-title" tabindex="-1">Review workspace backup</h2>
+        <p id="restore-backup-desc">Choose notes to import as copies. Existing notes will not be overwritten.</p>
+        <p id="restore-backup-summary" class="restore-backup-summary"></p>
+        <label class="restore-backup-all">
+            <input id="restore-backup-all" type="checkbox"> Select all available notes
+        </label>
+        <ul id="restore-backup-list" aria-label="Notes in backup"></ul>
+        <p id="restore-backup-count" aria-live="polite"></p>
+        <p id="restore-backup-replace-note" class="restore-backup-summary" hidden>Full replacement is unavailable because some entries cannot be restored.</p>
+        <div class="restore-backup-actions">
+            <button id="restore-backup-replace" type="button" class="btn restore-backup-replace">Replace entire workspace…</button>
+            <button id="restore-backup-cancel" type="button" class="btn">Cancel</button>
+            <button id="restore-backup-copies" type="button" class="btn primary-action" disabled>Import selected as copies</button>
+        </div>
+    </dialog>
 
     <!-- Custom Prompt / Dialog Modal (Always ordered last among modals to layer above active modals) -->
     <div id="custom-dialog-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Dialog">
