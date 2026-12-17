@@ -258,17 +258,16 @@
                     <button id="name-btn" class="menu-action-btn">👤 Edit Profile</button>
                     <button id="info-btn" class="menu-action-btn">ℹ️ About QuickPad</button>
                     <div class="menu-divider"></div>
-                    <div class="menu-label" style="text-align: center; color: var(--primary-color);">Links</div>
-                    <a href="https://earnwithhatty.com/" target="_blank" rel="noopener noreferrer" class="menu-action-btn"><span>🎓 Learn WithHatty</span><span class="ext-link-arrow">↗</span></a>
-                    <a href="http://local-cast.org" target="_blank" rel="noopener noreferrer" class="menu-action-btn"><span>📡 Local-Cast</span><span class="ext-link-arrow">↗</span></a>
-                    <a href="http://hattynews.org" target="_blank" rel="noopener noreferrer" class="menu-action-btn"><span>📰 Hattys News</span><span class="ext-link-arrow">↗</span></a>
-                    <a href="https://hattyfocus.org/" target="_blank" rel="noopener noreferrer" class="menu-action-btn"><span>🎯 Hatty Focus</span><span class="ext-link-arrow">↗</span></a>
-                    <a href="https://hattyuniverse.org/" target="_blank" rel="noopener noreferrer" class="menu-action-btn"><span>🌌 Hattys Universe</span><span class="ext-link-arrow">↗</span></a>
-                    <a href="https://hattygifmaker.org/" target="_blank" rel="noopener noreferrer" class="menu-action-btn"><span>🎞️ Hatty Gif Maker</span><span class="ext-link-arrow">↗</span></a>
+                    <div class="menu-label" style="text-align: center; color: var(--primary-color);">HattyHats tools</div>
+                    <a href="https://earnwithhatty.com/#ecosystem" target="_blank" rel="noopener noreferrer" class="menu-action-btn"><span>🎓 Tools directory</span><span class="ext-link-arrow">↗</span></a>
+                    <a href="https://local-cast.org/" target="_blank" rel="noopener noreferrer" class="menu-action-btn"><span>📡 Send files with Local-Cast</span><span class="ext-link-arrow">↗</span></a>
+                    <a href="https://hattynews.org/" target="_blank" rel="noopener noreferrer" class="menu-action-btn"><span>📰 Hatty’s News</span><span class="ext-link-arrow">↗</span></a>
+                    <a href="https://hattyfocus.org/" target="_blank" rel="noopener noreferrer" class="menu-action-btn"><span>🎯 Hatty Focus · Photo editor</span><span class="ext-link-arrow">↗</span></a>
+                    <a href="https://hattyuniverse.org/" target="_blank" rel="noopener noreferrer" class="menu-action-btn"><span>🌌 Hatty’s Universe</span><span class="ext-link-arrow">↗</span></a>
+                    <a href="https://hattygifmaker.org/" target="_blank" rel="noopener noreferrer" class="menu-action-btn"><span>🎞️ Hatty GIF Maker</span><span class="ext-link-arrow">↗</span></a>
                     <div class="menu-divider"></div>
                     <div class="menu-label" style="text-align: center; color: var(--primary-color);">Support the Creator</div>
-                    <a href="https://cash.app/$hattyhatss" target="_blank" rel="noopener noreferrer" class="menu-action-btn">💸 Cash App</a>
-                    <a href="https://buymeacoffee.com/hatty" target="_blank" rel="noopener noreferrer" class="menu-action-btn">☕ Buy Me a Coffee</a>
+                    <a href="https://www.paypal.com/donate/?hosted_button_id=K5LUHM8VEKV7L" target="_blank" rel="noopener noreferrer" class="menu-action-btn">Donate with PayPal</a>
                 </div>
             </div>
 
@@ -310,7 +309,7 @@
                 <button type="button" class="multi-pane-btn" id="multi-pane-1-single-btn" title="Return to Single Note View (Alt+1)">1 Note</button>
             </div>
         </div>
-        <textarea id="editor" aria-label="Note editor" placeholder="Start typing... Everything auto-saves with zero-knowledge AES-256 encryption. (Type / for commands, drag & drop documents, or create .draw for whiteboard)" autofocus></textarea>
+        <textarea id="editor" aria-label="Note editor" placeholder="Start typing a note. Choose Share to invite someone, or type / for commands." autofocus></textarea>
         
         <!-- Floating Medium/Notion-Style Text Formatting Toolbar -->
         <div id="floating-format-bar" class="floating-format-bar hidden">
@@ -433,6 +432,10 @@
                         <button id="notes-home-new-btn" class="notes-home-new" type="button" title="Create a new note">＋ New note</button>
                     </div>
                 </div>
+                <p style="margin:0 0 14px;color:var(--text-muted);font-size:.88rem;line-height:1.55">
+                    Open a note to write, or choose <strong>New note</strong> to start another.
+                    <a href="https://local-cast.org/" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:underline">Sending files instead? Open Local-Cast</a>
+                </p>
                 <div id="notes-home-labels" class="notes-home-label-row" aria-label="Filter by label"></div>
                 <div id="notes-home-empty" class="notes-home-empty hidden">
                     <div class="notes-home-empty-icon">🗒️</div>
@@ -712,6 +715,7 @@
             </ul>
 
             <div style="margin: 16px 0 8px 0; text-align: center;">
+                <p class="info-intro"><strong>New here?</strong> Start typing in the editor, choose <strong>Share</strong> for a collaborator or a read-only link, or try the example below. For sending files separately, <a href="https://local-cast.org/" target="_blank" rel="noopener noreferrer">open Local-Cast</a>. Opening it does not send your notes or workspace.</p>
                 <button id="about-open-guide-btn" class="btn" style="width:100%; justify-content:center; border-color:var(--primary-color); color:var(--primary-color); font-weight:600;">📖 Open Interactive Example Note &amp; Checklist</button>
             </div>
 
