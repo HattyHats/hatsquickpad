@@ -1,4 +1,4 @@
-// Five hard two-client cases:
+// Six hard two-client cases:
 //   1. both clients make their first text save at the same moment;
 //   2. both clients edit an unlocked secret note at the same moment;
 //   3. a collaborator edits while this client still has a save in flight;
@@ -9,7 +9,7 @@
 //
 // Run with: node tests/two-clients-extra.mjs
 // Run one case: node tests/two-clients-extra.mjs secret-pending
-// Cases: first-save, secret, pending, secret-pending
+// Cases: first-save, secret, pending, secret-pending, readonly, legacy-migration
 // Needs: npm install (Playwright is a dev dependency).
 //
 // Each case writes one temporary workspace to the live Firestore project and
@@ -93,8 +93,10 @@ async function deleteCloudWorkspaceDoc(workspaceId) {
 }
 
 async function deleteWorkspace(token) {
-    // The live document uses a one-way id. The bare id may hold a snapshot.
-    const ids = [...new Set([liveDocIdForToken(token), String(token).split('_')[0]])];
+    // The live document uses a one-way id. The bare id is legacy read-only:
+    // the deployed rules deny deleting it (403), which is not a cleanup failure.
+    const liveId = liveDocIdForToken(token);
+    const ids = [...new Set([liveId, String(token).split('_')[0]])];
     let allDeleted = true;
     for (const workspaceId of ids) {
         const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT}/databases/(default)/documents/workspaces/${encodeURIComponent(workspaceId)}`;
@@ -102,7 +104,8 @@ async function deleteWorkspace(token) {
         for (let attempt = 0; attempt < 4; attempt++) {
             try {
                 const response = await fetch(url, { method: 'DELETE' });
-                if (response.ok || response.status === 404) { deleted = true; break; }
+                if (response.ok || response.status === 404 ||
+                    (workspaceId !== liveId && response.status === 403)) { deleted = true; break; }
             } catch {}
             await sleep(500);
         }
@@ -190,14 +193,23 @@ async function openNote(page) {
     await sleep(1200);
 }
 
+// v5.0 reports local recovery and cloud sync separately. `data-save-status`
+// is 'synced' only after the cloud confirmed the latest change.
 async function waitSaved(page, timeout = 15000) {
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
-        const text = await page.locator('#hud-save-text').textContent().catch(() => '');
-        if ((text || '').trim() === 'Saved') return true;
+        const state = await page.locator('#hud-save-status').getAttribute('data-save-status').catch(() => '');
+        if (state === 'synced') return true;
         await sleep(250);
     }
     return false;
+}
+
+// True while a save is still in flight (not yet confirmed by the cloud).
+const IN_FLIGHT_STATUSES = new Set(['editing', 'waiting']);
+async function isSaveInFlight(page) {
+    const state = await page.locator('#hud-save-status').getAttribute('data-save-status').catch(() => '');
+    return IN_FLIGHT_STATUSES.has(state);
 }
 
 async function appendText(page, text) {
@@ -288,10 +300,15 @@ async function lockNote(page) {
     await page.waitForSelector('.nh-card', { timeout: 10000 });
     const menu = page.locator('.nh-card-menu').first();
     const lockButton = page.locator('#nmp-lock');
-    for (let attempt = 0; attempt < 4; attempt++) {
-        if (await lockButton.isVisible().catch(() => false)) break;
+    // A late cloud re-render can close the popover right after it opens, so
+    // keep trying to open it until the deadline instead of giving up early.
+    const menuDeadline = Date.now() + 12000;
+    while (Date.now() < menuDeadline && !(await lockButton.isVisible().catch(() => false))) {
         await menu.click().catch(() => {});
-        await sleep(400);
+        for (let i = 0; i < 6; i++) {
+            if (await lockButton.isVisible().catch(() => false)) break;
+            await sleep(100);
+        }
     }
     await lockButton.waitFor({ state: 'visible', timeout: 10000 });
     await lockButton.click();
@@ -528,8 +545,7 @@ async function pendingWriteCase(browser, baseUrl) {
         assert.ok(arrivedSnap && arrivedSnap.body !== bodyBeforeEdit,
             'client A never received the collaborator body');
         await sleep(500);
-        const saveStatus = ((await alpha.page.locator('#hud-save-text').textContent()) || '').trim();
-        assert.equal(saveStatus, 'Syncing...', 'client A no longer had a save in flight');
+        assert.equal(await isSaveInFlight(alpha.page), true, 'client A no longer had a save in flight');
         const beforeRelease = await alpha.page.locator('#editor').inputValue();
         assert.equal(beforeRelease, 'BASE TEXT ALPHA',
             `the collaborator edit was applied while the save was pending: ${JSON.stringify(beforeRelease)}`);
@@ -651,8 +667,7 @@ async function secretPendingCase(browser, baseUrl) {
             'the pending-body guard did not delay the collaborator secret body');
         assert.equal(await alpha.page.locator('#locked-tab-overlay').isVisible(), false,
             'the secret note locked while its save was pending');
-        const saveStatus = ((await alpha.page.locator('#hud-save-text').textContent()) || '').trim();
-        assert.equal(saveStatus, 'Syncing...', 'client A no longer had a secret save in flight');
+        assert.equal(await isSaveInFlight(alpha.page), true, 'client A no longer had a secret save in flight');
         const beforeRelease = await alpha.page.locator('#editor').inputValue();
         assert.equal(beforeRelease, 'SECRET BASE ALPHA',
             `the collaborator secret edit was applied while the save was pending: ${JSON.stringify(beforeRelease)}`);
@@ -728,6 +743,7 @@ async function readOnlyCase(browser, baseUrl) {
     let bypassClient;
     let oldClient;
     let protectedClient;
+    let goneClient;
     let viewDocId = '';
     try {
         alpha = await openClient(browser, baseUrl, token);
@@ -883,6 +899,34 @@ async function readOnlyCase(browser, baseUrl) {
         assert.equal(updatedValue, 'READ ONLY BASE UPDATED',
             'the view page did not receive the updated snapshot');
 
+        // Burning the workspace clears the snapshot to null. The open view page
+        // must drop the snapshot it shows, and a fresh open must say the same.
+        const cleared = await patchCloudFields(viewDocId, { view: { nullValue: null } }, ['view']);
+        assert.ok(cleared.ok, `could not clear the view snapshot: ${cleared.status}`);
+        const goneMessage = 'no longer available';
+        let goneValue = '';
+        const goneDeadline = Date.now() + 15000;
+        while (Date.now() < goneDeadline) {
+            goneValue = await viewClient.page.locator('#editor').inputValue().catch(() => '');
+            if (goneValue.includes(goneMessage)) break;
+            await sleep(250);
+        }
+        assert.ok(goneValue.includes(goneMessage),
+            `the open view page kept the cleared snapshot: ${JSON.stringify(goneValue)}`);
+        goneClient = await openUrlClient(browser, viewUrl);
+        await goneClient.page.waitForSelector('#editor', { state: 'visible', timeout: 60000 });
+        let goneFresh = '';
+        const freshDeadline = Date.now() + 15000;
+        while (Date.now() < freshDeadline) {
+            goneFresh = await goneClient.page.locator('#editor').inputValue().catch(() => '');
+            if (goneFresh.includes(goneMessage)) break;
+            await sleep(250);
+        }
+        assert.ok(goneFresh.includes(goneMessage),
+            `a fresh open of the cleared view link did not report it: ${JSON.stringify(goneFresh)}`);
+        assert.ok(!goneFresh.includes('READ ONLY BASE'),
+            'the cleared view link still exposed the snapshot text');
+
         console.log('ok 5 - read-only links cannot edit or expose the live note');
     } finally {
         if (alpha) await alpha.context.close().catch(() => {});
@@ -890,6 +934,7 @@ async function readOnlyCase(browser, baseUrl) {
         if (bypassClient) await bypassClient.context.close().catch(() => {});
         if (oldClient) await oldClient.context.close().catch(() => {});
         if (protectedClient) await protectedClient.context.close().catch(() => {});
+        if (goneClient) await goneClient.context.close().catch(() => {});
         if (viewDocId) await deleteCloudWorkspaceDoc(viewDocId).catch(() => {});
         const cleaned = await deleteWorkspace(token);
         if (!cleaned) console.log('warning: read-only workspace was not deleted');
@@ -942,6 +987,14 @@ async function legacyMigrationCase(browser, baseUrl) {
             tabs: { mapValue: { fields: legacyTabs } },
             tab_order: { arrayValue: { values: order.map((id) => ({ stringValue: id })) } }
         }, ['tabs', 'tab_order']);
+        if (patch.status === 403) {
+            // The Firestore rules make the bare legacy id read-only, so a live
+            // project cannot be seeded with a legacy workspace. That state can
+            // only be prepared with the emulator (npm run test:rules). Report
+            // a skip instead of a pass or a failure.
+            console.log('skip 6 - legacy bare-id notes migrate without losing unedited tabs (live rules refuse legacy seeding)');
+            return;
+        }
         assert.ok(patch.ok, `could not seed the legacy workspace: ${patch.status} ${await patch.text()}`);
         const removed = await fetch(`https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT}/databases/(default)/documents/workspaces/${encodeURIComponent(liveId)}`, { method: 'DELETE' });
         assert.ok(removed.ok || removed.status === 404,

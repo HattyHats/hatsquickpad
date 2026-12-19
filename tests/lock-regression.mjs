@@ -106,7 +106,10 @@ async function patchLock(tid, epoch, name) {
 }
 
 async function deleteWorkspace() {
-    const ids = [liveDocIdForToken(token), token.split('_')[0]];
+    // The bare id is legacy read-only: the deployed rules deny deleting it
+    // (403), which is not a cleanup failure.
+    const liveId = liveDocIdForToken(token);
+    const ids = [liveId, token.split('_')[0]];
     let allDeleted = true;
     for (const workspaceId of [...new Set(ids)]) {
         const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT}/databases/(default)/documents/workspaces/${encodeURIComponent(workspaceId)}`;
@@ -114,7 +117,8 @@ async function deleteWorkspace() {
         for (let attempt = 0; attempt < 4; attempt++) {
             try {
                 const response = await fetch(url, { method: 'DELETE' });
-                if (response.ok || response.status === 404) { deleted = true; break; }
+                if (response.ok || response.status === 404 ||
+                    (workspaceId !== liveId && response.status === 403)) { deleted = true; break; }
             } catch {}
             await sleep(500);
         }

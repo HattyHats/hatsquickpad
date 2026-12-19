@@ -10,6 +10,11 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 
 ## ✨ What's New in Version 5.0 Pro
 
+- **Sync engine module:** Note merge, save status rules, countdown, view expiry and outline parsing now live in `sync-engine.js` (pinned with SRI in `boot-vendor.js`) with a dedicated unit test (`tests/sync-engine.mjs`).
+- **Notes home card info:** Each card shows a word count (normal notes only), last edited time, a live sync badge (`Synced`, `Waiting to sync`, `On this device`) and chips for shared view links and burn timers.
+- **Accessibility and comfort:** Settings adds Light and High Contrast themes and a Reduce Motion switch (also follows the system preference until changed) that stops glitch text, flares, the screensaver, the laser pointer and CSS animations. Press `?` for a keyboard shortcut cheat sheet. View → Headings Outline (`Alt+U`) lists Markdown headings outside code blocks and jumps to the chosen heading.
+- **Revocable, expiring view links:** The Share dialog has an expiry selector (Never, 1 hour, 24 hours, 7 days, 30 days) and Revoke & New Link. Expired or revoked links clear the decrypted page and show that the link ended. Expiry is enforced by the QuickPad page clock; an expired snapshot is cleared from Firestore on the next save or Share open, not by a server timer.
+- **Single-note view links and per-note burn timers:** Each note menu can create a read-only link for only that note (with its own key and expiry, revocable at any time) and set a burn timer (1–43,200 minutes). When the timer ends, the note is deleted automatically without a confirmation dialog. Timers run while a QuickPad tab has the workspace open; a timer that passes while all tabs are closed deletes the note on the next open. Locked or secret notes cannot get a single-note view link. Both features need a live saved workspace link.
 - **Clear save status:** Local recovery and confirmed cloud sync are reported separately. Check the save status before switching devices.
 - **Restore selected notes:** Use File Actions → Restore Quick-Pad Backup to review a backup and import chosen notes as new copies. Replacing the whole workspace is separate and requires confirmation.
 - **Local draft recovery:** When you leave with pending edits, QuickPad attempts an encrypted local checkpoint without waiting for cloud sync. This is a recovery copy in that browser, not a confirmed cloud save or a substitute for a backup.
@@ -18,7 +23,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 
 - 🔐 **Read-only links are separate-key snapshots.** A view link now carries its own view key, not the edit key. The live notes are sealed with the edit key; the view page can decrypt only a sealed snapshot of the current notes. Old view links that carried an edit key are rejected.
 - 🗂️ **Live notes use a one-way document id.** Firestore sees `workspace_<sha256(edit-key)>`, never the edit key itself. The key stays in the URL fragment on the client, so the database still cannot decrypt notes.
-- 🛡️ **Firestore rules split the two documents.** The bare workspace id is legacy read-only. Live note reads, writes, deletes, and strokes need the one-way live id. The sealed view snapshot has its own view-key-derived id. The rules are in `firestore.rules` and still need to be applied to the Firebase project.
+- 🛡️ **Firestore rules split the two documents.** The bare workspace id is legacy read-only. Live note reads, writes, deletes, and strokes need the one-way live id. The sealed view snapshot has its own view-key-derived id. The rules are in `firestore.rules` and need to be applied to the Firebase project (the deployed rules currently still allow burn-note updates, which the repo rules deny).
 - 🧪 **Read-only flow test.** The test suite now opens a view link, checks that it cannot edit or expose the live note, checks that the view page sends no writes, and checks that old edit-key view links fail.
 
 ## ✨ What's New in Version 4.8 Pro
@@ -26,7 +31,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 - 🔐 **Authenticated QPV3 Encryption Engine (`qp-crypto.js`):** Notes, whiteboards, live strokes, tab names (`QPN3`), burn notes, DMs, protected share links, and P2P Wormhole signaling are all sealed with authenticated **AES-256-CBC + HMAC-SHA256** envelopes (`QPV3S` SHA-512 key schedule for workspace keys; `QPV3P` PBKDF2-SHA256 at 600,000 iterations for passphrase-protected tabs and links) with automatic backward-compatible unwrapping of legacy notes.
 - 🗒️ **Grid-First Notes Home on Every Device:** QuickPad opens on a Google Keep-style card grid. There is no tab strip: open a note card to edit, and use the **Notes** button or `Alt+G` to return to the grid. Pins, colors, labels, search, rename and delete live on the cards. Phones show a two-column grid.
 - 🛡️ **100% Self-Hosted Zero-CDN Runtime & Fail-Closed SRI Boot:** Every script, font, and stylesheet (KaTeX, Highlight.js, Marked, DOMPurify, CryptoJS, Firebase, Mermaid, PDF.js, Mammoth, Fira Code, Inter, Lora) is served directly from this origin, pinned with SHA-384 Subresource Integrity hashes, and enforced under a strict inline-free `script-src 'self'` CSP across `_headers` and `vercel.json`.
-- 🧪 **Isolated `sandbox.html` Code Runner (Online & Offline):** JavaScript, HTML, and SVG execution runs inside a dedicated sandboxed origin document with strict network-blocked CSP (`connect-src 'none'`, `default-src 'none'`) and full offline Service Worker v165 support.
+- 🧪 **Isolated `sandbox.html` Code Runner (Online & Offline):** JavaScript, HTML, and SVG execution runs inside a dedicated sandboxed origin document with strict network-blocked CSP (`connect-src 'none'`, `default-src 'none'`) and full offline Service Worker v168 support.
 - 📱 **Tablet & Mobile Touch Ergonomics:** Touch-friendly Rename (`✏️`) and Delete (`🗑️`) actions inside each note card menu, notched-device `safe-area-inset` HUD support, and `16px` mobile inputs to prevent iOS Safari auto-zoom.
 
 ---
@@ -39,7 +44,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 - 🍎 **Native macOS Quick Keys & Shortcut Overhaul:** Deep support for Mac keyboard ergonomics (`⌥ Option + M`, `⌥ Option + S`, `⌥ Option + 2`, `⌥ Option + 1`, `⌥ Option + N`) with dynamic Mac/Windows UI badges (`⌥` / `⌘` vs `Alt` / `Ctrl`), preserving native OS window/tab shortcuts and AltGr character entry.
 - 👥 **Real-Time Isolated Multi-Pane Tab Sync:** Tabs created, deleted, or synchronized remotely update secondary split-note dropdown menus immediately without closing and reopening Pane 2.
 - 🎯 **Tab-Isolated Laser Pointers & Collaborative Presence:** Multi-user laser pointers and visual presence are strictly isolated to their active note tab, preventing cross-tab pointer pollution during multi-note collaboration.
-- ⚡ **Zero-Leak Offline QR Codes & Hardened PWA Cache Engine (v165):** 100% client-side offline QR code rendering (keys never leave the browser), the service worker does not cache sensitive query URLs, and updates only clean up older QuickPad caches.
+- ⚡ **Zero-Leak Offline QR Codes & Hardened PWA Cache Engine (v168):** 100% client-side offline QR code rendering (keys never leave the browser), the service worker does not cache sensitive query URLs, and updates only clean up older QuickPad caches.
 
 ---
 
@@ -130,7 +135,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 
 - 🖥️ **Adaptive Multi-Stage Desktop Responsiveness:** Automatically collapses top menu buttons into sleek glass icon buttons and streamlines the bottom HUD into an ultra-clean 28px status bar with an interactive `⚡ Tools` dropup menu, ensuring tabs and notes have maximum breathing room with zero overflow.
 - 📲 **Fluid Touch Navigation:** The bottom Live HUD supports smooth drag-and-swipe horizontal scrolling with hidden scrollbars, optimized for smartphones, tablets, and desktops alike.
-- 📴 **Progressive Web App (PWA v165):** Full offline caching with Service Worker v165, background sync resilience, and installability to home screens on iOS, Android, macOS, and Windows.
+- 📴 **Progressive Web App (PWA v167):** Full offline caching with Service Worker v167, background sync resilience, and installability to home screens on iOS, Android, macOS, and Windows.
 - 🌗 **Split View & Markdown:** Side-by-side live Markdown preview with automated syntax highlighting via Highlight.js and interactive task list checkboxes.
 - 🔤 **Typography Controls:** Switch between Monospace (`Fira Code`), Sans-Serif (`Inter`), and Serif (`Lora`) typography with instant font size scaling (`A-` / `A+`).
 - 🎨 **Custom Themes & Screensaver:** 6 cyber neon themes, custom hex background picker, and customizable idle Matrix screensaver.
@@ -160,6 +165,8 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 | `Alt+H` / `⌥H` | Toggle Focus Dimming (Fades background text) |
 | `Alt+O` / `⌥O` | Toggle Presenter Spotlight |
 | `Alt+L` / `⌥L` | Toggle Collaborator Laser Pointer |
+| `Alt+U` / `⌥U` | Toggle Markdown Headings Outline |
+| `?` (outside text fields) | Open the Keyboard Shortcuts Cheat Sheet |
 | `Ctrl+1..5` | Trigger Live Cursor Emoji Flare (`🔥 💡 🚀 🔒 👏`) |
 | `Alt+P` / `⌥P` or Double `Esc` | Stealth Panic Camouflage Mode (Boss Key) |
 | `Space` (Held in Voice Mask modal) | Push-to-Talk (When Voice Walkie-Talkie is Active) |
@@ -211,8 +218,9 @@ service cloud.firestore {
       }
     }
     match /burn_notes/{burnId} {
-      allow get, create, update, delete: if true;
-      allow list: if false;
+      allow get, create, delete: if true;
+      // The sender creates once and the reader consumes by transaction.
+      allow list, update: if false;
     }
   }
 }
@@ -220,7 +228,7 @@ service cloud.firestore {
 
 The canonical rules are in `firestore.rules`; keep the snippet above in sync with that file. `firebase.json` points at it. Apply them in the Firebase Console (**Firestore Database → Rules → paste → Publish**) or with `firebase deploy --only firestore:rules`. Deploy the v4.9 app before or together with the rules: a v4.8 client saves to the bare id, which these rules make read-only. Applying the rules first blocks old clients. Existing workspaces stored under the bare id are read until the next save, which moves the live note to the one-way live id.
 
-View links created by older releases are no longer valid; ask the sender for a new link.
+View links created by older releases are no longer valid; ask the sender for a new link. Workspace and single-note view documents may change only their `view` field (publishing, expiry updates and revoking with `view: null` all fit the existing rules). Expiry times and per-note burn timers are plaintext metadata on the live document; single-note view keys in `note_views` are sealed with the workspace key.
 
 ### Test the Firestore Rules Locally
 
@@ -248,7 +256,7 @@ QuickPad is a static PWA (Progressive Web App). There is no Node.js build step o
 
 For an existing site, the order is different: deploy a compatible app (v4.9 or newer) first or together with the rules. Never apply these rules before a compatible release is live, because a v4.8 client saves to the bare id, which these rules make read-only. Uploading to GitHub is not a deployment; wait until the host serves v4.9.
 
-**Integrity hashes:** every script in `vendor/` and `qp-crypto.js` is pinned with a SHA-384 hash in `boot-vendor.js` (fail-closed by design over HTTP/HTTPS). If you modify any pinned file, regenerate its hash (`openssl dgst -sha384 -binary <file> | openssl base64 -A`) and update `boot-vendor.js` before deploying.
+**Integrity hashes:** every script in `vendor/`, `qp-crypto.js` and `sync-engine.js` is pinned with a SHA-384 hash in `boot-vendor.js` (fail-closed by design over HTTP/HTTPS). If you modify any pinned file, regenerate its hash (`openssl dgst -sha384 -binary <file> | openssl base64 -A`) and update `boot-vendor.js` before deploying. If `sync-engine.js` is missing or blocked, the app stops at startup instead of running without the merge engine.
 
 **Header files:** `_headers` (Netlify, Cloudflare Pages) and `vercel.json` carry the full CSP, `X-Frame-Options`, HSTS and `nosniff`. GitHub Pages and Firebase Hosting ignore both files: the meta CSP still applies there, but framing protection (`X-Frame-Options` / `frame-ancestors`) is not sent, so they are not equivalent hardened hosts.
 

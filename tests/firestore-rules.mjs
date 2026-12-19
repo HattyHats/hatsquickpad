@@ -208,6 +208,20 @@ async function main() {
     expect(await call('GET', `/workspaces/${liveId}`, undefined, true), 404, 'live deleted');
     console.log('ok 8 - the live id can delete its own document');
 
+    const burnId = 'bn' + random();
+    const burnPath = '/burn_notes/' + burnId;
+    expect(await call('POST', '/burn_notes?documentId=' + burnId, {
+        fields: { content: text('sealed note') }
+    }), 200, 'create burn note');
+    expectDenied(await call('PATCH', burnPath, {
+        fields: { content: text('replacement') }
+    }), 'overwrite burn note');
+    expectDenied(await call('GET', '/burn_notes'), 'list burn notes');
+    assert.equal(expect(await call('GET', burnPath), 200, 'read burn note').json.fields.content.stringValue, 'sealed note');
+    expect(await call('DELETE', burnPath), 200, 'consume burn note');
+    expect(await call('GET', burnPath), 404, 'burn note removed');
+    console.log('ok 9 - burn notes cannot be listed or overwritten');
+
     console.log('\nAll Firestore rules checks passed.');
 }
 

@@ -2,6 +2,9 @@
 (function() {
     'use strict';
 
+    // Pure merge, save-status, countdown and outline helpers live in sync-engine.js.
+    const QPSync = (typeof window !== 'undefined' && window.QPSync) ? window.QPSync : null;
+
     // --- Safe Storage, CSPRNG & URL Utilities ---
     const SECURE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
     function generateCryptoRandom(length = 24, alphabet = SECURE_ALPHABET) {
@@ -740,6 +743,12 @@
     // a view-key-derived id; the bare id is legacy read-only.
     let liveDocId = '';
     let viewKey = null;
+    let viewExpiresAt = null;
+    let lastPublishedViewExpiresAt = null;
+    let viewLinkGeneration = 0;
+    let viewExpiryLocalPending = false;
+    let viewLinkRotating = false;
+    let noteViewsPending = 0;
     let migratingLegacyWorkspace = false;
     let activeWorkspaceRef = null;
     let lastViewPayload = '';
@@ -752,6 +761,9 @@
     let saveUiRevision = 0;
     let localSaveCheckpoint = null;
     let cloudSaveCheckpoint = null;
+    // True after a save error, timeout or incomplete merge: the cloud copy is
+    // not known to match local state, so a clean no-op save must not certify it.
+    let cloudSaveUncertain = false;
 
     function scheduleWorkspaceSave() {
         if (isReadOnly || isBurnMode) return;
@@ -794,32 +806,13 @@
     }
 
     // Short content fingerprint. Only used to recognise a body again, never as
-    // encryption or as a uniqueness guarantee.
-    function contentFingerprint(text) {
-        const str = text || '';
-        let hash = 0x811c9dc5;
-        for (let i = 0; i < str.length; i++) {
-            hash ^= str.charCodeAt(i);
-            hash = Math.imul(hash, 0x01000193);
-        }
-        return str.length.toString(36) + ':' + (hash >>> 0).toString(36);
-    }
-
-    // True when a cloud body is an echo of an older save from this device.
-    // Such a body must never replace newer local text or revive deleted text.
+    // encryption or as a uniqueness guarantee. The pure helpers live in
+    // sync-engine.js (window.QPSync).
+    function contentFingerprint(text) { return QPSync.contentFingerprint(text); }
     function isStaleSelfEchoBody(content, localContent, isSelfWriterFlag, isInitialLoadFlag, sentKeys) {
-        return !!isSelfWriterFlag && !isInitialLoadFlag && content !== localContent &&
-            Array.isArray(sentKeys) && sentKeys.includes(contentFingerprint(content));
+        return QPSync.isStaleSelfEchoBody(content, localContent, isSelfWriterFlag, isInitialLoadFlag, sentKeys);
     }
-
-    // True when a snapshot carries an unacknowledged body from this device and
-    // must not be merged yet. Normal notes and unlocked secret notes have a
-    // readable body; a locked secret note has none and keeps its lock path.
-    function shouldDelayPendingBody(options) {
-        const bodyReadable = !options.isSecret || !!options.hasSecretPass;
-        return bodyReadable && !!options.hasPendingWrites && !!options.isSelfWriter &&
-            !options.isInitialLoad && options.content !== options.localContent;
-    }
+    function shouldDelayPendingBody(options) { return QPSync.shouldDelayPendingBody(options); }
 
     // True when a cloud body is a note body this device sent in this session.
     // Such a body is our own history, not a collaborator edit. Merging it into
@@ -1437,6 +1430,24 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     const savedTheme = safeStorageGet('quickpad_theme', '');
     applyThemeClass(savedTheme);
 
+    // Reduce Motion & Comfort preference. Defaults to the system preference
+    // until the user makes an explicit choice in Settings.
+    const reduceMotionQuery = (typeof window.matchMedia === 'function')
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    const storedReduceMotion = safeStorageGet('quickpad_reduce_motion', null);
+    let reduceMotionEnabled = storedReduceMotion === '1' ||
+        (storedReduceMotion === null && !!(reduceMotionQuery && reduceMotionQuery.matches));
+
+    function applyReduceMotion(enabled, persist = true) {
+        reduceMotionEnabled = !!enabled;
+        if (document.body) document.body.classList.toggle('reduce-motion', reduceMotionEnabled);
+        const toggle = document.getElementById('reduce-motion-toggle');
+        if (toggle) toggle.checked = reduceMotionEnabled;
+        if (persist) safeStorageSet('quickpad_reduce_motion', reduceMotionEnabled ? '1' : '0');
+    }
+    applyReduceMotion(reduceMotionEnabled, false);
+
     // Screensaver Timeout State
     let storedTime = safeStorageGet('quickpad_screensaver_time', null);
     let screensaverTimeoutMins = storedTime !== null && !isNaN(parseInt(storedTime, 10)) ? parseInt(storedTime, 10) : 2;
@@ -1762,13 +1773,21 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     let glitchIntervalPane2 = null;
     let currentGlitchOriginalPane2 = '';
 
+    // Assigning textarea.value collapses an existing selection to the end.
+    // Preserve the user's range when an edit interrupts the animation.
+    function finishCipherFrame(field, text) {
+        const { selectionStart, selectionEnd, selectionDirection } = field;
+        field.classList.remove('cipher-decrypting');
+        field.value = text;
+        field.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+    }
+
     function stopCipherGlitchAnimation() {
         if (glitchInterval) {
             clearInterval(glitchInterval);
             glitchInterval = null;
             if (editor) {
-                editor.classList.remove('cipher-decrypting');
-                editor.value = currentGlitchOriginal;
+                finishCipherFrame(editor, currentGlitchOriginal);
             }
         }
     }
@@ -1778,8 +1797,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
             clearInterval(glitchIntervalPane2);
             glitchIntervalPane2 = null;
             if (multiPane2Editor) {
-                multiPane2Editor.classList.remove('cipher-decrypting');
-                multiPane2Editor.value = currentGlitchOriginalPane2;
+                finishCipherFrame(multiPane2Editor, currentGlitchOriginalPane2);
             }
         }
     }
@@ -1813,7 +1831,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     }
 
     function triggerCipherGlitchAnimation(targetText) {
-        if (!editor || !isGlitchDecryptEnabled || !targetText) return;
+        if (!editor || !isGlitchDecryptEnabled || !targetText || reduceMotionEnabled) return;
         stopCipherGlitchAnimation();
 
         currentGlitchOriginal = targetText;
@@ -1853,7 +1871,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     }
 
     function triggerCipherGlitchAnimationPane2(targetText) {
-        if (!multiPane2Editor || !isGlitchDecryptEnabled || !targetText) return;
+        if (!multiPane2Editor || !isGlitchDecryptEnabled || !targetText || reduceMotionEnabled) return;
         stopCipherGlitchAnimationPane2();
 
         currentGlitchOriginalPane2 = targetText;
@@ -2034,7 +2052,8 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     }
 
     // 7. --- Zero-Knowledge Encrypted Image Attachments ---
-    function handleImageFile(file, targetPaneEditor = null) {
+    async function handleImageFile(file, targetPaneEditor = null) {
+        const imageToken = currentToken;
         const destEditor = targetPaneEditor || editor;
         const targetTid = (destEditor === multiPane2Editor && multiNoteMode === 2) ? multiPaneTabs.pane2 : activeTabId;
         if (!file || !file.type.startsWith('image/') || !destEditor || !targetTid || !tabsData[targetTid]) return;
@@ -2044,90 +2063,91 @@ Everything you type is encrypted directly in your browser with AES-256 before le
             showToast("Switch to a text/markdown tab to embed an image.", 'info');
             return;
         }
-        const reader = new FileReader();
-        reader.onerror = () => showToast("Failed to read image file.", 'error');
-        reader.onload = (e) => {
+        const url = URL.createObjectURL(file);
+        try {
             const img = new Image();
-            img.onerror = () => showToast("Unsupported or corrupted image format.", 'error');
-            img.onload = () => {
-                // Re-verify target tab & guards after async image decode
-                const currentExpectedTid = (destEditor === multiPane2Editor && multiNoteMode === 2) ? multiPaneTabs.pane2 : activeTabId;
-                if (isReadOnly || isBurnMode || isDuressUnlocked || destEditor.readOnly || currentExpectedTid !== targetTid || !tabsData[targetTid]) return;
-                if (tabsData[targetTid].is_secret && !tabsData[targetTid].secret_pass) return;
-                if (tabsData[targetTid].name && tabsData[targetTid].name.endsWith('.draw')) return;
+            img.src = url;
+            await img.decode();
+            if (imageToken !== currentToken) return;
+            // Re-verify target tab & guards after async image decode
+            const currentExpectedTid = (destEditor === multiPane2Editor && multiNoteMode === 2) ? multiPaneTabs.pane2 : activeTabId;
+            if (isReadOnly || isBurnMode || isDuressUnlocked || destEditor.readOnly || currentExpectedTid !== targetTid || !tabsData[targetTid]) return;
+            if (tabsData[targetTid].is_secret && !tabsData[targetTid].secret_pass) return;
+            if (tabsData[targetTid].name && tabsData[targetTid].name.endsWith('.draw')) return;
 
-                if (destEditor === editor && glitchInterval) stopCipherGlitchAnimation();
-                if (destEditor === multiPane2Editor && glitchIntervalPane2) stopCipherGlitchAnimationPane2();
+            if (destEditor === editor && glitchInterval) stopCipherGlitchAnimation();
+            if (destEditor === multiPane2Editor && glitchIntervalPane2) stopCipherGlitchAnimationPane2();
 
-                // Adaptively downscale/compress so embedded images stay safe for Firestore's 1 MiB document limit
-                let maxDim = 1024;
-                let quality = 0.78;
-                let compressedUrl = '';
-                const canvas = document.createElement('canvas');
-                const ctx = canvas.getContext('2d');
-                for (let attempt = 0; attempt < 4; attempt++) {
-                    let w = img.width;
-                    let h = img.height;
-                    if (w > maxDim || h > maxDim) {
-                        if (w > h) { h = Math.max(1, Math.round((h * maxDim) / w)); w = maxDim; }
-                        else { w = Math.max(1, Math.round((w * maxDim) / h)); h = maxDim; }
-                    }
-                    canvas.width = w;
-                    canvas.height = h;
-                    ctx.fillStyle = '#0b0f19';
-                    ctx.fillRect(0, 0, w, h);
-                    ctx.drawImage(img, 0, 0, w, h);
-                    compressedUrl = canvas.toDataURL('image/jpeg', quality);
-                    if (compressedUrl.length <= 160000) break;
-                    maxDim = Math.round(maxDim * 0.72);
-                    quality = Math.max(0.45, quality - 0.12);
+            // Adaptively downscale/compress so embedded images stay safe for Firestore's 1 MiB document limit
+            let maxDim = 1024;
+            let quality = 0.78;
+            let compressedUrl = '';
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            for (let attempt = 0; attempt < 4; attempt++) {
+                let w = img.width;
+                let h = img.height;
+                if (w > maxDim || h > maxDim) {
+                    if (w > h) { h = Math.max(1, Math.round((h * maxDim) / w)); w = maxDim; }
+                    else { w = Math.max(1, Math.round((w * maxDim) / h)); h = maxDim; }
                 }
+                canvas.width = w;
+                canvas.height = h;
+                ctx.fillStyle = '#0b0f19';
+                ctx.fillRect(0, 0, w, h);
+                ctx.drawImage(img, 0, 0, w, h);
+                compressedUrl = canvas.toDataURL('image/jpeg', quality);
+                if (compressedUrl.length <= 160000) break;
+                maxDim = Math.round(maxDim * 0.72);
+                quality = Math.max(0.45, quality - 0.12);
+            }
 
-                // Guard against exceeding Firestore's ~1 MiB workspace document cap
-                let approxTotalSize = compressedUrl.length;
-                for (const k in tabsData) {
-                    if (tabsData[k] && typeof tabsData[k].content === 'string') approxTotalSize += tabsData[k].content.length;
+            // Guard against exceeding Firestore's ~1 MiB workspace document cap
+            let approxTotalSize = compressedUrl.length;
+            for (const k in tabsData) {
+                if (tabsData[k] && typeof tabsData[k].content === 'string') approxTotalSize += new Blob([tabsData[k].content]).size;
+            }
+            if (approxTotalSize > 720000) {
+                showToast("Workspace is near cloud sync limit (~720 KB). Use P2P Wormhole for large images.", 'error');
+                return;
+            }
+
+            const start = destEditor.selectionStart || 0;
+            const end = destEditor.selectionEnd || 0;
+            const tag = `\n![Image ${new Date().toLocaleTimeString()}](${compressedUrl})\n\n`;
+            insertTextPreservingUndo(destEditor, start, end, tag);
+
+            tabsData[targetTid].content = destEditor.value;
+            tabsContentDirty = true;
+            dirtyTabIds.add(targetTid);
+
+            if (destEditor === editor && multiNoteMode === 2 && multiPaneTabs.pane2 === targetTid && multiPane2Editor) {
+                if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
+                if (multiPane2Editor.value !== destEditor.value) {
+                    multiPane2Editor.value = destEditor.value;
+                    if (multiPanePreviews.pane2) updateMultiPanePreview(2);
                 }
-                if (approxTotalSize > 720000) {
-                    showToast("Workspace is near cloud sync limit (~720 KB). Use P2P Wormhole for large images.", 'error');
-                    return;
-                }
+            } else if (destEditor === multiPane2Editor && activeTabId === targetTid && editor) {
+                if (glitchInterval) stopCipherGlitchAnimation();
+                if (editor.value !== destEditor.value) editor.value = destEditor.value;
+            }
 
-                const start = destEditor.selectionStart || 0;
-                const end = destEditor.selectionEnd || 0;
-                const tag = `\n![Image ${new Date().toLocaleTimeString()}](${compressedUrl})\n\n`;
-                insertTextPreservingUndo(destEditor, start, end, tag);
-
-                tabsData[targetTid].content = destEditor.value;
-                tabsContentDirty = true;
-                dirtyTabIds.add(targetTid);
-
-                if (destEditor === editor && multiNoteMode === 2 && multiPaneTabs.pane2 === targetTid && multiPane2Editor) {
-                    if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
-                    if (multiPane2Editor.value !== destEditor.value) {
-                        multiPane2Editor.value = destEditor.value;
-                        if (multiPanePreviews.pane2) updateMultiPanePreview(2);
-                    }
-                } else if (destEditor === multiPane2Editor && activeTabId === targetTid && editor) {
-                    if (glitchInterval) stopCipherGlitchAnimation();
-                    if (editor.value !== destEditor.value) editor.value = destEditor.value;
-                }
-
-                broadcastLocalSync({
-                    type: 'tab_content',
-                    tid: targetTid,
-                    content: destEditor.value,
-                    senderId: myDeviceId
-                });
-                if (destEditor === multiPane2Editor && multiPanePreviews.pane2) updateMultiPanePreview(2);
-                updatePreview();
-                updateHUD(destEditor);
-                saveWorkspace();
-                showToast("Image encrypted & attached!", 'success');
-            };
-            img.src = e.target.result;
-        };
-        reader.readAsDataURL(file);
+            broadcastLocalSync({
+                type: 'tab_content',
+                tid: targetTid,
+                content: destEditor.value,
+                senderId: myDeviceId
+            });
+            if (destEditor === multiPane2Editor && multiPanePreviews.pane2) updateMultiPanePreview(2);
+            updatePreview();
+            updateHUD(destEditor);
+            saveWorkspace();
+            showToast("Image encrypted & attached!", 'success');
+        } catch (error) {
+            showToast("Could not attach this image.", 'error');
+        } finally {
+            URL.revokeObjectURL(url);
+        }
     }
 
     // 8. --- Real-Time Cursor Emoji Flares ---
@@ -2140,6 +2160,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     }
 
     function spawnFlareParticle(pos, emoji, isLocal = false, remoteCoords = null, targetEd = null) {
+        if (reduceMotionEnabled) return;
         const ta = targetEd || editor;
         const coords = remoteCoords || (ta && ta.offsetParent !== null ? getCaretCoordinates(pos, ta) : { top: 60, left: 60 });
         const particle = document.createElement('div');
@@ -3835,6 +3856,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         });
     });
 
+    const reduceMotionToggle = document.getElementById('reduce-motion-toggle');
+    if (reduceMotionToggle) {
+        reduceMotionToggle.addEventListener('change', () => {
+            applyReduceMotion(reduceMotionToggle.checked, true);
+            showToast(reduceMotionEnabled ? 'Reduce Motion is on.' : 'Reduce Motion is off.', 'info');
+        });
+    }
+
     if (bgColorPicker) {
         if (customBgColor) bgColorPicker.value = customBgColor;
         bgColorPicker.addEventListener('input', (e) => {
@@ -4597,12 +4626,45 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     // link carries a different key and can decrypt only this snapshot.
     async function publishViewSnapshot() {
         if (isReadOnly || isBurnMode || isDuressUnlocked || !viewKey || !QP) return false;
+        if (viewLinkRotating) return false;
         const ref = viewSnapshotRef();
         if (!ref) return false;
+        const publishKey = viewKey;
+        const generation = viewLinkGeneration;
         try {
             if (typeof captureActiveEditorState === 'function') captureActiveEditorState();
-            const payload = QP.sealFast(JSON.stringify(buildViewPayload()), viewKey, 'view');
-            await ref.set({ view: { payload, updated_at: Date.now() } }, { merge: true });
+            // An expired link stays dead. A later save or opening Share must
+            // not turn a past expiry into "never expires".
+            if (viewExpiresAt && viewExpiresAt <= Date.now()) {
+                if (generation !== viewLinkGeneration || publishKey !== viewKey) return false;
+                await ref.set({ view: null }, { merge: true });
+                return true;
+            }
+            const expiresAt = viewExpiresAt || null;
+            const payload = QP.sealFast(JSON.stringify(buildViewPayload()), publishKey, 'view');
+            if (generation !== viewLinkGeneration || publishKey !== viewKey) return false;
+            await ref.set({ view: { payload, updated_at: Date.now(), expires_at: expiresAt } }, { merge: true });
+            if (generation !== viewLinkGeneration || publishKey !== viewKey) return false;
+            if (lastPublishedViewExpiresAt !== viewExpiresAt) {
+                const liveRef = liveWorkspaceRef();
+                lastPublishedViewExpiresAt = viewExpiresAt;
+                if (liveRef) {
+                    // The snapshot itself already carries the expiry. Mirror it
+                    // to the live document without blocking the link display.
+                    liveRef.set({ view_expires_at: viewExpiresAt || null }, { merge: true })
+                        .then(() => {
+                            if (lastPublishedViewExpiresAt === viewExpiresAt) viewExpiryLocalPending = false;
+                        })
+                        .catch(() => {
+                            if (lastPublishedViewExpiresAt === viewExpiresAt) {
+                                lastPublishedViewExpiresAt = undefined;
+                                viewExpiryLocalPending = true;
+                            }
+                        });
+                } else {
+                    viewExpiryLocalPending = false;
+                }
+            }
             return true;
         } catch (e) {
             return false;
@@ -4614,28 +4676,542 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (viewKey) return viewKey;
         const liveRef = liveWorkspaceRef();
         if (!liveRef || !QP) return null;
-        // Reuse the existing view key so old links keep working.
+        // Concurrent share dialogs must agree on one key. Never overwrite a
+        // stored key after a failed read or an unsuccessful decryption.
+        const workspace = liveDocId;
         try {
-            const snap = await liveRef.get();
-            const stored = snap.exists ? ((snap.data() || {}).view_key || '') : '';
-            if (typeof stored === 'string' && stored) {
-                const opened = openWorkspaceContent(stored);
-                if (opened) {
-                    viewKey = opened;
-                    return viewKey;
-                }
-            }
-        } catch (e) {}
-        const candidate = generateCryptoRandom(32);
-        const sealed = sealWorkspaceContent(candidate);
-        if (!sealed) return null;
-        try {
-            await liveRef.set({ view_key: sealed }, { merge: true });
-            viewKey = candidate;
-            return viewKey;
+            const key = await db.runTransaction(async tx => {
+                const snap = await tx.get(liveRef);
+                if (workspace !== liveDocId) return null;
+                const stored = snap.exists && snap.data()?.view_key;
+                if (stored) return typeof stored === 'string' ? openWorkspaceContent(stored) : null;
+                const candidate = generateCryptoRandom(32);
+                const sealed = sealWorkspaceContent(candidate);
+                if (!sealed) return null;
+                tx.set(liveRef, { view_key: sealed }, { merge: true });
+                return candidate;
+            });
+            if (!key || workspace !== liveDocId) return null;
+            viewKey = key;
+            return key;
         } catch (e) {
             return null;
         }
+    }
+
+    // --- View link expiry, single-note view links and per-note burn timers ---
+    function expirySelectValueFor(expiresAt) {
+        const at = Number(expiresAt) || 0;
+        if (!at || at <= Date.now()) return '0';
+        const remainingSec = Math.max(1, Math.round((at - Date.now()) / 1000));
+        const presets = [3600, 86400, 604800, 2592000];
+        let best = '0';
+        let bestDiff = Infinity;
+        for (const p of presets) {
+            const diff = Math.abs(Math.log(remainingSec / p));
+            if (diff < bestDiff) { bestDiff = diff; best = String(p); }
+        }
+        return bestDiff < Math.log(1.5) ? best : '0';
+    }
+
+    function expiryMsFromSelect(value) {
+        const secs = parseInt(value, 10) || 0;
+        if (secs <= 0) return null;
+        return Date.now() + secs * 1000;
+    }
+
+    function setExpirySelectValue(select, expiresAt) {
+        if (!select) return;
+        const hasExpiry = !!(expiresAt && Number(expiresAt) > 0);
+        const value = expirySelectValueFor(expiresAt);
+        // An expiry that does not match a preset must not look like "Never".
+        const needsCustom = hasExpiry && value === '0';
+        let custom = select.querySelector('option[value="custom"]');
+        if (needsCustom && !custom) {
+            custom = document.createElement('option');
+            custom.value = 'custom';
+            select.appendChild(custom);
+        }
+        if (custom) {
+            if (needsCustom) {
+                const at = Number(expiresAt);
+                custom.textContent = at > Date.now()
+                    ? 'Keep current expiry (' + new Date(at).toLocaleString() + ')'
+                    : 'Expired — pick a new expiry';
+            } else {
+                custom.remove();
+            }
+        }
+        select.value = needsCustom ? 'custom' : value;
+    }
+
+    function syncShareExpirySelectFromState() {
+        setExpirySelectValue(shareViewExpiry, viewExpiresAt);
+        if (shareRevokeBtn) shareRevokeBtn.disabled = isReadOnly || isBurnMode || isDuressUnlocked || viewLinkRotating;
+        if (shareExpiryHint) {
+            if (viewExpiresAt && viewExpiresAt > Date.now()) {
+                shareExpiryHint.textContent = 'This view link expires ' + new Date(viewExpiresAt).toLocaleString() + '. Revoke to clear the old link and create a new key.';
+            } else if (viewExpiresAt) {
+                shareExpiryHint.textContent = 'The view link expiry has passed. Choose a new expiry or revoke and create a new link.';
+            } else {
+                shareExpiryHint.textContent = 'Set an expiry to limit how long this view link works. Revoking clears the current snapshot for everyone and makes a fresh link.';
+            }
+        }
+    }
+
+    async function revokeWorkspaceViewLink() {
+        if (isReadOnly || isBurnMode || isDuressUnlocked || viewLinkRotating) return false;
+        const oldKey = viewKey;
+        // Stop any publish that started with the old key from landing later,
+        // including a background save during the key rotation.
+        viewLinkGeneration += 1;
+        viewLinkRotating = true;
+        try {
+            if (oldKey && db && currentToken) {
+                const oldDocId = deriveViewDocId(currentToken, oldKey);
+                if (oldDocId) {
+                    try { await db.collection('workspaces').doc(oldDocId).set({ view: null }, { merge: true }); }
+                    catch (e) { return false; }
+                }
+            }
+            const liveRef = liveWorkspaceRef();
+            if (!liveRef || !QP) return false;
+            const newKey = generateCryptoRandom(32);
+            const sealed = sealWorkspaceContent(newKey);
+            if (!sealed) return false;
+            try {
+                await awaitCloudWrite(db.runTransaction(async tx => {
+                    const snap = await tx.get(liveRef);
+                    const write = { view_key: sealed, view_expires_at: null };
+                    if (!snap || !snap.exists) tx.set(liveRef, write, { merge: true });
+                    else if (typeof tx.update === 'function') tx.update(liveRef, write);
+                    else tx.set(liveRef, write, { merge: true });
+                }), CLOUD_WRITE_TIMEOUT_MS);
+            } catch (e) {
+                return false;
+            }
+            viewKey = newKey;
+            viewExpiresAt = null;
+            viewExpiryLocalPending = false;
+            lastPublishedViewExpiresAt = null;
+            showToast('Old view link revoked. Creating a new view link…', 'success');
+            return true;
+        } finally {
+            viewLinkRotating = false;
+            syncShareExpirySelectFromState();
+        }
+    }
+
+    function noteViewLinkUrl(tid) {
+        const info = noteViews[tid];
+        if (!info || !info.key || !currentToken) return '';
+        const docId = deriveViewDocId(currentToken, info.key);
+        if (!docId) return '';
+        return `${getAppBaseUrl()}?view=${encodeURIComponent(docId)}#${encodeURIComponent(info.key)}`;
+    }
+
+    async function persistNoteViewsMap(mutator) {
+        const liveRef = liveWorkspaceRef();
+        if (!liveRef || !db) return false;
+        noteViewsPending += 1;
+        try {
+            return await awaitCloudWrite(db.runTransaction(async tx => {
+                const snap = await tx.get(liveRef);
+                if (!snap || !snap.exists) {
+                    const next = {};
+                    mutator(next);
+                    tx.set(liveRef, { note_views: next }, { merge: true });
+                    return true;
+                }
+                const cloud = snap.data() || {};
+                if (cloud.burned) return false;
+                const next = Object.assign({}, (cloud.note_views && typeof cloud.note_views === 'object') ? cloud.note_views : {});
+                mutator(next);
+                const write = { note_views: next };
+                if (typeof tx.update === 'function') tx.update(liveRef, write);
+                else tx.set(liveRef, write, { merge: true });
+                return true;
+            }), CLOUD_WRITE_TIMEOUT_MS);
+        } catch (e) {
+            return false;
+        } finally {
+            noteViewsPending = Math.max(0, noteViewsPending - 1);
+        }
+    }
+
+    async function publishNoteViewSnapshot(tid) {
+        const info = noteViews[tid];
+        if (!info || !info.key || !db || !QP) return false;
+        if (isReadOnly || isBurnMode || isDuressUnlocked) return false;
+        const tab = tabsData[tid];
+        if (!tab || tab.is_secret) return false;
+        if (tid === activeTabId && typeof captureActiveEditorState === 'function') {
+            try { captureActiveEditorState(); } catch (e) {}
+        }
+        const docId = deriveViewDocId(currentToken, info.key);
+        if (!docId) return false;
+        const generation = noteViewGenerations[tid] || 0;
+        const stillCurrent = () => noteViews[tid] && noteViews[tid].key === info.key &&
+            (noteViewGenerations[tid] || 0) === generation;
+        if (!stillCurrent()) return false;
+        try {
+            if (info.expiresAt && info.expiresAt <= Date.now()) {
+                // An expired note link stays dead: clear its snapshot instead of
+                // republishing it with no expiry.
+                await db.collection('workspaces').doc(docId).set({ view: null }, { merge: true });
+                return true;
+            }
+            const liveTab = tabsData[tid] || tab;
+            const tabRecord = {
+                name: liveTab.name || 'note.txt',
+                content: liveTab.content || '',
+                is_encrypted: !!liveTab.is_encrypted,
+                is_secret: false,
+                pinned: !!liveTab.pinned,
+                color: liveTab.color || ''
+            };
+            const payloadData = { tabs: { [tid]: tabRecord }, tab_order: [tid], updated_at: Date.now() };
+            const payload = QP.sealFast(JSON.stringify(payloadData), info.key, 'view');
+            if (!stillCurrent()) return false;
+            await db.collection('workspaces').doc(docId).set({
+                view: { payload, updated_at: Date.now(), expires_at: info.expiresAt || null }
+            }, { merge: true });
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    async function publishNoteViewSnapshots() {
+        for (const tid of Object.keys(noteViews)) {
+            const info = noteViews[tid];
+            if (!info || !tabsData[tid]) continue;
+            await publishNoteViewSnapshot(tid).catch(() => {});
+        }
+    }
+
+    async function createOrUpdateNoteViewLink(tid) {
+        if (isReadOnly || isBurnMode || isDuressUnlocked || !QP) return null;
+        const tab = tabsData[tid];
+        if (!tab) return null;
+        if (tab.is_secret) {
+            showToast('Locked or secret notes cannot be shared as a view link.', 'warning');
+            return null;
+        }
+        if (noteViewExpiresAt && noteViewExpiresAt <= Date.now()) {
+            showToast('This link has expired. Choose a new expiry first.', 'warning');
+            return null;
+        }
+        const existing = noteViews[tid];
+        const key = existing ? existing.key : generateCryptoRandom(32);
+        // Keep a past expiry as past: an update never revives an expired link.
+        const expiresAt = noteViewExpiresAt || null;
+        const sealed = sealWorkspaceContent(JSON.stringify({ key, expires_at: expiresAt }));
+        if (!sealed) {
+            showToast('Encryption engine unavailable — cannot create a note view link.', 'error');
+            return null;
+        }
+        const saved = await persistNoteViewsMap(next => { next[tid] = sealed; });
+        if (!saved) {
+            showToast('Could not save the note view link. Reconnect and try again.', 'error');
+            return null;
+        }
+        noteViewGenerations[tid] = (noteViewGenerations[tid] || 0) + 1;
+        noteViews[tid] = { key, expiresAt };
+        const published = await publishNoteViewSnapshot(tid);
+        if (!published) {
+            delete noteViews[tid];
+            await persistNoteViewsMap(next => { delete next[tid]; }).catch(() => {});
+            showToast('Could not publish the note view link. Try again.', 'error');
+            renderNoteShareModal();
+            return null;
+        }
+        if (noteShareModalTid === tid) renderNoteShareModal();
+        scheduleNotesHomeRender();
+        if (noteMetaPopoverTabId === tid) renderNoteMetaPopover();
+        showToast(existing ? 'Note view link updated.' : 'Note view link created.', 'success');
+        return noteViews[tid];
+    }
+
+    async function removeNoteViewLink(tid, options = {}) {
+        const info = noteViews[tid];
+        if (!info) return true;
+        if (noteViewCleanupInFlight.has(tid)) return false;
+        noteViewCleanupInFlight.add(tid);
+        noteViewGenerations[tid] = (noteViewGenerations[tid] || 0) + 1;
+        try {
+            let cleared = true;
+            if (options.clearDoc !== false && db && currentToken) {
+                const docId = deriveViewDocId(currentToken, info.key);
+                if (docId) {
+                    try { await db.collection('workspaces').doc(docId).set({ view: null }, { merge: true }); }
+                    catch (e) { cleared = false; }
+                }
+            }
+            if (!cleared) {
+                // Do not claim the link is revoked when its snapshot could not
+                // be cleared. The Sender can retry when back online.
+                if (!options.silent) showToast('Could not revoke the note view link. Reconnect and try again.', 'error');
+                return false;
+            }
+            if (noteViews[tid] && noteViews[tid].key === info.key) delete noteViews[tid];
+            if (!isReadOnly && !isBurnMode && !isDuressUnlocked) {
+                await persistNoteViewsMap(next => { delete next[tid]; }).catch(() => {});
+            }
+            if (noteShareModalTid === tid) renderNoteShareModal();
+            if (noteMetaPopoverTabId === tid) renderNoteMetaPopover();
+            scheduleNotesHomeRender();
+            if (!options.silent) showToast('Note view link revoked. The old link no longer shows this note.', 'info');
+            return true;
+        } finally {
+            noteViewCleanupInFlight.delete(tid);
+        }
+    }
+
+    function openNoteShareModal(tid) {
+        if (!noteShareModal || !tabsData[tid]) return;
+        noteShareModalTid = tid;
+        const existing = noteViews[tid];
+        noteViewExpiresAt = existing && existing.expiresAt ? existing.expiresAt : null;
+        renderNoteShareModal();
+        noteShareModal.classList.remove('hidden');
+    }
+
+    function closeNoteShareModal() {
+        if (noteShareModal) noteShareModal.classList.add('hidden');
+        noteShareModalTid = null;
+    }
+
+    function renderNoteShareModal() {
+        if (!noteShareModal || !noteShareModalTid) return;
+        const tid = noteShareModalTid;
+        const tab = tabsData[tid];
+        if (!tab) { closeNoteShareModal(); return; }
+        const title = noteDisplayTitle(tab);
+        if (noteShareTitle) noteShareTitle.textContent = 'Share "' + title + '"';
+        const info = noteViews[tid];
+        const url = info ? noteViewLinkUrl(tid) : '';
+        if (shareNoteLink) {
+            shareNoteLink.value = url;
+            shareNoteLink.placeholder = info ? 'Preparing link…' : 'No link yet. Create one below.';
+        }
+        if (copyNoteLink) copyNoteLink.disabled = !url;
+        const canMutate = !isReadOnly && !isBurnMode && !isDuressUnlocked;
+        if (shareNoteCreate) {
+            shareNoteCreate.disabled = !canMutate || !!tab.is_secret;
+            shareNoteCreate.textContent = info ? '🔗 Update link' : '🔗 Create link';
+        }
+        if (shareNoteRevoke) shareNoteRevoke.disabled = !info || !canMutate;
+        if (shareNoteStatus) {
+            if (tab.is_secret) {
+                shareNoteStatus.textContent = 'Locked or secret notes cannot be shared as a view link.';
+            } else if (info) {
+                const expired = info.expiresAt && Date.now() > info.expiresAt;
+                if (expired) shareNoteStatus.textContent = 'This link has expired. Pick an expiry and update, or revoke it.';
+                else if (info.expiresAt) shareNoteStatus.textContent = 'Link expires ' + new Date(info.expiresAt).toLocaleString() + ' (' + QPSync.formatTimeLeft(info.expiresAt - Date.now()) + ' left).';
+                else shareNoteStatus.textContent = 'Link is active. It shows only this note.';
+            } else {
+                shareNoteStatus.textContent = 'No active link for this note.';
+            }
+        }
+        if (shareNoteExpiry) {
+            const target = info && info.expiresAt ? info.expiresAt : noteViewExpiresAt;
+            setExpirySelectValue(shareNoteExpiry, target);
+        }
+    }
+
+    function startNoteBurnTicker() {
+        if (noteBurnTicker) return;
+        noteBurnTicker = setInterval(() => {
+            if (isReadOnly || isBurnMode || isDuressUnlocked) return;
+            const now = Date.now();
+            const dueTids = Object.keys(noteBurnAt).filter(tid => Number(noteBurnAt[tid]) > 0 && now >= Number(noteBurnAt[tid]) && tabsData[tid]);
+            for (const tid of dueTids) {
+                autoBurnNoteTab(tid).catch(() => {});
+            }
+            for (const vtid of Object.keys(noteViews)) {
+                const info = noteViews[vtid];
+                if (info && info.expiresAt && now >= Number(info.expiresAt)) {
+                    removeNoteViewLink(vtid, { clearDoc: true, silent: true }).catch(() => {});
+                }
+            }
+            refreshNotesHomeBurnChips();
+            if (noteMetaPopoverTabId && nmpBurnText) {
+                const at = Number(noteBurnAt[noteMetaPopoverTabId]) || 0;
+                nmpBurnText.textContent = !at ? 'Set burn timer'
+                    : (at <= Date.now() ? 'Burn timer expired' : 'Burns in ' + QPSync.formatTimeLeft(at - Date.now()));
+            }
+        }, 1000);
+    }
+
+    async function autoBurnNoteTab(tid) {
+        if (isReadOnly || isBurnMode || isDuressUnlocked) return;
+        const tab = tabsData[tid];
+        if (!tab) return;
+        const name = noteDisplayTitle(tab);
+        const wasNotesHomeOpen = notesHomeOpen;
+        clearTabRemoteActivity(tid);
+        deletedTabIds.add(tid);
+        delete tabsData[tid];
+        dirtyTabIds.add(tid);
+        metadataDirtyTabIds.delete(tid);
+        if (noteBurnAt[tid] !== undefined) {
+            delete noteBurnAt[tid];
+            noteBurnDirty = true;
+        }
+        if (noteViews[tid]) removeNoteViewLink(tid, { clearDoc: true, silent: true }).catch(() => {});
+        isTabOrderDirty = true;
+        tabOrder = tabOrder.filter(id => id !== tid);
+        ensureTabOrder();
+        tabsContentDirty = true;
+        if (tid === activeTabId) {
+            activeTabId = tabOrder[0] || null;
+            if (!activeTabId) {
+                activeTabId = generateToken();
+                tabsData[activeTabId] = { name: 'main.txt', content: '', is_encrypted: false };
+                tabOrder = [activeTabId];
+                dirtyTabIds.add(activeTabId);
+            }
+            switchTab(activeTabId, true);
+        }
+        updateMultiPaneSelectors();
+        broadcastLocalSync({
+            type: 'tabs_structure',
+            tabs: tabsData,
+            tab_order: tabOrder,
+            senderId: myDeviceId
+        });
+        saveWorkspace();
+        showToast(`🔥 Note "${name}" burned on its timer.`, 'info', 5000);
+        if (wasNotesHomeOpen) setNotesHome(true);
+        else scheduleNotesHomeRender();
+    }
+
+    async function promptNoteBurnTimer(tid) {
+        if (isReadOnly || isBurnMode || isDuressUnlocked) return;
+        const tab = tabsData[tid];
+        if (!tab) return;
+        const current = Number(noteBurnAt[tid]) || 0;
+        const currentMinutes = current > Date.now() ? Math.max(1, Math.round((current - Date.now()) / 60000)) : 0;
+        const answer = await showCustomPrompt(
+            'Note Burn Timer',
+            `"${noteDisplayTitle(tab)}" will be deleted automatically after this many minutes (1–43200). Enter 0 to remove the timer.`,
+            currentMinutes ? String(currentMinutes) : '60'
+        );
+        if (answer === null) return;
+        const trimmed = String(answer).trim();
+        if (!/^\d+$/.test(trimmed)) {
+            showToast('Enter a whole number of minutes (0 removes the timer).', 'error');
+            return;
+        }
+        const mins = parseInt(trimmed, 10);
+        if (mins > 43200) {
+            showToast('Maximum burn timer is 43,200 minutes (30 days).', 'warning');
+            return;
+        }
+        if (mins === 0) {
+            if (noteBurnAt[tid] !== undefined) {
+                delete noteBurnAt[tid];
+                noteBurnDirty = true;
+                scheduleWorkspaceSave();
+            }
+            showToast('Burn timer removed.', 'info');
+        } else {
+            noteBurnAt[tid] = Date.now() + mins * 60000;
+            noteBurnDirty = true;
+            startNoteBurnTicker();
+            scheduleWorkspaceSave();
+            showToast(`🔥 Note "${noteDisplayTitle(tab)}" will burn in ${QPSync.formatTimeLeft(mins * 60000)}.`, 'info', 4000);
+        }
+        scheduleNotesHomeRender();
+        if (noteMetaPopoverTabId === tid) renderNoteMetaPopover();
+    }
+
+    function applyCloudNoteBurnMap(data) {
+        const cloudBurn = (data && data.note_burn && typeof data.note_burn === 'object' && !Array.isArray(data.note_burn)) ? data.note_burn : {};
+        const next = {};
+        for (const tid of Object.keys(cloudBurn)) {
+            const at = Number(cloudBurn[tid]) || 0;
+            if (at > 0 && tabsData[tid]) next[tid] = at;
+        }
+        const changed = JSON.stringify(next) !== JSON.stringify(noteBurnAt);
+        if (changed) {
+            noteBurnAt = next;
+            if (notesHomeOpen) scheduleNotesHomeRender();
+            if (noteMetaPopoverTabId) renderNoteMetaPopover();
+        }
+        lastSentBurnManifest = { ...next };
+        if (Object.keys(next).length) startNoteBurnTicker();
+    }
+
+    function renderOutline() {
+        if (!outlinePanel || !outlineList || !outlinePanelOpen) return;
+        const tab = activeTabId ? tabsData[activeTabId] : null;
+        let text = '';
+        if (tab && !(tab.is_secret && !tab.secret_pass) && !(tab.name && tab.name.endsWith('.draw'))) {
+            text = (editor && document.activeElement === editor) ? (editor.value || '') : (tab.content || '');
+        }
+        const headings = QPSync.parseMarkdownHeadings(text);
+        outlineList.innerHTML = '';
+        if (!headings.length) {
+            const empty = document.createElement('div');
+            empty.className = 'outline-empty';
+            empty.textContent = 'No Markdown headings in this note. Start a line with # for a heading.';
+            outlineList.appendChild(empty);
+            return;
+        }
+        headings.forEach(h => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'outline-item level-' + h.level;
+            btn.textContent = h.text;
+            btn.title = h.text;
+            btn.addEventListener('click', () => {
+                const targetEd = (multiNoteMode === 2 && lastFocusedPane === 2 && multiPane2Editor) ? multiPane2Editor : editor;
+                if (!targetEd) return;
+                const rawLines = (targetEd.value || '').split('\n');
+                const targetLine = Math.max(0, Math.min(h.line, Math.max(0, rawLines.length - 1)));
+                let pos = 0;
+                for (let i = 0; i < targetLine; i++) pos += (rawLines[i] || '').length + 1;
+                pos = Math.min(pos, targetEd.value.length);
+                targetEd.focus();
+                targetEd.setSelectionRange(pos, pos);
+                const lineHeight = parseFloat(getComputedStyle(targetEd).lineHeight) || 24;
+                targetEd.scrollTop = Math.max(0, targetLine * lineHeight - targetEd.clientHeight / 3);
+            });
+            outlineList.appendChild(btn);
+        });
+    }
+
+    function scheduleOutlineRender() {
+        if (!outlinePanelOpen) return;
+        if (outlineRenderTimer) clearTimeout(outlineRenderTimer);
+        outlineRenderTimer = setTimeout(() => {
+            outlineRenderTimer = null;
+            renderOutline();
+        }, 150);
+    }
+
+    function setOutlinePanel(open) {
+        outlinePanelOpen = !!open;
+        if (outlinePanel) outlinePanel.classList.toggle('hidden', !outlinePanelOpen);
+        if (outlineToggleBtn) {
+            outlineToggleBtn.classList.toggle('active', outlinePanelOpen);
+            outlineToggleBtn.setAttribute('aria-expanded', outlinePanelOpen ? 'true' : 'false');
+        }
+        if (outlinePanelOpen) renderOutline();
+    }
+
+    function toggleOutlinePanel() {
+        setOutlinePanel(!outlinePanelOpen);
+    }
+
+    function openShortcutsModal() {
+        if (!shortcutsModal) return;
+        if (typeof closeAllDropdowns === 'function') {
+            try { closeAllDropdowns(); } catch (e) {}
+        }
+        shortcutsModal.classList.remove('hidden');
     }
 
     function showReadOnlyViewError(message) {
@@ -4694,10 +5270,51 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             return;
         }
         const ref = db.collection('workspaces').doc(currentToken);
+        let viewCleared = false;
+        let viewExpiryTimer = null;
+        const clearView = (message) => {
+            // The sender cleared the snapshot, revoked the link or the link
+            // expired. Drop the decrypted copy from the page, not only the editor.
+            lastViewPayload = '';
+            viewCleared = true;
+            if (viewExpiryTimer) { clearTimeout(viewExpiryTimer); viewExpiryTimer = null; }
+            tabsData = { main: { name: 'notes.txt', content: message, is_encrypted: false } };
+            tabOrder = ['main'];
+            activeTabId = 'main';
+            if (editor) editor.value = message;
+            if (typeof notesHomeOpen !== 'undefined' && notesHomeOpen) setNotesHome(false);
+            showReadOnlyViewError(message);
+            updatePreview();
+            updateHUD();
+        };
         const apply = (snap) => {
-            if (!snap || !snap.exists) return;
+            if (!snap || !snap.exists || viewCleared) return;
             const view = (snap.data() || {}).view;
-            if (!view || typeof view.payload !== 'string' || view.payload === lastViewPayload) return;
+            if (view === null) {
+                clearView('This shared snapshot is no longer available. Ask the sender for a new link.');
+                return;
+            }
+            if (!view || typeof view !== 'object') return;
+            if (QPSync.isViewLinkExpired(view, Date.now())) {
+                clearView('This shared link has expired. Ask the sender for a new link.');
+                return;
+            }
+            const expiresAt = Number(view.expires_at) || 0;
+            if (viewExpiryTimer) { clearTimeout(viewExpiryTimer); viewExpiryTimer = null; }
+            const scheduleExpiryCheck = (at) => {
+                if (!(at > 0)) return;
+                const waitMs = Math.max(0, at - Date.now()) + 100;
+                // Long expiries can exceed the maximum timer delay (~24.8 days).
+                // Check the clock again when the timer wakes up.
+                viewExpiryTimer = setTimeout(() => {
+                    viewExpiryTimer = null;
+                    if (viewCleared) return;
+                    if (Date.now() < at) { scheduleExpiryCheck(at); return; }
+                    clearView('This shared link has expired. Ask the sender for a new link.');
+                }, Math.min(waitMs, 2147483000));
+            };
+            scheduleExpiryCheck(expiresAt);
+            if (typeof view.payload !== 'string' || view.payload === lastViewPayload) return;
             const opened = QP.openFast(view.payload, urlKey, 'view');
             if (!opened) return;
             try {
@@ -4707,7 +5324,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         const snap = await ref.get().catch(() => null);
         apply(snap);
         if (!lastViewPayload) {
-            showReadOnlyViewError('This read-only link is old or invalid. Ask the sender for a new link.');
+            if (!viewCleared) showReadOnlyViewError('This read-only link is old or invalid. Ask the sender for a new link.');
             return;
         }
         unsubscribeWorkspace = ref.onSnapshot(apply);
@@ -4730,18 +5347,64 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     function enterDuressMode() {
         isDuressUnlocked = true;
         isReadOnly = true;
-        // The decoy vault must not leave the real workspace link or DM key
-        // behind for the next person who opens this browser profile.
+        // Stop any active timers, animations, media, and overlays before scrubbing.
+        if (typeof stopCipherGlitchAnimation === 'function') stopCipherGlitchAnimation();
+        if (typeof stopCipherGlitchAnimationPane2 === 'function') stopCipherGlitchAnimationPane2();
+        currentGlitchOriginal = '';
+        currentGlitchOriginalPane2 = '';
+        if (typeof stopVoice === 'function') { try { stopVoice(); } catch (e) {} }
+        if (typeof stopDictation === 'function') { try { stopDictation(); } catch (e) {} }
+        if (typeof stopScreensaver === 'function') { try { stopScreensaver(); } catch (e) {} }
+        if (debounceTimeout) { clearTimeout(debounceTimeout); debounceTimeout = null; }
+        if (saveMaxWaitTimer) { clearTimeout(saveMaxWaitTimer); saveMaxWaitTimer = null; }
+        if (wbSaveDebounceTimer) { clearTimeout(wbSaveDebounceTimer); wbSaveDebounceTimer = null; }
+        if (cloudRetryTimer) { clearTimeout(cloudRetryTimer); cloudRetryTimer = null; }
+        if (typeof pomodoroInterval !== 'undefined' && pomodoroInterval) {
+            clearInterval(pomodoroInterval);
+            pomodoroInterval = null;
+            pomodoroRunning = false;
+            pomodoroEndTime = null;
+        }
+        if (strokesUnsubscribe) {
+            try { strokesUnsubscribe(); } catch (e) {}
+            strokesUnsubscribe = null;
+        }
+        // Scrub real workspace link, cached notes, recents, and keys from browser storage.
         safeSessionRemove('quickpad_active_hash');
+        safeStorageRemove('quickpad_last_active_hash');
         safeStorageRemove('quickpad_last_active_hash_enc');
         safeStorageRemove('quickpad_last_active_token');
-        if (currentToken) {
-            safeStorageRemove('quickpad_priv_' + currentToken);
-            safeStorageRemove('quickpad_pub_' + currentToken);
-            vaultDelete('dm_' + currentToken).catch(() => {});
+        safeStorageRemove('quickpad_recents');
+        recentWorkspaceCache = [];
+        const scrubbedToken = currentToken;
+        if (scrubbedToken) {
+            safeStorageRemove('quickpad_priv_' + scrubbedToken);
+            safeStorageRemove('quickpad_pub_' + scrubbedToken);
+            safeStorageRemove('quickpad_cached_tabs_' + scrubbedToken);
+            safeStorageRemove('quickpad_active_tab_' + scrubbedToken);
+            safeStorageRemove('quickpad_tab_order_' + scrubbedToken);
+            safeStorageRemove('quickpad_multi_note_' + scrubbedToken);
+            vaultDelete('dm_' + scrubbedToken).catch(() => {});
         }
-        if (QP && typeof QP.clearCache === 'function') QP.clearCache();
+        try {
+            window.history.replaceState({}, '', getAppBaseUrl());
+        } catch (e) {}
+        urlKey = null;
+        vaultPassword = null;
+        viewKey = null;
+        liveDocId = '';
+        myPrivateKey = null;
+        if (typeof decryptedCache !== 'undefined' && decryptedCache) {
+            for (const k of Object.keys(decryptedCache)) delete decryptedCache[k];
+        }
         for (const k of Object.keys(lastWireCiphertext)) delete lastWireCiphertext[k];
+        for (const k of Object.keys(lastSyncedServerTabs)) delete lastSyncedServerTabs[k];
+        for (const k of Object.keys(lastRemoteTabs)) delete lastRemoteTabs[k];
+        for (const k of Object.keys(editBaseTabs)) delete editBaseTabs[k];
+        for (const k of Object.keys(lastSentByMeTabs)) delete lastSentByMeTabs[k];
+        for (const k of Object.keys(peerCursorsData)) delete peerCursorsData[k];
+        if (currentActiveUsers && typeof currentActiveUsers.clear === 'function') currentActiveUsers.clear();
+        if (QP && typeof QP.clearCache === 'function') QP.clearCache();
         if (localSyncChannel) {
             try { localSyncChannel.close(); } catch(e) {}
             localSyncChannel = null;
@@ -4754,13 +5417,26 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (dmWindow) dmWindow.classList.add('hidden');
         activeChatId = null;
         if (typeof closeNoteMetaPopover === 'function') closeNoteMetaPopover();
+        try {
+            const restoreDialog = document.getElementById('restore-backup-dialog');
+            if (restoreDialog && restoreDialog.open) restoreDialog.close();
+        } catch (e) {}
+        if (multiNoteMode > 1 && typeof setMultiNoteLayout === 'function') {
+            setMultiNoteLayout(1);
+        }
+        if (multiPane2Editor) multiPane2Editor.value = '';
+        if (multiPane2Preview) multiPane2Preview.innerHTML = '';
+        if (lockedTabPassInput) lockedTabPassInput.value = '';
+        if (lockedTabOverlay) lockedTabOverlay.classList.add('hidden');
         applyReadOnlyUI();
+        if (typeof setSaveStatus === 'function') setSaveStatus('stopped');
         if (liveHud) liveHud.classList.remove('hidden');
         tabsData = { 'main': { name: 'notes.txt', content: duressContent || 'Biology 101 Lecture Notes - Cell Mitosis\n\n1. Interphase\n2. Prophase\n3. Metaphase\n4. Anaphase\n5. Telophase', is_encrypted: false } };
         tabOrder = ['main'];
         activeTabId = 'main';
         if (typeof setNotesHome === 'function' && notesHomeOpen) setNotesHome(false);
         if (typeof syncNotesHomeNav === 'function') syncNotesHomeNav();
+        if (typeof updateViewVisibility === 'function') updateViewVisibility();
         if (editor) {
             editor.value = tabsData['main'].content;
             editor.readOnly = true;
@@ -4777,6 +5453,16 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         liveHud = document.getElementById('live-hud');
         hudSaveStatus = document.getElementById('hud-save-status');
         hudSaveText = document.getElementById('hud-save-text');
+        if (!QPSync) {
+            const message = 'QuickPad could not load its sync engine. Reload the page.';
+            if (editor) {
+                editor.readOnly = true;
+                editor.value = message;
+            }
+            if (hudSaveText) hudSaveText.textContent = 'Sync engine missing';
+            console.error('QuickPad: sync-engine.js is required');
+            return;
+        }
         updateProfileUI();
         loadRecentWorkspaces().catch(() => {});
 
@@ -4786,6 +5472,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (burnToken) {
             isBurnMode = true;
             if (mdToggleBtn) mdToggleBtn.style.display = 'none';
+            if (splitToggleBtn) splitToggleBtn.style.display = 'none';
+            if (multiNote2Btn) multiNote2Btn.style.display = 'none';
             if (burnBtn) burnBtn.style.display = 'none';
             if (instantBurnBtn) instantBurnBtn.style.display = 'none';
             if (shareBtn) shareBtn.style.display = 'none';
@@ -4811,7 +5499,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 applyReadOnlyUI();
             } else if (padParam) {
                 rawToken = padParam.trim();
-                window.history.replaceState({}, '', `#${rawToken}`);
+                // Strip ?pad=<token_key> from the query string so the secret edit key never stays in URL search/history.
+                window.history.replaceState({}, '', `${getAppBaseUrl()}#${rawToken}`);
                 persistActiveHash(rawToken);
             } else if (hashPart) {
                 try {
@@ -4836,16 +5525,19 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             }
 
             if (isProtectedReadOnly) {
-                // Always parse token and encrypted key cleanly (no `_` collision when hash is present)
+                // Always parse token and encrypted key cleanly. A modern v4.9+ view doc id
+                // (`<prefix>_view_<40-hex>`) contains `_view_` and never carries the key in `?view=`.
+                const trimmedView = viewParam.trim();
+                const isModernViewId = /^[A-Za-z0-9]{6,}_view_[a-f0-9]{40}$/.test(trimmedView);
                 let encKey = hashPart;
-                if (encKey) {
-                    currentToken = viewParam.trim();
-                } else if (viewParam.includes('_')) {
-                    const parts = viewParam.split('_');
+                if (encKey || isModernViewId) {
+                    currentToken = trimmedView;
+                } else if (trimmedView.includes('_')) {
+                    const parts = trimmedView.split('_');
                     currentToken = parts[0];
                     encKey = parts.slice(1).join('_');
                 } else {
-                    currentToken = viewParam.trim();
+                    currentToken = trimmedView;
                     encKey = '';
                 }
 
@@ -4904,20 +5596,24 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     return;
                 }
             } else if (viewParam) {
+                const trimmedView = viewParam.trim();
+                const isModernViewId = /^[A-Za-z0-9]{6,}_view_[a-f0-9]{40}$/.test(trimmedView);
                 if (hashPart) {
-                    currentToken = viewParam.trim();
+                    currentToken = trimmedView;
                     try { urlKey = decodeURIComponent(hashPart); } catch(e) { urlKey = hashPart; }
                     vaultPassword = urlKey;
-                } else if (viewParam.includes('_')) {
-                    const parts = viewParam.split('_');
+                } else if (!isModernViewId && trimmedView.includes('_')) {
+                    const parts = trimmedView.split('_');
                     currentToken = parts[0];
                     urlKey = parts.slice(1).join('_');
                     vaultPassword = urlKey;
                 } else {
-                    currentToken = viewParam.trim();
+                    currentToken = trimmedView;
                     urlKey = null;
-                    if (typeof CryptoJS !== 'undefined' && currentToken) {
+                    if (!isModernViewId && typeof CryptoJS !== 'undefined' && currentToken) {
                         vaultPassword = CryptoJS.SHA256('qp_vault_' + currentToken).toString().substring(0, 24);
+                    } else {
+                        vaultPassword = null;
                     }
                 }
             } else if (rawToken.includes('_')) {
@@ -5021,6 +5717,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         initPomodoroTimer();
         initCardExporter();
         initSharePassProtection();
+        initComfortAndShareControls();
         adaptMacKeyboardBadges();
         if (isReadOnly) setSaveStatus('readonly');
 
@@ -5801,40 +6498,15 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     });
 
     // --- Non-Blocking Real-Time 3-Way Concurrent Merge Engine ---
-    function computeChange(oldStr, newStr) {
-        if (oldStr === newStr) return null;
-        let p = 0;
-        const minLen = Math.min(oldStr.length, newStr.length);
-        while (p < minLen && oldStr.charCodeAt(p) === newStr.charCodeAt(p)) {
-            p++;
-        }
-        let sOld = oldStr.length;
-        let sNew = newStr.length;
-        while (sOld > p && sNew > p && oldStr.charCodeAt(sOld - 1) === newStr.charCodeAt(sNew - 1)) {
-            sOld--;
-            sNew--;
-        }
-        return {
-            start: p,
-            delCount: sOld - p,
-            insertedText: newStr.substring(p, sNew)
-        };
+    // The merge functions live in sync-engine.js (window.QPSync).
+    function commonPrefixLength(a, b) { return QPSync.commonPrefixLength(a, b); }
+    function isUsableMergeBase(base, local, remote) { return QPSync.isUsableMergeBase(base, local, remote); }
+    function computeChange(oldStr, newStr) { return QPSync.computeChange(oldStr, newStr); }
+    function mergeConcurrentEdits(base, local, remote, localCursor = 0) {
+        return QPSync.mergeConcurrentEdits(base, local, remote, localCursor);
     }
-
-    function commonPrefixLength(a, b) {
-        const limit = Math.min(a.length, b.length);
-        let i = 0;
-        while (i < limit && a.charCodeAt(i) === b.charCodeAt(i)) i++;
-        return i;
-    }
-
-    // A stored base is usable when it shares an edge with at least one side.
-    // A wholly unrelated value (a reused tab id or a stale map) must not become
-    // the base: it would paste both whole texts together.
-    function isUsableMergeBase(base, local, remote) {
-        if (!base) return true;
-        return commonPrefixLength(base, local) > 0 || local.includes(base) ||
-            commonPrefixLength(base, remote) > 0 || remote.includes(base);
+    function mergeRemoteSnapshot(tid, base, local, remote, localCursor, memo) {
+        return QPSync.mergeRemoteSnapshot(tid, base, local, remote, localCursor, memo);
     }
 
     // Pick the text both clients last agreed on. A deletion removes characters
@@ -5900,269 +6572,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         return '';
     }
 
-    // Three-way merge for one note body. Each remote change is added once at
-    // the base position translated into the local text. The function never
-    // concatenates two whole documents; the caller remembers each
-    // (base, remote) pair so the same snapshot cannot be applied twice.
-    function mergeLineEdits(base, local, remote) {
-        const baseLines = base.replace(/\r\n/g, '\n').split('\n');
-        const localLines = local.replace(/\r\n/g, '\n').split('\n');
-        const remoteLines = remote.replace(/\r\n/g, '\n').split('\n');
-        if (baseLines.length < 2 || baseLines.length !== localLines.length || baseLines.length !== remoteLines.length) return null;
-        const merged = [];
-        let changed = false;
-        for (let i = 0; i < baseLines.length; i++) {
-            if (localLines[i] === remoteLines[i]) {
-                merged.push(localLines[i]);
-            } else if (localLines[i] === baseLines[i]) {
-                merged.push(remoteLines[i]);
-                changed = true;
-            } else if (remoteLines[i] === baseLines[i]) {
-                merged.push(localLines[i]);
-                changed = true;
-            } else {
-                return null;
-            }
-        }
-        return changed ? merged.join('\n') : null;
-    }
-
-    // Two insertions that share this many leading characters are treated as
-    // two copies of the same phrase, not as two separate edits.
-    const NEAR_DUPLICATE_PREFIX = 12;
-
-    // A cloud body can be an old copy of this note with one word changed or a
-    // short old tail. The local note is longer. Merging that body pasted the
-    // old words into the sentence again. This is true only when both copies
-    // agree except for a small middle part, so real edits stay separate.
-    // True when a remote insertion is mostly text the local note already
-    // holds. Adding it would copy the same passage again.
-    function insertionAlreadyInLocal(ins, local) {
-        if (!ins || !local || ins.length < 12) return false;
-        if (local.includes(ins)) return true;
-        const anchor = ins.slice(0, 8);
-        let from = 0;
-        let tries = 0;
-        while (from <= local.length - anchor.length && tries++ < 32) {
-            const q = local.indexOf(anchor, from);
-            if (q < 0) return false;
-            let matched = anchor.length;
-            while (matched < ins.length && q + matched < local.length &&
-                local.charAt(q + matched) === ins.charAt(matched)) matched++;
-            if (matched >= Math.min(ins.length, 16) && matched >= ins.length * 0.75) return true;
-            from = q + 1;
-        }
-        return false;
-    }
-
-    // A cloud body can be an old copy of this note with one word changed or a
-    // short old tail, while the local note goes on. Merging that body pasted
-    // the old words into the sentence again. Only the remote side needs a
-    // small changed part; the local text can have any amount of new text.
-    function isNearSameNoteCopy(remote, local) {
-        if (!remote || !local || local.length < remote.length || local.length < 24) return false;
-        const prefix = commonPrefixLength(remote, local);
-        // The old body ends with a short changed tail, and the local text goes on.
-        if (prefix >= remote.length - 12) return true;
-        let suffix = 0;
-        const maxSuffix = Math.min(remote.length - prefix, local.length - prefix);
-        while (suffix < maxSuffix &&
-            remote.charAt(remote.length - 1 - suffix) === local.charAt(local.length - 1 - suffix)) suffix++;
-        // The remote differs from the local text only in a small middle part.
-        return remote.length - prefix - suffix <= 32;
-    }
-
-    // True when the base can become the remote body by deleting one span and
-    // nothing else. That is a real collaborator deletion, not an old copy
-    // with changed words, so the deletion must still apply.
-    function isDeletedCopyOfBase(base, remote) {
-        if (!base || !remote || base.length <= remote.length) return false;
-        const prefix = commonPrefixLength(base, remote);
-        let suffix = 0;
-        const maxSuffix = Math.min(base.length - prefix, remote.length - prefix);
-        while (suffix < maxSuffix &&
-            base.charAt(base.length - 1 - suffix) === remote.charAt(remote.length - 1 - suffix)) suffix++;
-        return prefix + suffix === remote.length;
-    }
-
-    function mergeConcurrentEdits(base, local, remote, localCursor = 0) {
-        base = base || '';
-        local = local || '';
-        remote = remote || '';
-        localCursor = typeof localCursor === 'number' ? localCursor : 0;
-        const done = (text, cursor = localCursor) => ({
-            text,
-            cursor: Math.max(0, Math.min(cursor, text.length))
-        });
-
-        if (base === local) return done(remote);
-        if (base === remote) return done(local);
-        if (local === remote) return done(local);
-
-        // A cloud body that is the beginning of the local text, or nearly the
-        // beginning, is an older copy of this note. It holds nothing the local
-        // text lacks, so merging it can only paste an old fragment again. A
-        // real collaborator deletion removes one span from the base; that must
-        // still apply. Exception: when the base shows the remote deleted its
-        // own tail, apply that deletion too.
-        // A clean local text (local equals the base) must still accept a
-        // remote rewrite, so the guard needs a local change.
-        const staleLocalPrefix = remote && local.length >= remote.length && local !== base &&
-            (local.startsWith(remote) ||
-                (isNearSameNoteCopy(remote, local) && !isDeletedCopyOfBase(base, remote)));
-        if (staleLocalPrefix &&
-            !(base && base.length > remote.length && base.startsWith(remote))) return done(local);
-
-        // With no shared base, one side may already hold the other. Take the
-        // superset. With a base, the three-way merge below is authoritative:
-        // a local deletion can leave text that still appears in the remote
-        // copy, and taking the remote would revive it.
-        if (!base) {
-            if (local.includes(remote)) return done(local);
-            if (remote.includes(local)) return done(remote);
-        }
-
-        // If both texts keep the same line count, merge whole unchanged lines.
-        // This covers two people editing different lines without turning the
-        // whole note into one overlapping replacement.
-        const lineMerged = mergeLineEdits(base, local, remote);
-        if (lineMerged !== null) return done(lineMerged);
-
-        const cLocal = computeChange(base, local);
-        const cRemote = computeChange(base, remote);
-        if (!cLocal) return done(remote);
-        if (!cRemote) return done(local);
-
-        const ins = cRemote.insertedText;
-        const removed = base.substr(cRemote.start, cRemote.delCount);
-
-        // Remote change is an insertion only. Find its place in the local text
-        // and add it once, even when the local edit covers the insertion point.
-        if (cRemote.delCount === 0) {
-            if (!ins) return done(local);
-            let p;
-            if (cLocal.delCount === 0) {
-                if (cLocal.start === cRemote.start) {
-                    if (cLocal.insertedText === ins) return done(local);
-                    if (cLocal.insertedText.includes(ins)) return done(local);
-                    if (ins.includes(cLocal.insertedText)) return done(remote);
-                    // The local text already starts with the same words. A
-                    // stale copy of this note must not paste them a second time.
-                    if (commonPrefixLength(ins, local.slice(cLocal.start)) >= NEAR_DUPLICATE_PREFIX) return done(local);
-                    const first = cLocal.insertedText <= ins ? cLocal.insertedText : ins;
-                    const second = cLocal.insertedText <= ins ? ins : cLocal.insertedText;
-                    // Both users typed the same separator before their words. The
-                    // common prefix took that separator, so put one back between
-                    // the two insertions.
-                    const separator = (
-                        (cLocal.start > 0 && /\s/.test(base.charAt(cLocal.start - 1)) && !/\s$/.test(first) && !/^\s/.test(second)) ||
-                        (cLocal.start === 0 && /[A-Za-z0-9]$/.test(first) && /^[A-Za-z0-9]/.test(second))
-                    ) ? ' ' : '';
-                    const merged = base.slice(0, cLocal.start) + first + separator + second + base.slice(cLocal.start);
-                    const cursor = localCursor + (first === cLocal.insertedText ? 0 : first.length + separator.length);
-                    return done(merged, cursor);
-                }
-                p = cLocal.start < cRemote.start
-                    ? cRemote.start + cLocal.insertedText.length
-                    : cRemote.start;
-            } else if (cLocal.start + cLocal.delCount <= cRemote.start) {
-                // The local change is entirely before the insertion.
-                p = cRemote.start + cLocal.insertedText.length - cLocal.delCount;
-            } else if (cLocal.start >= cRemote.start) {
-                // The local change is entirely after the insertion.
-                p = cRemote.start;
-            } else {
-                // The local change replaced the insertion point. Keep the
-                // remote text at the start of that local replacement.
-                p = cLocal.start;
-            }
-            p = Math.max(0, Math.min(p, local.length));
-            if (local.slice(p, p + ins.length) === ins) return done(local);
-            if (insertionAlreadyInLocal(ins, local)) return done(local);
-            // Do not insert a near-identical phrase that the local text at the
-            // insertion point already holds. This is the old-tail duplicate.
-            if (commonPrefixLength(ins, local.slice(p)) >= NEAR_DUPLICATE_PREFIX) return done(local);
-            const merged = local.slice(0, p) + ins + local.slice(p);
-            return done(merged, localCursor >= p ? localCursor + ins.length : localCursor);
-        }
-
-        // Remote change removes text. Delete only the exact base text, and only
-        // while it still sits where the base had it. Otherwise the local edit
-        // wins, so a stale snapshot cannot erase or repeat the note.
-        // Both sides changed the same base range. If only one side inserted
-        // replacement text, keep that text; do not let a plain deletion erase
-        // the other client's replacement.
-        if (cLocal.start === cRemote.start && cLocal.delCount === cRemote.delCount) {
-            if (cLocal.insertedText === cRemote.insertedText) return done(local);
-            if (!cLocal.insertedText) return done(remote);
-            if (!cRemote.insertedText) return done(local);
-            // The other side's replacement is already in this text. Adding it
-            // would copy the same passage again.
-            const remoteAlreadyLocal = insertionAlreadyInLocal(cRemote.insertedText, local);
-            const localAlreadyRemote = insertionAlreadyInLocal(cLocal.insertedText, remote);
-            if (remoteAlreadyLocal || localAlreadyRemote) {
-                return done(remoteAlreadyLocal ? local : remote);
-            }
-            // Both clients replaced the same text with different words. Keep
-            // both words instead of silently dropping one side.
-            const first = cLocal.insertedText;
-            const second = cRemote.insertedText;
-            if (commonPrefixLength(first, second) >= NEAR_DUPLICATE_PREFIX) {
-                return done(first.length >= second.length ? local : remote);
-            }
-            const separator = (/[A-Za-z0-9]$/.test(first) && /^[A-Za-z0-9]/.test(second)) ? ' ' : '';
-            const combined = base.slice(0, cLocal.start) + first + separator + second + base.slice(cRemote.start + cRemote.delCount);
-            return done(combined);
-        }
-
-        const localDelta = cLocal.insertedText.length - cLocal.delCount;
-        const before = cLocal.start + cLocal.delCount <= cRemote.start;
-        const after = cRemote.start + cRemote.delCount <= cLocal.start;
-        if (before || after) {
-            const p = before ? cRemote.start + localDelta : cRemote.start;
-            if (p >= 0 && p <= local.length && local.substr(p, removed.length) === removed) {
-                if (ins && local.slice(p, p + ins.length) === ins) return done(local);
-                const merged = local.slice(0, p) + ins + local.slice(p + removed.length);
-                const cursor = localCursor >= p + removed.length
-                    ? localCursor + ins.length - removed.length
-                    : localCursor;
-                return done(merged, cursor);
-            }
-        }
-
-        // A local insertion inside the remote deletion range. Keep the inserted
-        // text and remove the base characters on both sides of it.
-        if (cRemote.delCount > 0 && cLocal.delCount === 0 && cLocal.insertedText &&
-            cLocal.start >= cRemote.start && cLocal.start <= cRemote.start + cRemote.delCount) {
-            const prefixLength = cLocal.start - cRemote.start;
-            const suffixLength = cRemote.start + cRemote.delCount - cLocal.start;
-            const insertAt = cLocal.start;
-            const afterInsert = insertAt + cLocal.insertedText.length;
-            if (insertAt >= prefixLength && afterInsert + suffixLength <= local.length) {
-                const merged = ins + local.slice(insertAt, afterInsert) +
-                    local.slice(afterInsert + suffixLength);
-                const full = local.slice(0, cRemote.start) + merged;
-                return done(full, Math.max(0, Math.min(localCursor, full.length)));
-            }
-        }
-        return done(local);
-    }
-
-    // Snapshot entry point: remembers each (base, remote) pair per tab, so the
-    // same cloud body is merged only once. Kept separate from the merge so the
-    // regression test can call the same guard the app uses.
-    function mergeRemoteSnapshot(tid, base, local, remote, localCursor, memo) {
-        const store = memo || {};
-        const mergeKey = contentFingerprint(base) + '|' + contentFingerprint(remote);
-        if (store[tid] === mergeKey) {
-            const text = local || '';
-            const cursor = typeof localCursor === 'number' ? localCursor : 0;
-            return { text, cursor: Math.max(0, Math.min(cursor, text.length)) };
-        }
-        store[tid] = mergeKey;
-        return mergeConcurrentEdits(base, local, remote, localCursor);
-    }
-
     // --- Unified Zero-Trace Burn Teardown ---
     async function purgeWorkspaceCloudData() {
         if (!db || !liveDocId || isReadOnly || isDuressUnlocked) return false;
@@ -6171,16 +6580,30 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         // contains no note content; the old ciphertext is removed below.
         try {
             // A page that never opened the share panel still has to clear the
-            // view snapshot. Recover its key from the live document first.
-            if (!viewKey) {
-                try {
-                    const keySnap = await db.collection("workspaces").doc(liveDocId).get();
-                    const sealedViewKey = keySnap.exists ? ((keySnap.data() || {}).view_key || '') : '';
-                    if (typeof sealedViewKey === 'string' && sealedViewKey) {
-                        const openedViewKey = openWorkspaceContent(sealedViewKey);
-                        if (openedViewKey) viewKey = openedViewKey;
-                    }
-                } catch (e) {}
+            // workspace and per-note view snapshots. Recover their keys from
+            // the live document first.
+            const noteViewKeysToClear = new Set();
+            try {
+                const keySnap = await db.collection("workspaces").doc(liveDocId).get();
+                const liveData = keySnap.exists ? (keySnap.data() || {}) : {};
+                if (!viewKey && typeof liveData.view_key === 'string' && liveData.view_key) {
+                    const openedViewKey = openWorkspaceContent(liveData.view_key);
+                    if (openedViewKey) viewKey = openedViewKey;
+                }
+                const cloudNoteViews = (liveData.note_views && typeof liveData.note_views === 'object') ? liveData.note_views : {};
+                for (const vtid of Object.keys(cloudNoteViews)) {
+                    const sealed = cloudNoteViews[vtid];
+                    if (typeof sealed !== 'string' || !sealed) continue;
+                    try {
+                        const plain = openWorkspaceContent(sealed);
+                        if (!plain) continue;
+                        const info = JSON.parse(plain);
+                        if (info && typeof info.key === 'string' && info.key) noteViewKeysToClear.add(info.key);
+                    } catch (e) {}
+                }
+            } catch (e) {}
+            for (const tid of Object.keys(noteViews)) {
+                if (noteViews[tid] && noteViews[tid].key) noteViewKeysToClear.add(noteViews[tid].key);
             }
             await db.collection("workspaces").doc(liveDocId).set({
                 burned: true,
@@ -6192,9 +6615,18 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 wormhole: null,
                 updated_at: Date.now()
             });
-            // The read-only snapshot must not outlive the live note.
+            // View snapshots must not outlive the live note.
             const viewRef = viewSnapshotRef();
             if (viewRef) await viewRef.set({ view: null }, { merge: true }).catch(() => {});
+            for (const keyToClear of noteViewKeysToClear) {
+                const noteViewDocId = deriveViewDocId(currentToken, keyToClear);
+                if (!noteViewDocId) continue;
+                await db.collection("workspaces").doc(noteViewDocId).set({ view: null }, { merge: true }).catch(() => {});
+            }
+            noteViews = {};
+            noteBurnAt = {};
+            noteBurnDirty = false;
+            lastSentBurnManifest = {};
         } catch(e) {
             complete = false;
             console.warn('Burn: could not write the tombstone', e);
@@ -6343,8 +6775,12 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             }
         }, 80);
         
+        let snapshotQueue = Promise.resolve();
         try {
-            unsubscribeWorkspace = workspaceRef.onSnapshot(async (docSnap) => {
+            unsubscribeWorkspace = workspaceRef.onSnapshot((docSnap) => {
+                // Serialize async snapshot handling so an older snapshot suspended on PBKDF2/cache
+                // can never resume later and overwrite a newer snapshot's state.
+                snapshotQueue = snapshotQueue.then(async () => {
                 try {
                     if (isDuressUnlocked || isBurnMode) return;
                     if (docSnap && docSnap.exists) {
@@ -6376,6 +6812,47 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             setTimeout(() => {
                                 if (typeof scheduleWorkspaceSave === 'function') scheduleWorkspaceSave();
                             }, 50);
+                        }
+
+                        // View link expiry and per-note view links travel with the
+                        // live document. Keys stay sealed with the workspace key.
+                        if (data && !isReadOnly) {
+                            if (typeof data.view_key === 'string' && data.view_key) {
+                                const openedKeyNow = openWorkspaceContent(data.view_key);
+                                if (openedKeyNow && openedKeyNow !== viewKey) {
+                                    viewKey = openedKeyNow;
+                                    lastPublishedViewExpiresAt = undefined;
+                                }
+                            }
+                            if (isInitialLoad || !viewExpiryLocalPending) {
+                                const nextExpire = Number(data.view_expires_at) || 0;
+                                const nextViewExpiresAt = nextExpire > 0 ? nextExpire : null;
+                                if (nextViewExpiresAt !== viewExpiresAt) {
+                                    viewExpiresAt = nextViewExpiresAt;
+                                    lastPublishedViewExpiresAt = viewExpiresAt;
+                                }
+                                if (shareModal && !shareModal.classList.contains('hidden')) syncShareExpirySelectFromState();
+                            }
+                            const nextNoteViews = {};
+                            const cloudNoteViews = (data.note_views && typeof data.note_views === 'object') ? data.note_views : {};
+                            for (const vtid of Object.keys(cloudNoteViews)) {
+                                const sealed = cloudNoteViews[vtid];
+                                if (typeof sealed !== 'string' || !sealed) continue;
+                                try {
+                                    const plain = openWorkspaceContent(sealed);
+                                    if (!plain) continue;
+                                    const info = JSON.parse(plain);
+                                    if (info && typeof info.key === 'string' && info.key) {
+                                        nextNoteViews[vtid] = { key: info.key, expiresAt: Number(info.expires_at) || null };
+                                    }
+                                } catch (e) {}
+                            }
+                            if (noteViewsPending === 0 && JSON.stringify(nextNoteViews) !== JSON.stringify(noteViews)) {
+                                noteViews = nextNoteViews;
+                                if (notesHomeOpen) scheduleNotesHomeRender();
+                                if (noteMetaPopoverTabId) renderNoteMetaPopover();
+                                if (noteShareModalTid) renderNoteShareModal();
+                            }
                         }
 
                         // Check if burned or expired
@@ -6604,7 +7081,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     if (sTab.name && sTab.name.endsWith('.draw')) drawTabAddedOrChanged = true;
                                     if (tid === activeTabId) {
                                         if (typeof checkLockedTabUI === 'function') checkLockedTabUI(tid);
-                                        if (!isServerSecret || tabsData[tid].secret_pass) {
+                                        if (!lockedNow || tabsData[tid].secret_pass) {
                                             const isDraw = sTab.name && sTab.name.endsWith('.draw');
                                             if (isDraw) {
                                                 if (typeof updateViewVisibility === 'function') updateViewVisibility();
@@ -6663,7 +7140,12 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     // unlocked note again; a same-epoch snapshot must not.
                                     const newerManifestLock = manifestEpoch > localLockEpoch;
                                     const serverLockEpoch = Number(sTab.lock_epoch) || 0;
+                                    const serverUnlockEpoch = Number(sTab.unlock_epoch) || 0;
                                     const newerServerLock = serverLockEpoch > localLockEpoch;
+                                    // An explicit remote "Remove Tab Password" carries an unlock_epoch
+                                    // strictly newer than our lock epoch (and not superseded by a newer manifest lock).
+                                    const remoteLockExplicitlyRemoved = !isServerSecret && !wasSealed &&
+                                        serverUnlockEpoch > localLockEpoch && manifestEpoch <= serverUnlockEpoch;
                                     if (openedWithLocalPass) {
                                         // The current sealed body opened with the local pass.
                                         // Adopt the newest epoch so the same lock cannot close
@@ -6672,7 +7154,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         tabsData[tid].encrypted_blob = sealedBody;
                                         tabsData[tid].lock_epoch = Math.max(localLockEpoch, manifestEpoch, serverLockEpoch);
                                     }
-                                    if (!openedWithLocalPass && (localLocked ||
+                                    if (!openedWithLocalPass && !remoteLockExplicitlyRemoved && (localLocked ||
                                         (manifestLocked && (!locallyUnlocked || newerManifestLock)) ||
                                         (locallyUnlocked && newerServerLock))) {
                                         const localEpoch = Math.max(localLockEpoch, manifestEpoch, serverLockEpoch);
@@ -6704,10 +7186,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                             continue;
                                         }
                                     }
-                                    // A same-epoch plaintext, or a payload the server marks
-                                    // as no longer secret, must not strip a lock this client
-                                    // already unlocked. Newer epochs were handled above.
-                                    if (locallyUnlocked && (!isServerSecret || !wasSealed)) {
+                                    // A same-epoch plaintext, or a stale payload the server marks
+                                    // as not secret (without an explicit newer unlock_epoch), must not
+                                    // strip a lock this client already unlocked.
+                                    if (locallyUnlocked && !remoteLockExplicitlyRemoved && (!isServerSecret || !wasSealed)) {
                                         lastSyncedServerTabs[tid] = { content: tabsData[tid].content || '' };
                                         continue;
                                     }
@@ -6737,6 +7219,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                             tabsData[tid].secret_pass = null;
                                             tabsData[tid].encrypted_blob = null;
                                             tabsData[tid].lock_epoch = 0;
+                                            tabsData[tid].unlock_epoch = serverUnlockEpoch;
+                                            if (tid === activeTabId && typeof checkLockedTabUI === 'function') checkLockedTabUI(tid);
+                                            if (multiNoteMode === 2 && multiPaneTabs.pane2 === tid) loadMultiPaneContent(2);
                                         } else {
                                             tabsData[tid].lock_epoch = Math.max(Number(tabsData[tid].lock_epoch) || 0, Number(sTab.lock_epoch) || 0) || Date.now();
                                         }
@@ -6906,7 +7391,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                                 dirtyTabIds.add(tid);
                                                 tabsContentDirty = true;
                                                 scheduleWorkspaceSave();
-                                            } else if (finalContent !== localContent) {
+                                            } else if (finalContent !== content) {
+                                                // Only write back when our merged result differs from
+                                                // what the cloud already holds (prevents N× viewer write storms).
                                                 dirtyTabIds.add(tid);
                                                 tabsContentDirty = true;
                                                 scheduleWorkspaceSave();
@@ -7112,6 +7599,17 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             scheduleWorkspaceSave();
                         }
 
+                        if (!isReadOnly && !noteBurnDirty) applyCloudNoteBurnMap(data);
+                        if (!isReadOnly) {
+                            // A locked or deleted note must not keep a live view link.
+                            for (const vtid of Object.keys(noteViews)) {
+                                const vtab = tabsData[vtid];
+                                if (!vtab || vtab.is_secret) {
+                                    removeNoteViewLink(vtid, { clearDoc: true, silent: true }).catch(() => {});
+                                }
+                            }
+                        }
+
                         if (data.cursors) {
                             const now = Date.now();
                             for (let cid in data.cursors) {
@@ -7304,6 +7802,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             globalDms = mergedDms;
                             calculateUnread(globalDms);
                             renderChat();
+                        } else if (isInitialDmSync) {
+                            isInitialDmSync = false;
                         }
 
                         // v3.0 Real-Time Polls Sync (never clobber unsaved local poll votes)
@@ -7328,8 +7828,15 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 }
                             }
                         }
+                        if (isInitialLoad && !isReadOnly && !isBurnMode && !isDuressUnlocked &&
+                            !tabsContentDirty && dirtyTabIds.size === 0 && metadataDirtyTabIds.size === 0 && !noteBurnDirty) {
+                            cloudSaveCheckpoint = { token: currentToken, revision: saveUiRevision };
+                            cloudSaveUncertain = false;
+                            setSaveStatus('settled');
+                        }
                     } else {
                         hasLoadedInitialCloudSnapshot = true;
+                        if (isInitialDmSync) isInitialDmSync = false;
                         if (pendingCloudSaveAfterInit) {
                             pendingCloudSaveAfterInit = false;
                             setTimeout(() => {
@@ -7340,10 +7847,17 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             updateHUD();
                             updatePreview();
                         }
+                        if (!isReadOnly && !isBurnMode && !isDuressUnlocked &&
+                            !tabsContentDirty && dirtyTabIds.size === 0 && metadataDirtyTabIds.size === 0 && !noteBurnDirty) {
+                            cloudSaveCheckpoint = { token: currentToken, revision: saveUiRevision };
+                            cloudSaveUncertain = false;
+                            setSaveStatus('settled');
+                        }
                     }
                 } catch (err) {
                     console.error("Critical error in snapshot handler:", err);
                 }
+                });
             }, (error) => {
                 console.warn("Firestore onSnapshot error:", error);
                 if (error && (error.code === 'resource-exhausted' || (error.message && error.message.includes('Quota exceeded')))) {
@@ -7386,9 +7900,12 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 return;
             }
             const totalSecs = Math.floor(remainingMs / 1000);
-            const mins = Math.floor(totalSecs / 60);
+            const hrs = Math.floor(totalSecs / 3600);
+            const mins = Math.floor((totalSecs % 3600) / 60);
             const secs = totalSecs % 60;
-            hudTimerVal.innerText = `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+            hudTimerVal.innerText = hrs > 0
+                ? `${hrs.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`
+                : `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
         };
         updateTimer();
         countdownInterval = setInterval(updateTimer, 1000);
@@ -7478,6 +7995,11 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         delete tabsData[tid];
         dirtyTabIds.add(tid);
         metadataDirtyTabIds.delete(tid);
+        if (noteBurnAt[tid] !== undefined) {
+            delete noteBurnAt[tid];
+            noteBurnDirty = true;
+        }
+        if (noteViews[tid]) removeNoteViewLink(tid, { clearDoc: true, silent: true }).catch(() => {});
         isTabOrderDirty = true;
         tabOrder = tabOrder.filter(id => id !== tid);
         ensureTabOrder();
@@ -7549,11 +8071,49 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     const nmpLock = document.getElementById('nmp-lock');
     const nmpDelete = document.getElementById('nmp-delete');
 
+    const nmpShare = document.getElementById('nmp-share');
+    const nmpBurn = document.getElementById('nmp-burn');
+    const nmpBurnText = document.getElementById('nmp-burn-text');
+    const shortcutsModal = document.getElementById('shortcuts-modal');
+    const closeShortcuts = document.getElementById('close-shortcuts');
+    const shortcutsBtn = document.getElementById('shortcuts-btn');
+    const outlinePanel = document.getElementById('outline-panel');
+    const outlineList = document.getElementById('outline-list');
+    const outlineClose = document.getElementById('outline-close');
+    const outlineToggleBtn = document.getElementById('outline-toggle-btn');
+    const noteShareModal = document.getElementById('note-share-modal');
+    const noteShareTitle = document.getElementById('note-share-title');
+    const shareNoteLink = document.getElementById('share-note-link');
+    const copyNoteLink = document.getElementById('copy-note-link');
+    const shareNoteStatus = document.getElementById('share-note-status');
+    const shareNoteExpiry = document.getElementById('share-note-expiry');
+    const shareNoteCreate = document.getElementById('share-note-create');
+    const shareNoteRevoke = document.getElementById('share-note-revoke');
+    const closeNoteShare = document.getElementById('close-note-share');
+    const shareViewExpiry = document.getElementById('share-view-expiry');
+    const shareRevokeBtn = document.getElementById('share-revoke-btn');
+    const shareExpiryHint = document.getElementById('share-expiry-hint');
+
     let notesHomeOpen = false;
     let notesHomeLabelFilter = '';
     let notesHomeRenderTimer = null;
     let noteMetaPopoverTabId = null;
     let noteMetaPopoverAnchor = null;
+    let lastSaveStatusState = 'editing';
+    // Per-note view links: tid -> { key, expiresAt }. The sealed copy lives in
+    // the live document field note_views; the key never reaches the server.
+    let noteViews = {};
+    const noteViewGenerations = {};
+    const noteViewCleanupInFlight = new Set();
+    let noteViewExpiresAt = null;
+    let noteShareModalTid = null;
+    // Per-note burn timers: tid -> expiry timestamp (ms). Synced as note_burn.
+    let noteBurnAt = {};
+    let noteBurnDirty = false;
+    let lastSentBurnManifest = {};
+    let noteBurnTicker = null;
+    let outlinePanelOpen = false;
+    let outlineRenderTimer = null;
 
     function normalizeNoteColor(value) {
         const id = String(value || '');
@@ -7863,6 +8423,44 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         });
     }
 
+    function cardSyncLabel(state) {
+        if (state === 'synced') return 'Synced';
+        if (state === 'local') return 'On this device';
+        if (state === 'not-saved') return 'Not saved';
+        if (state === 'stopped') return 'Saving off';
+        if (state === 'readonly') return 'Read-only';
+        return 'Waiting to sync';
+    }
+
+    function burnChipText(expiresAt) {
+        const remaining = Number(expiresAt) - Date.now();
+        if (remaining <= 0) return '🔥 Burn expired';
+        return '🔥 Burns in ' + QPSync.formatTimeLeft(remaining);
+    }
+
+    function refreshNotesHomeCardStatus(state) {
+        if (typeof state === 'string') lastSaveStatusState = state;
+        if (!notesHomeEl) return;
+        const label = cardSyncLabel(lastSaveStatusState);
+        notesHomeEl.querySelectorAll('.nh-card-sync').forEach(el => {
+            el.setAttribute('data-sync-state', lastSaveStatusState);
+            if (el.textContent !== label) el.textContent = label;
+        });
+    }
+
+    function refreshNotesHomeBurnChips() {
+        if (!notesHomeEl) return;
+        notesHomeEl.querySelectorAll('[data-burn-tid]').forEach(el => {
+            const tid = el.getAttribute('data-burn-tid');
+            const at = Number(noteBurnAt[tid]) || 0;
+            if (at > 0) {
+                const next = burnChipText(at);
+                if (el.textContent !== next) el.textContent = next;
+                el.classList.toggle('expired', at <= Date.now());
+            }
+        });
+    }
+
     function buildNoteCard(tid) {
         const tab = tabsData[tid];
         if (!tab) return null;
@@ -7911,6 +8509,43 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         preview.className = 'nh-card-preview';
         preview.textContent = noteDisplayPreview(tab);
         card.appendChild(preview);
+
+        const metaRow = document.createElement('div');
+        metaRow.className = 'nh-card-meta';
+        if (!isLocked && !isDraw) {
+            const wordCount = QPSync.countWords(tab.content || '');
+            const wordsEl = document.createElement('span');
+            wordsEl.className = 'nh-card-words';
+            wordsEl.textContent = `${wordCount} ${wordCount === 1 ? 'word' : 'words'}`;
+            metaRow.appendChild(wordsEl);
+        }
+        const syncEl = document.createElement('span');
+        syncEl.className = 'nh-card-sync';
+        syncEl.setAttribute('data-sync-state', lastSaveStatusState);
+        syncEl.textContent = cardSyncLabel(lastSaveStatusState);
+        metaRow.appendChild(syncEl);
+        card.appendChild(metaRow);
+
+        const viewInfo = noteViews[tid];
+        const burnAt = Number(noteBurnAt[tid]) || 0;
+        if (viewInfo || burnAt > 0) {
+            const badges = document.createElement('div');
+            badges.className = 'nh-card-badges';
+            if (viewInfo) {
+                const sharedChip = document.createElement('span');
+                sharedChip.className = 'nh-chip nh-chip-shared';
+                sharedChip.textContent = viewInfo.expiresAt && Date.now() > viewInfo.expiresAt ? '🔗 Link expired' : '🔗 Shared';
+                badges.appendChild(sharedChip);
+            }
+            if (burnAt > 0) {
+                const burnChip = document.createElement('span');
+                burnChip.className = 'nh-chip nh-chip-burn' + (burnAt <= Date.now() ? ' expired' : '');
+                burnChip.setAttribute('data-burn-tid', tid);
+                burnChip.textContent = burnChipText(burnAt);
+                badges.appendChild(burnChip);
+            }
+            card.appendChild(badges);
+        }
 
         if (meta.labels.length) {
             const labelsRow = document.createElement('div');
@@ -8283,6 +8918,20 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             }
         }
         if (nmpDelete) nmpDelete.disabled = !canMutate;
+        if (nmpShare) {
+            nmpShare.disabled = !canMutate;
+            const spans = nmpShare.querySelectorAll('span');
+            if (spans.length >= 2) spans[1].textContent = noteViews[noteMetaPopoverTabId] ? 'Shared view link' : 'Share view link';
+        }
+        if (nmpBurn) {
+            nmpBurn.disabled = !canMutate;
+            if (nmpBurnText) {
+                const at = Number(noteBurnAt[noteMetaPopoverTabId]) || 0;
+                if (!at) nmpBurnText.textContent = 'Set burn timer';
+                else if (at <= Date.now()) nmpBurnText.textContent = 'Burn timer expired';
+                else nmpBurnText.textContent = 'Burns in ' + QPSync.formatTimeLeft(at - Date.now());
+            }
+        }
 
         if (focusKey) {
             const restore = Array.from(noteMetaPopover.querySelectorAll('[data-nmp-key]'))
@@ -8401,6 +9050,22 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             if (!tid || !tabsData[tid] || isReadOnly || isBurnMode || isDuressUnlocked) return;
             closeNoteMetaPopover();
             await performDeleteTab(tid);
+        });
+    }
+    if (nmpShare) {
+        nmpShare.addEventListener('click', () => {
+            const tid = noteMetaPopoverTabId;
+            if (!tid || !tabsData[tid] || isReadOnly || isBurnMode || isDuressUnlocked) return;
+            closeNoteMetaPopover();
+            openNoteShareModal(tid);
+        });
+    }
+    if (nmpBurn) {
+        nmpBurn.addEventListener('click', async () => {
+            const tid = noteMetaPopoverTabId;
+            if (!tid || !tabsData[tid] || isReadOnly || isBurnMode || isDuressUnlocked) return;
+            closeNoteMetaPopover();
+            await promptNoteBurnTimer(tid);
         });
     }
 
@@ -8806,7 +9471,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         multiPane2Editor.addEventListener('drop', (e) => {
             if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
                 const imgFiles = Array.from(e.dataTransfer.files).filter(f => f.type && f.type.startsWith('image/'));
-                if (imgFiles.length > 0) {
+                if (imgFiles.length === e.dataTransfer.files.length) {
                     e.preventDefault();
                     e.stopPropagation();
                     if (!isReadOnly && !isBurnMode && !isDuressUnlocked && !multiPane2Editor.readOnly) {
@@ -9183,35 +9848,58 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     // --- Workspace Persistence & Recents Tracker ---
     let recentWorkspaceCache = [];
+    let recentWorkspacesLoadPromise = null;
 
     async function loadRecentWorkspaces() {
-        let raw = [];
-        try { raw = JSON.parse(safeStorageGet('quickpad_recents', '[]')); } catch (e) { raw = []; }
-        if (!Array.isArray(raw)) raw = [];
-        const loaded = [];
-        for (const entry of raw.slice(0, 20)) {
-            let hash = entry && typeof entry.hash === 'string' ? entry.hash : '';
-            let sealed = entry && typeof entry.enc === 'string' ? entry.enc : '';
-            if (hash) sealed = await sealLocalString(hash) || '';
-            if (!hash && sealed) hash = await openLocalString(sealed) || '';
-            if (!hash) continue;
-            loaded.push({
-                hash,
-                token: String(hash).split('_')[0],
-                enc: sealed,
-                updated: Number(entry.updated) || Date.now()
-            });
-        }
-        recentWorkspaceCache = loaded.slice(0, 10);
-        const stored = recentWorkspaceCache
-            .filter(e => e.enc)
-            .map(e => ({ enc: e.enc, token: e.token, updated: e.updated }));
-        safeStorageSet('quickpad_recents', JSON.stringify(stored));
+        const run = (async () => {
+            let raw = [];
+            try { raw = JSON.parse(safeStorageGet('quickpad_recents', '[]')); } catch (e) { raw = []; }
+            if (!Array.isArray(raw)) raw = [];
+            const loaded = [];
+            let failedOpenCount = 0;
+            for (const entry of raw.slice(0, 20)) {
+                let hash = entry && typeof entry.hash === 'string' ? entry.hash : '';
+                let sealed = entry && typeof entry.enc === 'string' ? entry.enc : '';
+                if (hash) sealed = await sealLocalString(hash) || '';
+                if (!hash && sealed) {
+                    hash = await openLocalString(sealed) || '';
+                    if (!hash) failedOpenCount++;
+                }
+                if (!hash) continue;
+                loaded.push({
+                    hash,
+                    token: String(hash).split('_')[0],
+                    enc: sealed,
+                    updated: Number(entry.updated) || Date.now()
+                });
+            }
+            // Merge with any entries added concurrently while loadRecentWorkspaces was awaiting IndexedDB.
+            const merged = [];
+            const seenHashes = new Set();
+            for (const item of [...recentWorkspaceCache, ...loaded]) {
+                if (!item || !item.hash || seenHashes.has(item.hash)) continue;
+                seenHashes.add(item.hash);
+                merged.push(item);
+            }
+            recentWorkspaceCache = merged.slice(0, 10);
+            // Do not wipe stored encrypted entries if every decrypt failed (e.g. transient IndexedDB/file:// issue).
+            if (loaded.length > 0 || failedOpenCount === 0) {
+                const stored = recentWorkspaceCache
+                    .filter(e => e.enc)
+                    .map(e => ({ enc: e.enc, token: e.token, updated: e.updated }));
+                safeStorageSet('quickpad_recents', JSON.stringify(stored));
+            }
+        })();
+        recentWorkspacesLoadPromise = run;
+        return run;
     }
 
     async function updateRecentWorkspaces(hash) {
         if (!hash || isBurnMode || isReadOnly || isDuressUnlocked) return;
         try {
+            if (recentWorkspacesLoadPromise) {
+                try { await recentWorkspacesLoadPromise; } catch (e) {}
+            }
             const sealed = await sealLocalString(hash) || '';
             const token = String(hash).split('_')[0];
             // Store no title at all: a note name or first line is metadata.
@@ -9250,6 +9938,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     let hasWarnedContentMergeFailure = false;
     let hasWarnedCloudTimeout = false;
     let cloudRetryTimer = null;
+    let contentMergeRetryTimer = null;
 
     function awaitCloudWrite(promise, ms) {
         return new Promise((resolve, reject) => {
@@ -9335,8 +10024,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (saveMaxWaitTimer) { clearTimeout(saveMaxWaitTimer); saveMaxWaitTimer = null; }
         if (isReadOnly || isBurnMode || isDuressUnlocked) return;
         if (!currentToken || !editor) return;
-        // Normal links carry an edit key, so the live document path is known.
-        if (!liveDocId) return;
 
         if (!activeTabId || !tabsData[activeTabId]) {
             activeTabId = tabOrder[0] || Object.keys(tabsData)[0] || 'main';
@@ -9352,7 +10039,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         const saveToken = currentToken;
         const revision = saveUiRevision;
         if (tabsContentDirty || dirtyTabIds.size || metadataDirtyTabIds.size
-            || isTabOrderDirty || isPollsDirty || timerMinutes) cloudSaveCheckpoint = null;
+            || isTabOrderDirty || isPollsDirty || timerMinutes || noteBurnDirty) cloudSaveCheckpoint = null;
         if (currentToken) {
             const fullHash = window.location.hash && window.location.hash.length > 1
                 ? window.location.hash.substring(1)
@@ -9362,8 +10049,21 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             const savedHere = await persistTabsCache(saveToken);
             if (savedHere !== null && currentToken === saveToken && revision === saveUiRevision) {
                 localSaveCheckpoint = { token: saveToken, revision, ok: savedHere };
-                setSaveStatus(db ? (isCloudQuotaExceeded ? 'quota' : 'waiting') : 'local');
+                setSaveStatus(db && liveDocId ? (isCloudQuotaExceeded ? 'quota' : 'waiting') : 'local');
             }
+        }
+
+        // Normal links carry an edit key, so the live document path is known.
+        // Bare-token legacy links keep local cache saves without hitting Firestore.
+        if (!liveDocId) {
+            dirtyTabIds.clear();
+            metadataDirtyTabIds.clear();
+            tabsContentDirty = false;
+            isTabOrderDirty = false;
+            isPollsDirty = false;
+            noteBurnDirty = false;
+            lastSentBurnManifest = { ...noteBurnAt };
+            return;
         }
 
         if (isSavingWorkspace) {
@@ -9374,19 +10074,34 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         let cloudWriteTimedOut = false;
 
         try {
-            let currentTabsJSON = JSON.stringify(tabsData);
-            const fullDocumentJSON = JSON.stringify({ tabs: tabsData, polls: workspacePolls, dms: globalDms });
-            const workspaceBytes = (typeof Blob !== 'undefined') ? new Blob([fullDocumentJSON]).size : fullDocumentJSON.length;
+            // Compute serialized cloud size estimate without double-counting unlocked secret tabs
+            // (which hold both plaintext `content` and cached `encrypted_blob` in RAM) or retaining `secret_pass`.
+            const tabsForMeasure = {};
+            let estimatedEncryptedExtra = 0;
+            for (const tid in tabsData) {
+                const t = tabsData[tid];
+                if (!t) continue;
+                const body = (t.is_secret && !t.secret_pass) ? (t.encrypted_blob || '') : (t.content || '');
+                tabsForMeasure[tid] = { name: t.name, content: body, is_secret: !!t.is_secret, lock_epoch: t.lock_epoch || 0 };
+                // Account for ~33% Base64 QPV3 expansion + envelope/name headers on plaintext bodies.
+                if (!t.is_secret || t.secret_pass) {
+                    const bodyBytes = (typeof Blob !== 'undefined') ? new Blob([body]).size : body.length;
+                    estimatedEncryptedExtra += Math.ceil(bodyBytes / 3) + 384;
+                }
+            }
+            let currentTabsJSON = JSON.stringify(tabsForMeasure);
+            const fullDocumentJSON = JSON.stringify({ tabs: tabsForMeasure, polls: workspacePolls, dms: globalDms });
+            const workspaceBytes = ((typeof Blob !== 'undefined') ? new Blob([fullDocumentJSON]).size : fullDocumentJSON.length) + estimatedEncryptedExtra;
             if (db && workspaceBytes > MAX_WORKSPACE_BYTES) {
                 setSaveStatus('error');
                 if (!hasWarnedOversize) {
                     hasWarnedOversize = true;
-                    showToast(`Workspace is ${Math.round(workspaceBytes / 1024)} KB, above the safe 800 KB cloud limit. Remove large images or split the note to resume sync.`, 'error', 9000);
+                    showToast(`Workspace is ~${Math.round(workspaceBytes / 1024)} KB encrypted, above the safe 800 KB cloud limit. Remove large images or split the note to resume sync.`, 'error', 9000);
                 }
                 return;
             }
             hasWarnedOversize = false;
-            const needsTabsSave = tabsContentDirty || (currentTabsJSON !== lastSavedTabsJSON) || (dirtyTabIds.size > 0) || (metadataDirtyTabIds.size > 0) || isTabOrderDirty;
+            const needsTabsSave = tabsContentDirty || (currentTabsJSON !== lastSavedTabsJSON) || (dirtyTabIds.size > 0) || (metadataDirtyTabIds.size > 0) || isTabOrderDirty || noteBurnDirty;
 
             // Guard against overwriting cloud tabs before the initial Firestore snapshot arrives
             if (db && !hasLoadedInitialCloudSnapshot) {
@@ -9395,7 +10110,16 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 return;
             }
 
-            if (!needsTabsSave && !timerMinutes && !isPollsDirty) {
+            if (!needsTabsSave && !timerMinutes && !isPollsDirty && !noteBurnDirty) {
+                // Nothing is pending locally. A concurrent merge can bump the
+                // UI revision after the cloud acknowledged its write, so the
+                // previous checkpoint no longer matches. When every local state
+                // is clean and the initial snapshot has arrived, the cloud is
+                // confirmed for the current revision: record it instead of
+                // leaving the HUD on "Saved on this device".
+                if (db && liveDocId && hasLoadedInitialCloudSnapshot && !cloudSaveUncertain) {
+                    cloudSaveCheckpoint = { token: saveToken, revision: saveUiRevision };
+                }
                 setSaveStatus(isCloudQuotaExceeded ? 'quota' : 'settled');
                 return;
             }
@@ -9476,7 +10200,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             const lockedTabsNow = {};
             for (const lockTid in tabsData) {
                 const lockTab = tabsData[lockTid];
-                if (lockTab && lockTab.is_secret && !lockTab.secret_pass) {
+                // Keep a secret tab in locked_tabs even while unlocked in local RAM;
+                // only explicitly removing the tab lock deletes its manifest entry.
+                if (lockTab && lockTab.is_secret) {
                     lockedTabsNow[lockTid] = Number(lockTab.lock_epoch) || 0;
                 }
             }
@@ -9505,7 +10231,11 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             // Snapshot dirty flags BEFORE await — only clear them AFTER Firestore confirms write!
             const wasPollsDirty = isPollsDirty;
             const wasTabOrderDirty = isTabOrderDirty;
+            const sentPollsJson = wasPollsDirty ? JSON.stringify(workspacePolls) : null;
+            const sentTabOrderJson = wasTabOrderDirty ? JSON.stringify(tabOrder) : null;
             const pendingTimerMins = timerMinutes;
+            const wasNoteBurnDirty = noteBurnDirty;
+            const sentNoteBurnJson = JSON.stringify(noteBurnAt);
 
             if (wasPollsDirty || (isInitialSave && Object.keys(workspacePolls).length > 0)) {
                 payload.polls = workspacePolls;
@@ -9555,8 +10285,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     content: contentToSave,
                     is_secret: !!tab.is_secret,
                     // Travels with the sealed tab so another device can reject a
-                    // snapshot written before the current lock.
-                    lock_epoch: tab.is_secret ? (Number(tab.lock_epoch) || 0) : 0
+                    // snapshot written before the current lock, or honour an explicit remove-lock.
+                    lock_epoch: tab.is_secret ? (Number(tab.lock_epoch) || 0) : 0,
+                    unlock_epoch: !tab.is_secret ? (Number(tab.unlock_epoch) || 0) : 0
                 };
             }
             
@@ -9602,6 +10333,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             payload[`tabs.${tid}.content`] = sealedTab.content;
                             payload[`tabs.${tid}.is_secret`] = sealedTab.is_secret;
                             payload[`tabs.${tid}.lock_epoch`] = sealedTab.lock_epoch;
+                            payload[`tabs.${tid}.unlock_epoch`] = sealedTab.unlock_epoch;
                             sentTabSnapshots.set(tid, {
                                 deleted: false,
                                 name: tabsData[tid].name,
@@ -9617,6 +10349,25 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             
             if (pendingTimerMins) {
                 payload.expires_at = Date.now() + (pendingTimerMins * 60 * 1000);
+            }
+
+            // Per-note burn timers are plaintext metadata on the live document.
+            // Send only changed entries, and delete entries whose timer was removed.
+            if (noteBurnDirty) {
+                if (isInitialSave) {
+                    if (Object.keys(noteBurnAt).length > 0) payload.note_burn = { ...noteBurnAt };
+                } else if (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue) {
+                    for (const burnTid of Object.keys(noteBurnAt)) {
+                        if (lastSentBurnManifest[burnTid] !== noteBurnAt[burnTid]) {
+                            payload[`note_burn.${burnTid}`] = noteBurnAt[burnTid];
+                        }
+                    }
+                    for (const burnTid of Object.keys(lastSentBurnManifest)) {
+                        if (!(burnTid in noteBurnAt)) {
+                            payload[`note_burn.${burnTid}`] = firebase.firestore.FieldValue.delete();
+                        }
+                    }
+                }
             }
 
             // Publish locks whose epoch changed, and explicitly clear a lock we
@@ -9645,6 +10396,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             // retries the transaction when the other client writes first.
             let contentMergeResults = null;
             let contentTxSawBurned = false;
+            let contentTxTimedOut = false;
             const contentMergeTids = [];
             if (db && dirtyTabIds.size > 0 && vaultPassword && QP) {
                 const mergeTids = Array.from(dirtyTabIds).filter(tid => {
@@ -9724,8 +10476,20 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     ? localText
                                     : mergeConcurrentEdits(base, localText, remoteText, 0).text;
                                 const mergeKey = contentFingerprint(base) + '|' + contentFingerprint(remoteText);
-                                if (mergedText === localText && localText === remoteText) {
+                                const cloudNamePlain = (cloudTab && typeof cloudTab.name === 'string') ? openTabName(cloudTab.name) : null;
+                                const tabNeedsWrite = !cloudTab
+                                    || (!!cloudTab.is_secret !== !!tab.is_secret)
+                                    || (tab.is_secret && (Number(cloudTab.lock_epoch) || 0) !== (Number(tab.lock_epoch) || 0))
+                                    || (!tab.is_secret && (Number(tab.unlock_epoch) || 0) > (Number(cloudTab.unlock_epoch) || 0))
+                                    || (cloudNamePlain !== null && cloudNamePlain !== tab.name);
+                                if (!tabNeedsWrite && mergedText === localText && localText === remoteText) {
                                     results.push({ tid, mergedText, localText, mergeKey, wrote: false });
+                                    continue;
+                                }
+                                // Fail closed: never re-seal an unreadable ciphertext payload.
+                                if (!tab.is_secret && QP && typeof QP.shouldSkipUnreadableTab === 'function' && QP.shouldSkipUnreadableTab(mergedText)) {
+                                    dirtyTabIds.delete(tid);
+                                    noteSkippedUnreadableTab();
                                     continue;
                                 }
                                 let sealed = '';
@@ -9733,13 +10497,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     sealed = await encryptSecretTabContentAsync(mergedText, tab.secret_pass);
                                     if (!sealed) throw new Error('Secret-tab encryption unavailable');
                                 } else {
-                                    sealed = sealWorkspaceContent(mergedText);
-                                    if (!sealed) throw new Error('Workspace encryption unavailable');
+                                    sealed = mergedText.length > 0 ? sealWorkspaceContent(mergedText) : '';
+                                    if (mergedText.length > 0 && !sealed) throw new Error('Workspace encryption unavailable');
                                 }
                                 fields[`tabs.${tid}.name`] = sealTabName(tab.name);
                                 fields[`tabs.${tid}.content`] = sealed;
                                 fields[`tabs.${tid}.is_secret`] = !!tab.is_secret;
                                 fields[`tabs.${tid}.lock_epoch`] = tab.is_secret ? (Number(tab.lock_epoch) || 0) : 0;
+                                fields[`tabs.${tid}.unlock_epoch`] = !tab.is_secret ? (Number(tab.unlock_epoch) || 0) : 0;
                                 results.push({ tid, mergedText, localText, mergeKey, wrote: true, sealed });
                             }
                             if (Object.keys(fields).length > 0) txn.update(workspaceRef, fields);
@@ -9747,6 +10512,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         }), CLOUD_WRITE_TIMEOUT_MS);
                     } catch (contentTxErr) {
                         console.warn('Content merge transaction skipped', contentTxErr);
+                        if (contentTxErr && contentTxErr.code === 'qp/cloud-timeout') {
+                            contentTxTimedOut = true;
+                        }
                         contentMergeResults = null;
                     }
 
@@ -9764,9 +10532,13 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 delete payload[`tabs.${item.tid}.content`];
                                 delete payload[`tabs.${item.tid}.is_secret`];
                                 delete payload[`tabs.${item.tid}.lock_epoch`];
+                                delete payload[`tabs.${item.tid}.unlock_epoch`];
                                 continue;
                             }
                             tab.content = item.mergedText;
+                            if (item.wrote && typeof item.sealed === 'string') {
+                                lastWireCiphertext[item.tid] = item.sealed;
+                            }
                             if (item.tid === activeTabId && editor && !(multiNoteMode === 2 && document.activeElement === multiPane2Editor)) {
                                 if (editor.value !== item.mergedText) {
                                     const selStart = editor.selectionStart || 0;
@@ -9781,6 +10553,20 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 }
                                 updatePreview();
                             }
+                            if (multiNoteMode === 2 && multiPaneTabs.pane2 === item.tid && multiPane2Editor) {
+                                if (multiPane2Editor.value !== item.mergedText) {
+                                    const p2Start = multiPane2Editor.selectionStart || 0;
+                                    const p2End = typeof multiPane2Editor.selectionEnd === 'number' ? multiPane2Editor.selectionEnd : p2Start;
+                                    const p2Focused = document.activeElement === multiPane2Editor;
+                                    multiPane2Editor.value = item.mergedText;
+                                    if (p2Focused) {
+                                        const s = Math.min(p2Start, item.mergedText.length);
+                                        const e = Math.min(p2End, item.mergedText.length);
+                                        multiPane2Editor.setSelectionRange(s, Math.max(s, e));
+                                    }
+                                    if (multiPanePreviews.pane2) updateMultiPanePreview(2);
+                                }
+                            }
                             // No edit is pending after this save. The next input
                             // captures a fresh base.
                             delete editBaseTabs[item.tid];
@@ -9793,6 +10579,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             delete payload[`tabs.${item.tid}.content`];
                             delete payload[`tabs.${item.tid}.is_secret`];
                             delete payload[`tabs.${item.tid}.lock_epoch`];
+                            delete payload[`tabs.${item.tid}.unlock_epoch`];
                         }
                     }
                 }
@@ -9804,28 +10591,34 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             // A normal tab that used the content transaction must never also be
             // written by the plain field update. Otherwise a stale field value
             // can overwrite the merged value after the transaction commits.
-            const mergedTids = new Set((contentMergeResults || []).map(item => item.tid));
-            const contentMergeIncomplete = contentMergeTids.some(tid => !mergedTids.has(tid));
+            const mergedByTid = new Map((contentMergeResults || []).map(item => [item.tid, item]));
+            const contentMergeIncomplete = contentMergeTids.some(tid => !mergedByTid.has(tid));
             if (contentMergeIncomplete && !contentTxSawBurned) {
+                cloudSaveUncertain = true;
                 // A failed transaction must not leave the only good text in
-                // memory. Keep the tab dirty and retry shortly.
-                setTimeout(() => { if (typeof saveWorkspace === 'function') saveWorkspace(); }, 1500);
+                // memory. Keep the tab dirty and retry shortly when online.
+                if (contentMergeRetryTimer) clearTimeout(contentMergeRetryTimer);
+                if (navigator.onLine && !isBurnMode && !isDuressUnlocked) {
+                    contentMergeRetryTimer = setTimeout(() => {
+                        contentMergeRetryTimer = null;
+                        if (typeof saveWorkspace === 'function' && navigator.onLine && !isBurnMode && !isDuressUnlocked) {
+                            saveWorkspace();
+                        }
+                    }, contentTxTimedOut ? 4000 : 1500);
+                }
             }
             for (const tid of contentMergeTids) {
-                if (!mergedTids.has(tid)) sentTabSnapshots.delete(tid);
-                const syncedContent = lastSyncedServerTabs[tid] && typeof lastSyncedServerTabs[tid].content === 'string'
-                    ? lastSyncedServerTabs[tid].content
-                    : null;
-                const contentChangedForName = !tabsData[tid] || syncedContent === null || (tabsData[tid].content || '') !== syncedContent;
-                if (contentTxSawBurned || contentChangedForName) {
+                const mergedItem = mergedByTid.get(tid);
+                if (!mergedItem) sentTabSnapshots.delete(tid);
+                if (contentTxSawBurned || !mergedItem || mergedItem.wrote) {
                     delete payload[`tabs.${tid}.name`];
                 }
-                // Leave the name in the plain update: a rename changes no content,
-                // so the content transaction has no fields for it. A burned
-                // workspace is the exception above.
+                // Leave the name in the plain update only when contentTx succeeded with wrote=false
+                // (a pure rename); otherwise contentTx either already wrote it or failed.
                 delete payload[`tabs.${tid}.content`];
                 delete payload[`tabs.${tid}.is_secret`];
                 delete payload[`tabs.${tid}.lock_epoch`];
+                delete payload[`tabs.${tid}.unlock_epoch`];
                 if (payload.tabs) delete payload.tabs[tid];
             }
             if (payload.tabs && Object.keys(payload.tabs).length === 0) delete payload.tabs;
@@ -9843,6 +10636,18 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             // from an in-flight save. The listener will show the burn screen.
             if (contentTxSawBurned) {
                 setSaveStatus('stopped');
+                return;
+            }
+
+            // If contentTx already timed out after 10s, avoid stalling another 10s on .update().
+            if (contentTxTimedOut) {
+                cloudWriteTimedOut = true;
+                cloudSaveUncertain = true;
+                setSaveStatus('error');
+                if (!hasWarnedCloudTimeout) {
+                    hasWarnedCloudTimeout = true;
+                    showToast("☁️ Cloud sync is unreachable. Quick-Pad will try again.", "warning", 8000);
+                }
                 return;
             }
 
@@ -9905,16 +10710,18 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             sentMetaByTid = await awaitCloudWrite(db.runTransaction(async (txn) => {
                                 const snap = await txn.get(workspaceRef);
                                 if (!snap.exists) throw new Error('Workspace is not ready for metadata yet');
-                                const cloudTabs = (snap.data() || {}).tabs || {};
+                                const cloudDoc = snap.data() || {};
+                                if (cloudDoc.burned) return new Map();
+                                const cloudTabs = cloudDoc.tabs || {};
                                 const mergedByTid = new Map();
                                 const fields = {};
                                 for (const tid of metaTids) {
                                     const before = metaBeforeByTid.get(tid);
-                                    // A tab deleted during this save must not have
-                                    // its cloud map re-created by a meta write.
-                                    if (!before || !tabsData[tid]) continue;
+                                    // A tab deleted locally or remotely must not have
+                                    // its cloud map re-created as a zombie tab by a meta write.
                                     const cloudTab = cloudTabs[tid];
-                                    const cloudMeta = cloudTab && typeof cloudTab.meta === 'string'
+                                    if (!before || !tabsData[tid] || !cloudTab) continue;
+                                    const cloudMeta = typeof cloudTab.meta === 'string'
                                         ? readSealedNoteMeta(cloudTab.meta)
                                         : null;
                                     const merged = mergeNoteMeta(before, cloudMeta);
@@ -9931,9 +10738,13 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     }
 
                     // Write confirmed — now clear only the snapshotted dirty flags that weren't modified mid-flight
-                    if (wasPollsDirty) isPollsDirty = false;
-                    if (wasTabOrderDirty) isTabOrderDirty = false;
+                    if (wasPollsDirty && JSON.stringify(workspacePolls) === sentPollsJson) isPollsDirty = false;
+                    if (wasTabOrderDirty && JSON.stringify(tabOrder) === sentTabOrderJson) isTabOrderDirty = false;
                     if (pendingTimerMins && timerMinutes === pendingTimerMins) timerMinutes = null;
+                    if (wasNoteBurnDirty && JSON.stringify(noteBurnAt) === sentNoteBurnJson) {
+                        noteBurnDirty = false;
+                        lastSentBurnManifest = { ...noteBurnAt };
+                    }
 
                     sentTabSnapshots.forEach((snap, tid) => {
                         if (snap.deleted) {
@@ -9984,7 +10795,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     });
                     for (const lockTid in lockedTabsNow) lastLockManifest[lockTid] = lockedTabsNow[lockTid];
                     for (const lockTid of lockManifestDeletes) delete lastLockManifest[lockTid];
-                    lastSavedTabsJSON = JSON.stringify(tabsData);
+                    lastSavedTabsJSON = currentTabsJSON;
                     if (dirtyTabIds.size === 0 && !isTabOrderDirty) {
                         tabsContentDirty = false;
                     }
@@ -10001,16 +10812,21 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         const fullyAcknowledged = currentToken === saveToken && revision === saveUiRevision
                             && !pendingSaveAfterCurrent && !debounceTimeout
                             && !tabsContentDirty && !dirtyTabIds.size && !metadataDirtyTabIds.size
-                            && !isTabOrderDirty && !isPollsDirty && !timerMinutes;
-                        if (fullyAcknowledged) cloudSaveCheckpoint = { token: saveToken, revision };
+                            && !isTabOrderDirty && !isPollsDirty && !timerMinutes && !noteBurnDirty;
+                        if (fullyAcknowledged) {
+                            cloudSaveCheckpoint = { token: saveToken, revision };
+                            cloudSaveUncertain = false;
+                        }
                         setSaveStatus(fullyAcknowledged ? 'settled' : 'waiting');
                         if (viewKey) publishViewSnapshot().catch(() => {});
+                        if (Object.keys(noteViews).length) publishNoteViewSnapshots().catch(() => {});
                         if (migratingLegacyWorkspace) {
                             migratingLegacyWorkspace = false;
                             setupRealtimeSync(liveWorkspaceRef());
                         }
                     }
                 } catch(netErr) {
+                    cloudSaveUncertain = true;
                     if (netErr && netErr.code === 'qp/cloud-timeout') {
                         cloudWriteTimedOut = true;
                         setSaveStatus('error');
@@ -10039,6 +10855,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 metadataDirtyTabIds.clear();
                 isPollsDirty = false;
                 isTabOrderDirty = false;
+                noteBurnDirty = false;
+                lastSentBurnManifest = { ...noteBurnAt };
                 lastSavedTabsJSON = currentTabsJSON;
                 tabsContentDirty = false;
                 setSaveStatus('local');
@@ -10046,6 +10864,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         } catch (e) {
             console.error("Error saving workspace:", e);
             hideLoader();
+            cloudSaveUncertain = true;
             setSaveStatus('error');
         } finally {
             isSavingWorkspace = false;
@@ -10068,7 +10887,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     // Heartbeat sync - only save if content is dirty (tracked for clean burn teardown)
     let workspaceHeartbeatInterval = setInterval(() => {
-        if (!document.hidden && !isBurnMode && !isReadOnly && !isDuressUnlocked && (tabsContentDirty || dirtyTabIds.size > 0 || metadataDirtyTabIds.size > 0 || isPollsDirty || isTabOrderDirty)) {
+        if (!document.hidden && !isBurnMode && !isReadOnly && !isDuressUnlocked && (tabsContentDirty || dirtyTabIds.size > 0 || metadataDirtyTabIds.size > 0 || isPollsDirty || isTabOrderDirty || noteBurnDirty)) {
             saveWorkspace();
         }
     }, 30000);
@@ -10344,9 +11163,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             ? currentGlitchOriginal
             : (activeEd === multiPane2Editor && glitchIntervalPane2 ? currentGlitchOriginalPane2 : activeEd.value) || '';
         if (hudChars) hudChars.innerText = text.length;
-        const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+        const words = QPSync.countWords(text);
         if (hudWords) hudWords.innerText = words;
         if (hudRead) hudRead.innerText = Math.max(1, Math.ceil(words / 200));
+        if (outlinePanelOpen) scheduleOutlineRender();
         updateTaskProgress(activeEd);
     }
 
@@ -10689,6 +11509,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 showToast("Sharing is disabled in this mode.", "warning");
                 return;
             }
+            syncShareExpirySelectFromState();
             updateShareLinks();
             if (shareModal) shareModal.classList.remove('hidden');
         });
@@ -11317,7 +12138,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
     }
 
     // --- Universal Modal Backdrop & Escape Dismissal ---
-    const allModals = [infoModal, shareModal, profileModal, mergeModal, cmdPaletteModal, customDialogModal, collaboratorsModal, duressModal, stegModal, wormholeModal, privacyInspectorModal, cardExportModal, voiceMaskModal, burnLinkModal];
+    const allModals = [infoModal, shareModal, profileModal, mergeModal, cmdPaletteModal, customDialogModal, collaboratorsModal, duressModal, stegModal, wormholeModal, privacyInspectorModal, cardExportModal, voiceMaskModal, burnLinkModal, shortcutsModal, noteShareModal];
 
     allModals.forEach(modal => {
         if (!modal) return;
@@ -11330,6 +12151,9 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                 }
                 if (modal === stegModal && typeof closeStegModalClean === 'function') {
                     closeStegModalClean();
+                }
+                if (modal === noteShareModal && typeof closeNoteShareModal === 'function') {
+                    closeNoteShareModal();
                 }
                 if (modal === customDialogModal && customDialogResolve) {
                     customDialogResolve(null);
@@ -11360,6 +12184,19 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
         return true;
     }
 
+    // Match the original text. Lowercasing it first can change UTF-16 offsets.
+    function literalSearchPattern(query) {
+        const escapedQuery = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(escapedQuery, 'giu');
+    }
+
+    function findTextRanges(text, query) {
+        if (!query) return [];
+        return Array.from(text.matchAll(literalSearchPattern(query)), match => ({
+            start: match.index, end: match.index + match[0].length
+        }));
+    }
+
     function executeFind(jumpToNext = true, options = {}) {
         const { resetIndex = false, stealFocus = false } = options;
         if (!findInput || !editor) return;
@@ -11378,17 +12215,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
             return;
         }
 
-        const text = editor.value;
-        currentFindMatches = [];
-        let pos = 0;
-        const lowerQuery = query.toLowerCase();
-        const lowerText = text.toLowerCase();
-
-        while ((pos = lowerText.indexOf(lowerQuery, pos)) !== -1) {
-            currentFindMatches.push({ start: pos, end: pos + query.length });
-            pos += query.length;
-        }
-
+        currentFindMatches = findTextRanges(editor.value, query);
         if (currentFindMatches.length === 0) {
             currentMatchIndex = -1;
             if (findMatchCount) findMatchCount.innerText = "0/0";
@@ -11489,7 +12316,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
 
             let match = currentFindMatches[currentMatchIndex];
             // Guard against stale match ranges if editor was edited while Find bar stayed open
-            if (editor.value.substring(match.start, match.end).toLowerCase() !== query.toLowerCase()) {
+            if (match.end - match.start !== query.length || !literalSearchPattern(query).test(editor.value.slice(match.start, match.end))) {
                 executeFind(true, { resetIndex: true, stealFocus: false });
                 if (currentMatchIndex < 0 || currentMatchIndex >= currentFindMatches.length) return;
                 match = currentFindMatches[currentMatchIndex];
@@ -11517,14 +12344,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                 senderId: myDeviceId
             });
             // Recompute matches and select the first match at or after nextSearchPos
-            currentFindMatches = [];
-            let pos = 0;
-            const lowerQuery = query.toLowerCase();
-            const lowerText = editor.value.toLowerCase();
-            while ((pos = lowerText.indexOf(lowerQuery, pos)) !== -1) {
-                currentFindMatches.push({ start: pos, end: pos + query.length });
-                pos += query.length;
-            }
+            currentFindMatches = findTextRanges(editor.value, query);
             if (currentFindMatches.length === 0) {
                 currentMatchIndex = -1;
                 if (findMatchCount) findMatchCount.innerText = "0/0";
@@ -11544,8 +12364,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
             const query = findInput.value;
             if (!query) return;
             const repl = replaceInput.value;
-            const escapedQuery = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const regex = new RegExp(escapedQuery, 'gi');
+            const regex = literalSearchPattern(query);
             let count = 0;
             const newValue = editor.value.replace(regex, () => {
                 count++;
@@ -12045,7 +12864,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
 
         // Images use the existing image import path, not the backup picker.
         if (!backupOnly && file.type && file.type.startsWith('image/')) {
-            handleImageFile(file);
+            await handleImageFile(file);
             return;
         }
 
@@ -12102,8 +12921,10 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                 content = await file.text();
             }
 
-            if (content.length > 512000) {
-                showToast(`"${filename}" extracted text (${Math.round(content.length / 1024)} KB) exceeds the 512 KB note sync limit.`, 'error', 5000);
+            if (!canRestoreBackup(importToken)) return;
+            const textBytes = new Blob([content]).size;
+            if (textBytes > BACKUP_NOTE_LIMIT) {
+                showToast(`"${filename}" extracted text (${Math.ceil(textBytes / 1000)} KB) exceeds the 512 KB note sync limit.`, 'error', 5000);
                 return;
             }
 
@@ -12115,42 +12936,39 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                 (!activeTab.content || !activeTab.content.trim()) &&
                 (activeTab.name === 'main.txt' || activeTab.name === 'main' || activeTab.name === 'Untitled');
 
-            if (isCurrentTabEmpty) {
-                activeTab.name = makeUniqueTabName(filename, activeTabId);
-                activeTab.content = content;
-                switchTab(activeTabId, true);
-                tabsContentDirty = true;
-                dirtyTabIds.add(activeTabId);
-                isTabOrderDirty = true;
-                broadcastLocalSync({
-                    type: 'tabs_structure',
-                    tabs: tabsData,
-                    tab_order: tabOrder,
-                    senderId: myDeviceId
-                });
-                saveWorkspace();
-                showToast(`Opened "${activeTab.name}" for editing`, 'success');
-            } else {
-                const tid = generateToken();
-                const uniqueName = makeUniqueTabName(filename);
-                tabsData[tid] = { name: uniqueName, content: content, is_encrypted: false, is_secret: false };
-                ensureTabOrder();
-                switchTab(tid, true);
-                tabsContentDirty = true;
-                dirtyTabIds.add(tid);
-                isTabOrderDirty = true;
-                broadcastLocalSync({
-                    type: 'tabs_structure',
-                    tabs: tabsData,
-                    tab_order: tabOrder,
-                    senderId: myDeviceId
-                });
-                saveWorkspace();
-                showToast(`Imported "${uniqueName}" into new tab`, 'success');
+            const tid = isCurrentTabEmpty ? activeTabId : generateToken();
+            const uniqueName = makeUniqueTabName(filename, isCurrentTabEmpty ? tid : null);
+            const imported = { ...(isCurrentTabEmpty ? activeTab : {}), name: uniqueName, content, is_encrypted: false, is_secret: false };
+            const projected = { tabs: { ...tabsData, [tid]: imported }, polls: workspacePolls, dms: globalDms };
+            if (new Blob([JSON.stringify(projected)]).size > MAX_WORKSPACE_BYTES) {
+                showToast('This file would exceed the workspace size limit. Try an empty workspace.', 'error', 6500);
+                return;
             }
+            tabsData[tid] = imported;
+            ensureTabOrder();
+            await switchTab(tid, true);
+            tabsContentDirty = true;
+            dirtyTabIds.add(tid);
+            isTabOrderDirty = true;
+            broadcastLocalSync({ type: 'tabs_structure', tabs: tabsData, tab_order: tabOrder, senderId: myDeviceId });
+            saveWorkspace();
+            showToast('Imported "' + uniqueName + '"', 'success');
         } catch (err) {
             console.error("Document import error:", err);
             showToast(`Could not import "${filename}": ${err.message || 'Unsupported format'}`, 'error', 5000);
+        }
+    }
+
+    async function importFileBatch(files) {
+        const token = currentToken;
+        showLoader();
+        try {
+            for (const file of files) {
+                if (!canRestoreBackup(token)) break;
+                await processAndImportFile(file);
+            }
+        } finally {
+            hideLoader();
         }
     }
 
@@ -12159,12 +12977,8 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
         fileImportInput.addEventListener('change', async (e) => {
             const files = Array.from(e.target.files || []);
             if (files.length === 0) return;
-            showLoader();
-            for (const file of files) {
-                await processAndImportFile(file);
-            }
-            hideLoader();
             fileImportInput.value = '';
+            await importFileBatch(files);
         });
     }
 
@@ -12174,12 +12988,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
         e.preventDefault();
         if (isReadOnly || isBurnMode) return;
         if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-            const files = Array.from(e.dataTransfer.files);
-            showLoader();
-            for (const file of files) {
-                await processAndImportFile(file);
-            }
-            hideLoader();
+            await importFileBatch(Array.from(e.dataTransfer.files));
         }
     });
 
@@ -12715,7 +13524,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
     }
 
     function startScreensaver() {
-        if (screensaverTimeoutMins === 0 || !matrixCanvas || !matrixCtx || isPanicActive || document.hidden) return;
+        if (screensaverTimeoutMins === 0 || !matrixCanvas || !matrixCtx || isPanicActive || document.hidden || reduceMotionEnabled) return;
         if (matrixStopTimer) {
             clearTimeout(matrixStopTimer);
             matrixStopTimer = null;
@@ -12899,7 +13708,12 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
     }
 
     function toggleLaserPointer(forcedState) {
-        isLaserActive = typeof forcedState === 'boolean' ? forcedState : !isLaserActive;
+        const nextLaserState = typeof forcedState === 'boolean' ? forcedState : !isLaserActive;
+        if (nextLaserState && reduceMotionEnabled) {
+            showToast("Laser pointer is off while Reduce Motion is on.", 'info');
+            return;
+        }
+        isLaserActive = nextLaserState;
         const main = document.getElementById('workspace-main');
         if (main) main.classList.toggle('laser-active', isLaserActive);
         if (hudLaserBtn) hudLaserBtn.classList.toggle('active', isLaserActive);
@@ -13176,7 +13990,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
     }
 
     function drawLaserHead(x, y, color, opacity, now) {
-        if (!laserCtx) return;
+        if (!laserCtx || reduceMotionEnabled) return;
         const pulse = (Math.sin(now / 140) + 1) * 0.5; // 0 to 1
         const pulseR = 7 + (pulse * 3.5);
 
@@ -13438,7 +14252,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                 appendConsoleEntry('info', `Rendering ${tab.name} in isolated sandbox...`);
                 bootSandboxFrame(sandboxIframe).then((ready) => {
                     if (seq !== sandboxRunSeq) return;
-                    if (!ready) { appendConsoleEntry('error', 'Sandbox failed to start.'); return; }
+                    if (!ready) { appendConsoleEntry('error', 'Sandbox unavailable. Check your connection and run again.'); return; }
                     try { sandboxIframe.contentWindow.postMessage({ qpType: 'html', html: docHtml }, '*'); } catch (e) {}
                     appendConsoleEntry('info', `Rendered ${tab.name} in isolated sandbox.`);
                 });
@@ -13457,7 +14271,12 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
         activeJsSandboxFrame = frame;
 
         bootSandboxFrame(frame).then((ready) => {
-            if (!ready || activeJsSandboxFrame !== frame) return;
+            if (activeJsSandboxFrame !== frame) return;
+            if (!ready) {
+                appendConsoleEntry('error', 'Sandbox unavailable. Check your connection and run again.');
+                teardownCodeSandboxes();
+                return;
+            }
             try { frame.contentWindow.postMessage({ qpType: 'js', code: String(code) }, '*'); } catch (e) {}
             clearTimeout(activeJsSandboxTimer);
             activeJsSandboxTimer = setTimeout(() => {
@@ -15046,6 +15865,8 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
 
     const commands = [
         { name: "All Notes Grid (Notes Home)", shortcut: isMacPlatform ? "⌥G" : "Alt+G", action: () => setNotesHome(true) },
+        { name: "⌨️ Keyboard Shortcuts Cheat Sheet", shortcut: "?", action: () => openShortcutsModal() },
+        { name: "📑 Toggle Headings Outline", shortcut: isMacPlatform ? "⌥U" : "Alt+U", action: () => toggleOutlinePanel() },
         { name: "Share Links & QR Code", shortcut: "Share", hideInRestricted: true, action: () => shareBtn && shareBtn.click() },
         { name: "User Profile Settings", shortcut: "User", action: () => profilePillBtn && profilePillBtn.click() },
         { name: "Upload Profile Avatar Photo", shortcut: "Photo", action: () => { if (profilePillBtn) profilePillBtn.click(); if (profileAvatarFileInput) profileAvatarFileInput.click(); } },
@@ -15221,6 +16042,17 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
 
         const activeEl = document.activeElement;
         const isModalInput = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') && activeEl !== editor && activeEl !== multiPane2Editor;
+
+        // Shortcuts cheat sheet: ? outside text fields, selects and open modals.
+        const isFieldTarget = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT' || activeEl.isContentEditable);
+        const isQuestionMark = e.key === '?' || (e.key === '/' && e.shiftKey);
+        if (isQuestionMark && !e.ctrlKey && !e.metaKey && !e.altKey && !isFieldTarget && !isAnyModalOpen()) {
+            e.preventDefault();
+            e.stopPropagation();
+            closeAllDropdowns();
+            openShortcutsModal();
+            return;
+        }
 
         // 1. Layered Escape Key Handler (dismisses only the topmost layer; double-Escape triggers Panic only when clear)
         if (isKeyMatch(e, 'Escape', 'Escape', null, 27)) {
@@ -15478,6 +16310,16 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
             return;
         }
 
+        // 10b. Headings Outline: Alt+U / Option+U
+        const isU = isKeyMatch(e, 'KeyU', 'u', null, 85);
+        if ((isPureAlt || isMacCmdOpt) && !e.shiftKey && isU) {
+            e.preventDefault();
+            e.stopPropagation();
+            closeAllDropdowns();
+            toggleOutlinePanel();
+            return;
+        }
+
         // 11. Focus Dimming Mode: Alt+H / Option+H
         const isH = isKeyMatch(e, 'KeyH', 'h', '˙', 72);
         if ((isPureAlt || isMacCmdOpt) && !e.shiftKey && isH) {
@@ -15607,6 +16449,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
             // checkLockedTabUI() show the vault screen now, rather than waiting
             // for the next reload/tab switch; the encrypted blob is the only
             // copy of the note retained in memory.
+            if (noteViews[activeTabId]) removeNoteViewLink(activeTabId, { clearDoc: true, silent: true }).catch(() => {});
             tab.is_secret = true;
             tab.encrypted_blob = encryptedBlob;
             tab.lock_epoch = Date.now();
@@ -15836,44 +16679,30 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
     let hudSaveStatus = null;
     let hudSaveText = null;
 
-    function setSaveStatus(status) {
-        if (!hudSaveStatus || !hudSaveText) return;
+    // Save status rules live in sync-engine.js (QPSync.evaluateSaveStatus).
+    function deriveSaveStatus(status) {
+        return QPSync.evaluateSaveStatus({
+            status: status,
+            isReadOnly: isReadOnly,
+            isBurnMode: isBurnMode,
+            isDuressUnlocked: isDuressUnlocked,
+            currentToken: currentToken,
+            revision: saveUiRevision,
+            localCheckpoint: localSaveCheckpoint,
+            cloudCheckpoint: cloudSaveCheckpoint,
+            online: navigator.onLine
+        });
+    }
 
-        const isCurrent = checkpoint => checkpoint && checkpoint.token === currentToken
-            && checkpoint.revision === saveUiRevision;
-        const savedHere = isCurrent(localSaveCheckpoint) && localSaveCheckpoint.ok;
-        const localFailed = isCurrent(localSaveCheckpoint) && !localSaveCheckpoint.ok;
-        const synced = isCurrent(cloudSaveCheckpoint);
-        let state, tone, label, detail;
-        if (isReadOnly || status === 'readonly') {
-            [state, tone, label, detail] = ['readonly', 'saved', 'Read-only', 'This link cannot save changes.'];
-        } else if (isBurnMode || isDuressUnlocked || status === 'stopped') {
-            [state, tone, label, detail] = ['stopped', 'error', 'Saving off', 'Saving is not active for this view.'];
-        } else if (status === 'settled' && synced) {
-            [state, tone, label, detail] = ['synced', 'saved', 'Synced', 'The cloud confirmed the latest changes.'];
-            if (!savedHere && localFailed) detail += ' This device could not keep an offline copy.';
-        } else if (localFailed && status !== 'editing') {
-            [state, tone, label, detail] = ['not-saved', 'error', 'Not saved on device', 'This browser could not store an encrypted copy. Keep this page open.'];
-        } else if (status === 'quota') {
-            [state, tone, label, detail] = ['quota', 'quota', savedHere ? 'Saved on this device' : 'Sync paused', 'Cloud write quota reached.'];
-        } else if (status === 'waiting' || status === 'error') {
-            [state, tone, label, detail] = ['waiting', status === 'error' ? 'error' : 'saving', 'Waiting to sync',
-                savedHere ? 'An encrypted note copy is saved on this device; cloud sync is not confirmed.'
-                    : 'Cloud sync and local saving have not yet been confirmed.'];
-            if (!navigator.onLine) detail += ' You’re offline.';
-        } else if (savedHere && status !== 'editing') {
-            [state, tone, label, detail] = ['local', 'saved', 'Saved on this device', 'An encrypted note copy is stored in this browser.'];
-        } else {
-            [state, tone, label, detail] = ['editing', 'saving', 'Saving…', 'Checking whether the latest changes can be saved.'];
-        }
-        if (status === 'settled' && !savedHere && !localFailed && !synced) {
-            [state, tone, label, detail] = ['unconfirmed', 'quota', 'Save not confirmed', 'No save has been confirmed in this session.'];
-        }
+    function setSaveStatus(status) {
+        const result = deriveSaveStatus(status);
+        refreshNotesHomeCardStatus(result.state);
+        if (!hudSaveStatus || !hudSaveText) return;
         hudSaveStatus.classList.remove('saving', 'saved', 'quota', 'error');
-        hudSaveStatus.classList.add(tone);
-        hudSaveStatus.dataset.saveStatus = state;
-        if (hudSaveText.textContent !== label) hudSaveText.textContent = label;
-        hudSaveStatus.title = detail;
+        hudSaveStatus.classList.add(result.tone);
+        hudSaveStatus.dataset.saveStatus = result.state;
+        if (hudSaveText.textContent !== result.label) hudSaveText.textContent = result.label;
+        hudSaveStatus.title = result.detail;
     }
 
     // 2. Floating Medium/Notion-Style Text Formatting Mini-Bar & Highlighting
@@ -17466,8 +18295,13 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
     const shareEditGroup = document.getElementById('share-edit-group');
 
     let shareLinkSeq = 0;
-    async function updateShareLinks() {
-        const seq = ++shareLinkSeq;
+    function invalidateViewLink() {
+        ++shareLinkSeq;
+        if (shareViewLink) {
+            shareViewLink.value = '';
+            shareViewLink.placeholder = 'Preparing read-only link...';
+        }
+        if (copyViewLink) copyViewLink.disabled = true;
         // Hide the previous QR before the first await. While PBKDF2 runs, the
         // old full-edit QR must not stay scannable after protection is enabled.
         if (sharePassCheckbox && sharePassCheckbox.checked && shareQrImg) {
@@ -17479,15 +18313,57 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
             if (pendingCaption) pendingCaption.textContent = 'Encrypting Protected QR Code...';
             if (pendingHint) pendingHint.textContent = 'The previous QR code is hidden until the protected link is ready.';
         }
+    }
+
+    async function updateShareLinks() {
+        invalidateViewLink();
+        const seq = shareLinkSeq;
         const appBase = getAppBaseUrl();
         let baseToken = currentToken;
         if (urlKey) baseToken += '_' + urlKey;
         const fullEditUrl = `${appBase}#${baseToken}`;
         // The view link carries the snapshot key, never the edit key. Its
         // document id is derived from the view key, so the bare id is not used.
-        const viewKeyForLink = isReadOnly ? (urlKey || '') : (viewKey || await ensureViewKey());
-        if (!isReadOnly && viewKeyForLink) await publishViewSnapshot();
+        if (shareEditLink) shareEditLink.value = isReadOnly ? '' : fullEditUrl;
+        if (shareEditGroup) shareEditGroup.classList.toggle('hidden', isReadOnly);
+        if (!isReadOnly && !sharePassCheckbox?.checked) renderShareQr(fullEditUrl, '');
+
+        let viewKeyForLink = isReadOnly ? urlKey : '';
+        let viewLinkExpired = false;
+        if (!isReadOnly && navigator.onLine) {
+            try {
+                viewKeyForLink = viewKey || await awaitCloudWrite(ensureViewKey(), CLOUD_WRITE_TIMEOUT_MS);
+                if (seq !== shareLinkSeq) return;
+                if (viewKeyForLink) {
+                    const expiredNow = !!(viewExpiresAt && viewExpiresAt <= Date.now());
+                    if (!await awaitCloudWrite(publishViewSnapshot(), CLOUD_WRITE_TIMEOUT_MS)) {
+                        viewKeyForLink = '';
+                    } else if (expiredNow) {
+                        // The snapshot is cleared, so do not offer a dead URL.
+                        viewKeyForLink = '';
+                        viewLinkExpired = true;
+                    }
+                }
+            } catch (e) { viewKeyForLink = ''; }
+        }
         if (seq !== shareLinkSeq) return;
+        if (!viewKeyForLink) {
+            if (shareViewLink) {
+                shareViewLink.placeholder = viewLinkExpired
+                    ? 'This view link has expired. Pick a new expiry or revoke and create a new link.'
+                    : 'View unavailable. Reconnect and reopen Share.';
+            }
+            if (isReadOnly || sharePassCheckbox?.checked) {
+                if (shareQrImg) shareQrImg.style.display = 'none';
+                const caption = document.getElementById('share-qr-caption');
+                const hint = document.getElementById('share-qr-hint');
+                if (caption) caption.textContent = viewLinkExpired ? 'Read-only QR expired' : 'Read-only QR unavailable';
+                if (hint) hint.textContent = viewLinkExpired
+                    ? 'Pick a new expiry or revoke and create a new link.'
+                    : 'Reconnect and reopen Share to try again.';
+            }
+            return;
+        }
         const viewDocId = isReadOnly
             ? currentToken
             : deriveViewDocId(currentToken, viewKeyForLink);
@@ -17495,13 +18371,9 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
             ? `${appBase}?view=${encodeURIComponent(viewDocId)}#${encodeURIComponent(viewKeyForLink)}`
             : '';
 
-        if (shareEditGroup) {
-            shareEditGroup.classList.toggle('hidden', isReadOnly);
-        }
-
         if (sharePassCheckbox && sharePassCheckbox.checked) {
             const pass = sharePassInput ? sharePassInput.value.trim() : '';
-            const keyToProtect = viewKeyForLink || urlKey || vaultPassword || '';
+            const keyToProtect = viewKeyForLink;
             if (!pass || !keyToProtect || !QP || !viewDocId) {
                 // Fail closed: never silently emit an unprotected Read-Only link.
                 fullViewUrl = '';
@@ -17533,8 +18405,12 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
 
         if (seq !== shareLinkSeq) return;
 
-        if (shareEditLink) shareEditLink.value = isReadOnly ? '' : fullEditUrl;
         if (shareViewLink) shareViewLink.value = fullViewUrl;
+        if (copyViewLink) copyViewLink.disabled = !fullViewUrl;
+        if (isReadOnly || sharePassCheckbox?.checked) renderShareQr(fullEditUrl, fullViewUrl);
+    }
+
+    function renderShareQr(fullEditUrl, fullViewUrl) {
 
         if (shareQrImg) {
             const passProtected = !!(sharePassCheckbox && sharePassCheckbox.checked);
@@ -17547,7 +18423,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
             if (qrDataUrl) {
                 shareQrImg.src = qrDataUrl;
                 shareQrImg.alt = (isReadOnly || passProtected)
-                    ? 'Passcode-protected read-only workspace QR Code'
+                    ? (passProtected ? 'Passcode-protected read-only workspace QR Code' : 'Read-only workspace QR Code')
                     : 'Offline Full-Access Workspace QR Code';
                 shareQrImg.style.display = '';
                 if (qrCaption) qrCaption.textContent = passProtected ? 'Protected Read-Only QR Code' : (isReadOnly ? 'Read-Only QR Code' : 'Mobile QR Code (Full Edit Access)');
@@ -17564,6 +18440,86 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                     : 'Enter a passcode or shorten the URL, then try again.';
             }
         }
+    }
+
+    function initComfortAndShareControls() {
+        if (closeShortcuts && shortcutsModal) {
+            closeShortcuts.addEventListener('click', () => shortcutsModal.classList.add('hidden'));
+        }
+        if (shortcutsBtn) {
+            shortcutsBtn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                closeAllDropdowns();
+                openShortcutsModal();
+            });
+        }
+        if (outlineToggleBtn) {
+            outlineToggleBtn.setAttribute('aria-expanded', 'false');
+            outlineToggleBtn.addEventListener('click', () => {
+                toggleOutlinePanel();
+                closeAllDropdowns();
+            });
+        }
+        if (outlineClose) outlineClose.addEventListener('click', () => setOutlinePanel(false));
+        if (shareViewExpiry) {
+            shareViewExpiry.addEventListener('change', () => {
+                if (shareViewExpiry.value === 'custom') return;
+                viewLinkGeneration += 1;
+                viewExpiresAt = expiryMsFromSelect(shareViewExpiry.value);
+                viewExpiryLocalPending = true;
+                lastPublishedViewExpiresAt = undefined;
+                syncShareExpirySelectFromState();
+                updateShareLinks();
+            });
+        }
+        if (shareRevokeBtn) {
+            shareRevokeBtn.addEventListener('click', async () => {
+                if (shareRevokeBtn.disabled) return;
+                shareRevokeBtn.disabled = true;
+                const ok = await revokeWorkspaceViewLink();
+                if (!ok) {
+                    showToast('Could not revoke the view link. Reconnect and try again.', 'error');
+                    syncShareExpirySelectFromState();
+                    return;
+                }
+                await updateShareLinks();
+            });
+        }
+        if (closeNoteShare) closeNoteShare.addEventListener('click', closeNoteShareModal);
+        if (copyNoteLink) {
+            copyNoteLink.addEventListener('click', () => {
+                if (shareNoteLink && shareNoteLink.value) copyToClipboard(shareNoteLink.value, 'Note view link copied!');
+            });
+        }
+        if (shareNoteExpiry) {
+            shareNoteExpiry.addEventListener('change', async () => {
+                if (shareNoteExpiry.value === 'custom') return;
+                noteViewExpiresAt = expiryMsFromSelect(shareNoteExpiry.value);
+                const tid = noteShareModalTid;
+                if (tid && noteViews[tid]) await createOrUpdateNoteViewLink(tid);
+                else renderNoteShareModal();
+            });
+        }
+        if (shareNoteCreate) {
+            shareNoteCreate.addEventListener('click', async () => {
+                const tid = noteShareModalTid;
+                if (!tid) return;
+                shareNoteCreate.disabled = true;
+                await createOrUpdateNoteViewLink(tid);
+                renderNoteShareModal();
+            });
+        }
+        if (shareNoteRevoke) {
+            shareNoteRevoke.addEventListener('click', async () => {
+                const tid = noteShareModalTid;
+                if (!tid || !noteViews[tid]) return;
+                shareNoteRevoke.disabled = true;
+                await removeNoteViewLink(tid);
+                renderNoteShareModal();
+            });
+        }
+        startNoteBurnTicker();
     }
 
     function initSharePassProtection() {
@@ -17585,6 +18541,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
             // PBKDF2 is deliberately expensive, so debounce while the passcode is being typed.
             let sharePassDebounce = null;
             sharePassInput.addEventListener('input', () => {
+                invalidateViewLink();
                 clearTimeout(sharePassDebounce);
                 sharePassDebounce = setTimeout(updateShareLinks, 350);
             });

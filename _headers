@@ -25,6 +25,9 @@
 /qp-crypto.js
   Cache-Control: no-cache, no-store, must-revalidate
 
+/sync-engine.js
+  Cache-Control: no-cache, no-store, must-revalidate
+
 /boot-vendor.js
   Cache-Control: no-cache, no-store, must-revalidate
 

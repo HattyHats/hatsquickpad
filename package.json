@@ -3,7 +3,9 @@
   "version": "5.0.0",
   "private": true,
   "scripts": {
-    "test": "npm run test:merge && npm run test:clients && npm run test:extra && npm run test:lock",
+    "test:local": "node tests/sync-engine.mjs && node tests/merge-regression.mjs && node tests/local-browser.cjs",
+    "test": "npm run test:engine && npm run test:merge && npm run test:clients && npm run test:extra && npm run test:lock",
+    "test:engine": "node tests/sync-engine.mjs",
     "test:merge": "node tests/merge-regression.mjs",
     "test:clients": "node tests/two-clients.mjs",
     "test:extra": "node tests/two-clients-extra.mjs",

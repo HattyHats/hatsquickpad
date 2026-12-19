@@ -28,7 +28,7 @@
     <link rel="stylesheet" href="vendor/fonts.css">
     <link rel="stylesheet" href="vendor/katex/katex.min.css">
     <link rel="stylesheet" href="vendor/atom-one-dark.min.css">
-    <link rel="stylesheet" href="style.css?v=130">
+    <link rel="stylesheet" href="style.css?v=131">
 
     <!-- Every library is served from this origin; boot-vendor.js pins each one
          with subresource integrity over http(s) and loads them in order. -->
@@ -174,6 +174,10 @@
                         <span>◫ 2 Notes Side-by-Side</span>
                         <kbd>Alt+2</kbd>
                     </button>
+                    <button id="outline-toggle-btn" class="menu-action-btn">
+                        <span>📑 Headings Outline</span>
+                        <kbd>Alt+U</kbd>
+                    </button>
                     <button id="zen-btn" class="menu-action-btn">
                         <span>🧘 Zen Mode</span>
                         <kbd>Alt+Z</kbd>
@@ -230,6 +234,8 @@
                         <div class="theme-btn" style="background:#b026ff" data-theme="theme-purple" title="Neon Purple" role="button" tabindex="0"></div>
                         <div class="theme-btn" style="background:#ffb000" data-theme="theme-amber" title="Amber Gold" role="button" tabindex="0"></div>
                         <div class="theme-btn" style="background:#3b82f6" data-theme="theme-blue" title="Electric Blue" role="button" tabindex="0"></div>
+                        <div class="theme-btn theme-btn-light" data-theme="theme-light" title="Light" role="button" tabindex="0"></div>
+                        <div class="theme-btn theme-btn-contrast" data-theme="theme-contrast" title="High Contrast" role="button" tabindex="0"></div>
                     </div>
                     <div class="menu-label">Custom Background</div>
                     <div class="menu-row" style="margin-bottom: 5px; padding: 0 4px; gap: 6px;">
@@ -256,7 +262,12 @@
                         <span>Cipher Glitch Decrypt</span>
                         <input type="checkbox" id="glitch-toggle" checked style="cursor:pointer; accent-color:var(--primary-color);">
                     </label>
+                    <label for="reduce-motion-toggle" class="menu-label" style="display:flex; justify-content:space-between; align-items:center; margin-top:6px; cursor:pointer;">
+                        <span>Reduce Motion &amp; Comfort</span>
+                        <input type="checkbox" id="reduce-motion-toggle" style="cursor:pointer; accent-color:var(--primary-color);">
+                    </label>
                     <div class="menu-divider"></div>
+                    <button id="shortcuts-btn" class="menu-action-btn"><span>⌨️ Keyboard Shortcuts</span><kbd>?</kbd></button>
                     <button id="example-guide-btn" class="menu-action-btn" style="color:var(--primary-color);">📖 View Example Guide</button>
                     <button id="name-btn" class="menu-action-btn">👤 Edit Profile</button>
                     <button id="info-btn" class="menu-action-btn">ℹ️ About QuickPad</button>
@@ -315,6 +326,15 @@
             </div>
         </div>
         <textarea id="editor" aria-label="Note editor" placeholder="Start typing a note. Choose Share to invite someone, or type / for commands." autofocus></textarea>
+
+        <!-- Markdown headings outline (Alt+U) -->
+        <aside id="outline-panel" class="outline-panel hidden" aria-label="Markdown outline">
+            <div class="outline-head">
+                <span>📑 Outline</span>
+                <button type="button" id="outline-close" class="outline-close" aria-label="Close outline">✕</button>
+            </div>
+            <div id="outline-list" class="outline-list"></div>
+        </aside>
         
         <!-- Floating Medium/Notion-Style Text Formatting Toolbar -->
         <div id="floating-format-bar" class="floating-format-bar hidden">
@@ -856,7 +876,7 @@
         <div class="modal-content modal-standard">
             <span id="close-share" class="close-btn" role="button" tabindex="0" aria-label="Close">&times;</span>
             <h2 class="neon-text modal-title">Share Workspace</h2>
-            <p class="modal-subtitle">Collaborate live in real-time. View links open a read-only page, but they are a convenience, not a write lock.</p>
+            <p class="modal-subtitle">Collaborate live in real-time. View links carry a separate read-only key and show a sealed snapshot; they cannot change your notes.</p>
             
             <div class="form-group" id="share-edit-group">
                 <label for="share-edit-link">✏️ Full Collaboration Link (Read & Write)</label>
@@ -872,7 +892,19 @@
                     <input type="text" id="share-view-link" readonly class="share-url-input readonly-accent">
                     <button type="button" id="copy-view-link" class="btn primary-action" title="Copy View Link">📋 Copy</button>
                 </div>
-                <span class="input-hint" style="margin-top:5px; display:block; font-size:0.75rem; color:#ffb000;">⚠️ This link contains the workspace key. A technical reader can turn it into an edit link. Share it only with people you trust with edit access.</span>
+                <span class="input-hint" style="margin-top:5px; display:block; font-size:0.75rem; color:#ffb000;">⚠️ This link uses its own view key, never the edit key. Anyone with this link can read the shared snapshot, but cannot change your notes. Turn on a passcode below to restrict access.</span>
+                <div class="share-expiry-row">
+                    <label for="share-view-expiry">Link expiry</label>
+                    <select id="share-view-expiry" class="share-expiry-select">
+                        <option value="0">Never expires</option>
+                        <option value="3600">1 hour</option>
+                        <option value="86400">24 hours</option>
+                        <option value="604800">7 days</option>
+                        <option value="2592000">30 days</option>
+                    </select>
+                    <button type="button" id="share-revoke-btn" class="btn share-revoke-btn" title="Clear the current view link and create a new key">Revoke &amp; New Link</button>
+                </div>
+                <span class="input-hint share-expiry-hint" id="share-expiry-hint">Set an expiry to limit how long this view link works. Revoking clears the current snapshot for everyone and makes a fresh link.</span>
             </div>
 
             <!-- Optional Password Protection for Read-Only Link -->
@@ -1342,6 +1374,79 @@
         <button type="button" id="panic-exit-btn" class="panic-exit-btn" title="Click or press Alt+P to return">Saved to Drive • All changes saved</button>
     </div>
 
+    <!-- Keyboard shortcuts cheat sheet (?) -->
+    <div id="shortcuts-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+        <div class="modal-content modal-standard shortcuts-content">
+            <span id="close-shortcuts" class="close-btn" role="button" tabindex="0" aria-label="Close">&times;</span>
+            <h2 class="neon-text modal-title">Keyboard Shortcuts</h2>
+            <p class="modal-subtitle">Press <kbd>?</kbd> outside a text field to open this list. <kbd>Esc</kbd> closes it.</p>
+            <div class="shortcuts-grid">
+                <div class="shortcut-group">
+                    <h3>Notes &amp; navigation</h3>
+                    <div class="shortcut-row"><span>All notes home</span><kbd>Alt+G</kbd></div>
+                    <div class="shortcut-row"><span>New note</span><kbd>Alt+N</kbd></div>
+                    <div class="shortcut-row"><span>Command palette</span><kbd>Ctrl+K</kbd></div>
+                    <div class="shortcut-row"><span>This shortcut list</span><kbd>?</kbd></div>
+                    <div class="shortcut-row"><span>Headings outline</span><kbd>Alt+U</kbd></div>
+                    <div class="shortcut-row"><span>Panic camouflage</span><kbd>Alt+P</kbd></div>
+                </div>
+                <div class="shortcut-group">
+                    <h3>View &amp; comfort</h3>
+                    <div class="shortcut-row"><span>Markdown preview</span><kbd>Alt+M</kbd></div>
+                    <div class="shortcut-row"><span>Split view</span><kbd>Alt+S</kbd></div>
+                    <div class="shortcut-row"><span>2 notes side-by-side</span><kbd>Alt+2</kbd></div>
+                    <div class="shortcut-row"><span>Single note view</span><kbd>Alt+1</kbd></div>
+                    <div class="shortcut-row"><span>Zen mode</span><kbd>Alt+Z</kbd></div>
+                    <div class="shortcut-row"><span>Typewriter scroll</span><kbd>Alt+T</kbd></div>
+                    <div class="shortcut-row"><span>Focus dimming</span><kbd>Alt+H</kbd></div>
+                    <div class="shortcut-row"><span>Presenter spotlight</span><kbd>Alt+O</kbd></div>
+                    <div class="shortcut-row"><span>Laser pointer</span><kbd>Alt+L</kbd></div>
+                </div>
+                <div class="shortcut-group">
+                    <h3>Editing &amp; files</h3>
+                    <div class="shortcut-row"><span>Find &amp; replace</span><kbd>Ctrl+F</kbd></div>
+                    <div class="shortcut-row"><span>Save now</span><kbd>Ctrl+S</kbd></div>
+                    <div class="shortcut-row"><span>Run code sandbox</span><kbd>Ctrl+Enter</kbd></div>
+                    <div class="shortcut-row"><span>Indent selected lines</span><kbd>Tab</kbd></div>
+                    <div class="shortcut-row"><span>Unindent selected lines</span><kbd>Shift+Tab</kbd></div>
+                    <div class="shortcut-row"><span>Close menu, modal or overlay</span><kbd>Esc</kbd></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Single-note read-only link modal -->
+    <div id="note-share-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Share note as read-only link">
+        <div class="modal-content modal-standard">
+            <span id="close-note-share" class="close-btn" role="button" tabindex="0" aria-label="Close">&times;</span>
+            <h2 class="neon-text modal-title" id="note-share-title">Share Note</h2>
+            <p class="modal-subtitle">A single-note view link carries its own read-only key. Readers can open this note only and cannot change your workspace.</p>
+            <div class="form-group">
+                <label for="share-note-link">👁️ Read-only link for this note</label>
+                <div class="copy-input-row">
+                    <input type="text" id="share-note-link" readonly class="share-url-input readonly-accent" placeholder="No link yet. Create one below.">
+                    <button type="button" id="copy-note-link" class="btn primary-action" disabled>📋 Copy</button>
+                </div>
+                <span id="share-note-status" class="input-hint share-note-status">No active link for this note.</span>
+            </div>
+            <div class="share-expiry-row">
+                <label for="share-note-expiry">Link expiry</label>
+                <select id="share-note-expiry" class="share-expiry-select">
+                    <option value="0">Never expires</option>
+                    <option value="3600">1 hour</option>
+                    <option value="86400">24 hours</option>
+                    <option value="604800">7 days</option>
+                    <option value="2592000">30 days</option>
+                </select>
+            </div>
+            <div class="share-note-actions">
+                <button type="button" id="share-note-create" class="btn primary-action">🔗 Create link</button>
+                <button type="button" id="share-note-revoke" class="btn" disabled>Revoke link</button>
+            </div>
+            <span class="input-hint" style="margin-top:8px; display:block; font-size:0.75rem; color:#ffb000;">Locked or secret notes cannot be shared as a view link. Revoking clears the shared snapshot immediately.</span>
+        </div>
+    </div>
+
     <!-- Note options: pin, color and labels for one note. Every value is
          sealed with the workspace key before sync. -->
     <div id="note-meta-popover" class="note-meta-popover hidden" role="dialog" aria-label="Note options">
@@ -1358,6 +1463,9 @@
             <input id="nmp-label-input" type="text" maxlength="24" placeholder="New label" autocomplete="off" aria-label="New label">
             <button id="nmp-label-add" type="button">Add</button>
         </div>
+        <div class="nmp-divider"></div>
+        <button id="nmp-share" class="nmp-row" type="button"><span>🔗</span><span>Share view link</span></button>
+        <button id="nmp-burn" class="nmp-row" type="button"><span>🔥</span><span id="nmp-burn-text">Set burn timer</span></button>
         <div class="nmp-divider"></div>
         <button id="nmp-rename" class="nmp-row" type="button"><span>✏️</span><span>Rename note</span></button>
         <button id="nmp-lock" class="nmp-row" type="button"><span>🔒</span><span>Lock note</span></button>

@@ -91,6 +91,15 @@
       ]
     },
     {
+      "source": "/sync-engine.js",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        }
+      ]
+    },
+    {
       "source": "/boot-vendor.js",
       "headers": [
         {

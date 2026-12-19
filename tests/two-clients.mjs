@@ -105,8 +105,10 @@ async function openWorkspace(browser, baseUrl, token) {
 }
 
 async function deleteWorkspace(token) {
-    // The live document uses a one-way id. The bare id may hold a snapshot.
-    const ids = [...new Set([liveDocIdForToken(token), String(token).split('_')[0]])];
+    // The live document uses a one-way id. The bare id is legacy read-only:
+    // the deployed rules deny deleting it (403), which is not a cleanup failure.
+    const liveId = liveDocIdForToken(token);
+    const ids = [...new Set([liveId, String(token).split('_')[0]])];
     let allDeleted = true;
     for (const workspaceId of ids) {
         const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT}/databases/(default)/documents/workspaces/${encodeURIComponent(workspaceId)}`;
@@ -114,7 +116,8 @@ async function deleteWorkspace(token) {
         for (let attempt = 0; attempt < 4; attempt++) {
             try {
                 const response = await fetch(url, { method: 'DELETE' });
-                if (response.ok || response.status === 404) { deleted = true; break; }
+                if (response.ok || response.status === 404 ||
+                    (workspaceId !== liveId && response.status === 403)) { deleted = true; break; }
             } catch {}
             await sleep(500);
         }

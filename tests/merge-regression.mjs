@@ -1,35 +1,17 @@
-// Regression test for the note body merge in app.js.
+// Regression test for the note body merge in sync-engine.js.
 //
 // Run with: node tests/merge-regression.mjs
 //
-// The sync code lives inside the browser bundle. This test extracts the same
-// functions the app calls and checks the failures that made a note repeat
-// itself:
+// The merge functions are loaded from the same module the app uses and check
+// the failures that made a note repeat itself:
 //   1. repeated cloud snapshots must not grow the note;
 //   2. a collaborator's insertion must not be dropped.
 
-import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 
-const appSource = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-const fpStart = appSource.indexOf('function contentFingerprint');
-const fpEnd = appSource.indexOf('function rememberSentBody');
-const mergeStart = appSource.indexOf('function computeChange');
-const mergeEnd = appSource.indexOf('// --- Unified Zero-Trace Burn Teardown ---');
-assert.ok(fpStart > 0 && fpEnd > fpStart, 'app.js must contain contentFingerprint');
-assert.ok(mergeStart > 0 && mergeEnd > mergeStart, 'app.js must contain the merge functions');
-
-const factory = new Function(`
-${appSource.slice(fpStart, fpEnd)}
-${appSource.slice(mergeStart, mergeEnd)}
-    return {
-        contentFingerprint,
-        isStaleSelfEchoBody,
-        shouldDelayPendingBody,
-        computeChange,
-        mergeConcurrentEdits,
-        mergeRemoteSnapshot
-    };`);
+const require = createRequire(import.meta.url);
+const QPSync = require('../sync-engine.js');
 const {
     contentFingerprint,
     isStaleSelfEchoBody,
@@ -37,7 +19,8 @@ const {
     computeChange,
     mergeConcurrentEdits,
     mergeRemoteSnapshot
-} = factory();
+} = QPSync;
+assert.equal(typeof mergeRemoteSnapshot, 'function', 'sync-engine.js must export mergeRemoteSnapshot');
 
 let checks = 0;
 function check(name, fn) {

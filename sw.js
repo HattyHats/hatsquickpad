@@ -1,4 +1,4 @@
-const CACHE_NAME = 'quickpad-v165';
+const CACHE_NAME = 'quickpad-v168';
 const LEGACY_QUICKPAD_CACHE = /^quickpad-v[0-9]+$/;
 const ASSETS = [
   './',
@@ -6,6 +6,7 @@ const ASSETS = [
   './style.css',
   './app.js',
   './qp-crypto.js',
+  './sync-engine.js',
   './boot-vendor.js',
   './boot-splash.js',
   './boot-sw.js',
@@ -27,8 +28,12 @@ const ASSETS = [
   './icon-512.png',
   './manifest.json'
 ];
-// Mermaid, Mammoth and PDF.js are loaded on demand and cached by the runtime
-// fetch handler the first time they are actually needed.
+// Fetch these after the shell is usable. They still execute only on demand.
+const OPTIONAL_ASSETS = [
+  './vendor/mermaid.min.js',
+  './vendor/mammoth.browser.min.js',
+  './vendor/pdf.min.js'
+];
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -47,7 +52,10 @@ self.addEventListener('activate', (event) => {
           }
         })
       );
-    }).then(() => self.clients.claim())
+    }).then(() => self.clients.claim()).then(async () => {
+      const cache = await caches.open(CACHE_NAME);
+      await Promise.allSettled(OPTIONAL_ASSETS.map(path => cache.add(path)));
+    })
   );
 });
 
@@ -62,21 +70,23 @@ self.addEventListener('fetch', (event) => {
     parsedUrl.searchParams.has('view') ||
     parsedUrl.searchParams.has('burn') ||
     parsedUrl.searchParams.has('pad') ||
-    parsedUrl.searchParams.has('protected')
+    parsedUrl.searchParams.has('protected') ||
+    parsedUrl.searchParams.has('pin')
   );
 
   // Normalize same-origin versioned static assets (?v=...) so they share one cache entry
   const cacheKeyUrl = parsedUrl.origin + parsedUrl.pathname;
   const scopedIndex = new URL('./index.html', self.registration.scope).href;
 
-  event.respondWith(
+  let cacheWrite;
+  const result =
     fetch(event.request)
       .then((response) => {
         if (response && response.status === 200 && !hasSensitiveQuery && response.type === 'basic') {
           const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(cacheKeyUrl, clone).catch(() => {});
-          }).catch(() => {});
+          cacheWrite = caches.open(CACHE_NAME)
+            .then(cache => cache.put(cacheKeyUrl, clone))
+            .catch(() => {});
         }
         return response;
       })
@@ -92,6 +102,7 @@ self.addEventListener('fetch', (event) => {
           if (shell) return shell;
         }
         return new Response('', { status: 503, statusText: 'Offline' });
-      })
-  );
+      });
+  event.respondWith(result);
+  event.waitUntil(result.then(() => cacheWrite));
 });

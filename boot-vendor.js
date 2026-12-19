@@ -3,10 +3,10 @@
  * All libraries are served from this origin and pinned with subresource
  * integrity. Chromium refuses an integrity check on file:// (the response is
  * not CORS-enabled), so a page opened straight from disk loads the same local
- * files without the pin and works as before. Over http(s) every vendor file
- * and qp-crypto.js is verified before it executes.
+ * files without the pin and works as before. Over http(s) every vendor file,
+ * sync-engine.js and qp-crypto.js is verified before it executes.
  *
- * The hash list must be regenerated if any pinned file in vendor/ or qp-crypto.js changes.
+ * The hash list must be regenerated if any pinned file in vendor/, sync-engine.js or qp-crypto.js changes.
  */
 (function () {
     'use strict';
@@ -21,7 +21,8 @@
         { src: 'vendor/katex/katex.min.js', sri: 'sha384-XjKyOOlGwcjNTAIQHIpgOno0Hl1YQqzUOEleOLALmuqehneUG+vnGctmUb0ZY0l8' },
         { src: 'vendor/katex/auto-render.min.js', sri: 'sha384-+VBxd3r6XgURycqtZ117nYw44OOcIax56Z4dCRWbxyPt0Koah1uHoK0o4+/RRE05' },
         { src: 'qp-crypto.js', sri: 'sha384-lisqdu1I5Gx7GK9uTb0ESmH8fCDsj5vhxZPexkDHZMUBFpw+rL0mXXLksk0pUNAv' },
-        { src: 'app.js?v=155', sri: null },
+        { src: 'sync-engine.js', sri: 'sha384-24qkCck2r5EvxVxPoVa1W/vmscBoXEaOwJ74SFOpjm/FkADN+PZTG5jRrMHAg2i/' },
+        { src: 'app.js?v=158', sri: null },
         // Loaded on demand by app.js (mermaid diagrams, .pdf and .docx import).
         { src: 'vendor/mermaid.min.js', sri: 'sha384-WmdflGW9aGfoBdHc4rRyWzYuAjEmDwMdGdiPNacbwfGKxBW/SO6guzuQ76qjnSlr', lazy: true },
         { src: 'vendor/pdf.min.js', sri: 'sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e', lazy: true },

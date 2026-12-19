@@ -51,8 +51,9 @@ service cloud.firestore {
 
     // Burn notes keep their existing separate link model.
     match /burn_notes/{burnId} {
-      allow get, create, update, delete: if true;
-      allow list: if false;
+      allow get, create, delete: if true;
+      // The sender creates once and the reader consumes by transaction.
+      allow list, update: if false;
     }
   }
 }
