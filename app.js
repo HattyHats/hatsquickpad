@@ -1,4 +1,4 @@
-// QuickPad v5.0 - Universal Client Script
+// QuickPad v5.1 - Universal Client Script
 (function() {
     'use strict';
 
@@ -42,21 +42,9 @@
             localStorage.setItem(key, val);
             return true;
         } catch (e) {
-            // On QuotaExceededError, evict cached tab snapshots from other workspaces and retry once
-            try {
-                const cacheKeys = [];
-                for (let i = 0; i < localStorage.length; i++) {
-                    const k = localStorage.key(i);
-                    if (k && k.startsWith('quickpad_cached_tabs_') && k !== key) {
-                        cacheKeys.push(k);
-                    }
-                }
-                cacheKeys.forEach((k) => { try { localStorage.removeItem(k); } catch (_) {} });
-                localStorage.setItem(key, val);
-                return true;
-            } catch (_) {
-                return false;
-            }
+            // A recovery copy may be the only copy of an offline workspace.
+            // A different save can never evict it (including metadata writes).
+            return false;
         }
     }
 
@@ -165,8 +153,22 @@
                     false,
                     ['encrypt', 'decrypt']
                 ));
-                await withLocalTimeout(vaultRequest(db.transaction(LOCAL_VAULT_STORE, 'readwrite').objectStore(LOCAL_VAULT_STORE).put(key, 'device')));
-                return key;
+                // Two fresh tabs may generate candidates concurrently. Only the
+                // first committed key wins; never replace a saved recovery key.
+                try {
+                    await withLocalTimeout(new Promise((resolve, reject) => {
+                        const tx = db.transaction(LOCAL_VAULT_STORE, 'readwrite');
+                        tx.oncomplete = () => resolve();
+                        tx.onabort = () => reject(tx.error || new Error('Device key was not saved'));
+                        tx.onerror = () => reject(tx.error || new Error('Device key was not saved'));
+                        tx.objectStore(LOCAL_VAULT_STORE).add(key, 'device');
+                    }));
+                    return key;
+                } catch (e) {
+                    const winner = await withLocalTimeout(vaultRequest(db.transaction(LOCAL_VAULT_STORE, 'readonly').objectStore(LOCAL_VAULT_STORE).get('device')));
+                    if (winner) return winner;
+                    throw e;
+                }
             } finally {
                 try { db.close(); } catch (e) {}
             }
@@ -409,9 +411,14 @@
     window.addEventListener('hashchange', async () => {
         if (!isAppInitialized) return;
         if (window.location.hash !== lastKnownHash) {
+            // A hash change can arrive before the last keystroke was saved.
+            try {
+                if (!await flushCurrentNote()) {
+                    window.history.replaceState({}, '', lastKnownHash || getAppBaseUrl());
+                    return;
+                }
+            } catch(e) { return; }
             lastKnownHash = window.location.hash;
-            // Wait for the save before leaving. A reload cancels the debounce.
-            try { await flushCurrentNote(); } catch(e) {}
             if (typeof removeMyCloudPresence === 'function') {
                 removeMyCloudPresence();
             }
@@ -432,15 +439,20 @@
     };
 
     let db = null;
-    try {
-        if (typeof firebase !== 'undefined') {
-            if (!firebase.apps || !firebase.apps.length) {
-                firebase.initializeApp(firebaseConfig);
+    let privateWorkspace = false;
+    function isPrivateWorkspace() { return privateWorkspace; }
+    function connectCloud() {
+        if (isPrivateWorkspace()) return null;
+        if (db) return db;
+        try {
+            if (typeof firebase !== 'undefined' && firebase.firestore) {
+                if (!firebase.apps || !firebase.apps.length) firebase.initializeApp(firebaseConfig);
+                db = firebase.firestore();
             }
-            db = firebase.firestore();
+        } catch (err) {
+            console.warn("Firebase initialization warning:", err);
         }
-    } catch (err) {
-        console.warn("Firebase initialization warning:", err);
+        return db;
     }
 
     // --- Core DOM Elements ---
@@ -1053,8 +1065,8 @@
     let myUsername = safeStorageGet('quickpad_username', 'Anon');
     let myAvatarUrl = safeStorageGet('quickpad_avatar', '');
 
-    // v5.0 Pro Welcome Template
-    const WELCOME_CHECKLIST_TEMPLATE = `# ⚡ Welcome to QuickPad v5.0 Pro
+    // Welcome template for new guide notes
+    const WELCOME_CHECKLIST_TEMPLATE = `# ⚡ Welcome to QuickPad v5.1 Pro
 
 Your hyper-fast, serverless scratchpad with **zero-knowledge end-to-end encryption**.
 Everything you type is encrypted directly in your browser with AES-256 before leaving your device. No signups, no trackers, 100% private.
@@ -1356,44 +1368,23 @@ Everything you type is encrypted directly in your browser with AES-256 before le
         // A newer mutation may have written the cache while this snapshot was
         // being built. Never let an older, unlocked snapshot win the race.
         if (generation !== tabsCacheWriteGeneration) return null;
-        return !!cache && safeStorageSet('quickpad_cached_tabs_' + token, cache) && complete;
+        return complete && !!cache && safeStorageSet('quickpad_cached_tabs_' + token, cache);
     }
 
     // Write the locked snapshot synchronously before returning to the event
     // loop. This gives an immediate reload the locked state without waiting for
     // a potentially slow multi-tab PBKDF2 pass, and it invalidates any cache
     // write that was already in flight from before the lock.
-    function persistTabsCacheSync(token, keepPreviousOnFailure = false) {
+    function persistTabsCacheSync(token) {
         if (!token || !vaultPassword || !QP) return false;
-        if (!keepPreviousOnFailure) ++tabsCacheWriteGeneration;
-        const key = 'quickpad_cached_tabs_' + token;
         try {
-            const json = JSON.stringify(sanitizeTabsSnapshotSync(tabsData));
-            const sealed = sealWorkspaceContent(json);
-            if (!sealed) {
-                if (!keepPreviousOnFailure) safeStorageRemove(key);
-                return false;
-            }
-            const payload = 'QP_LC_ENC1:' + sealed;
-            if (keepPreviousOnFailure) {
-                // Unlike the normal cache helper, do not evict unrelated
-                // workspaces when this best-effort checkpoint hits quota.
-                localStorage.setItem(key, payload);
-                ++tabsCacheWriteGeneration;
-                return true;
-            }
-            if (safeStorageSet(key, payload)) return true;
-            // Quota can be caused by the old snapshot itself. Drop it and retry
-            // once; if that still fails, leave no readable pre-lock cache behind.
-            safeStorageRemove(key);
-            if (safeStorageSet(key, payload)) return true;
-            safeStorageRemove(key);
-            return false;
-        } catch (e) {
-            console.warn("Could not write synchronous workspace cache:", e);
-            if (!keepPreviousOnFailure) safeStorageRemove(key);
-            return false;
-        }
+            const snapshot = sanitizeTabsSnapshotSync(tabsData);
+            if (Object.values(snapshot).some(tab => tab.is_secret && !tab.encrypted_blob)) return false;
+            const sealed = sealWorkspaceContent(JSON.stringify(snapshot));
+            if (!sealed || !safeStorageSet('quickpad_cached_tabs_' + token, 'QP_LC_ENC1:' + sealed)) return false;
+            ++tabsCacheWriteGeneration;
+            return true;
+        } catch (e) { return false; }
     }
 
     function deserializeTabsFromLocalCache(raw, storageKey) {
@@ -2402,6 +2393,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
                 dataUrl = whiteboardCanvas.toDataURL('image/png');
             }
             tabsData[targetTid].content = dataUrl;
+            updateVisibleNoteSizes();
             tabsContentDirty = true;
             dirtyTabIds.add(targetTid);
             broadcastLocalSync({
@@ -3218,6 +3210,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     }
 
     async function startVoice() {
+        if (isPrivateWorkspace()) { showToast('Voice broadcast is off in private workspaces.', 'info'); return; }
         if (isReadOnly || isBurnMode || isDuressUnlocked) {
             showToast("Voice broadcast is disabled in Read-Only mode.", 'info');
             return;
@@ -3354,7 +3347,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 
     window.addEventListener('keydown', async (e) => {
         if (e.code !== 'Space' || e.repeat || isVoiceActive || isPushToTalkActive) return;
-        if (isReadOnly || isBurnMode || isDuressUnlocked || isPanicActive) return;
+        if (isReadOnly || isBurnMode || isDuressUnlocked || isPanicActive || isPrivateWorkspace()) return;
         // Only engage Push-to-Talk while Voice Mask modal is explicitly open (never hijack Markdown/page scrolling)
         if (!voiceMaskModal || voiceMaskModal.classList.contains('hidden')) return;
         const tag = document.activeElement ? document.activeElement.tagName : '';
@@ -3500,6 +3493,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 
         if (hudDictateBtn) {
             hudDictateBtn.addEventListener('click', () => {
+            if (isPrivateWorkspace()) { showToast('Online dictation is disabled in private workspaces.', 'info'); return; }
                 if (isReadOnly || isBurnMode || isDuressUnlocked) {
                     showToast("Dictation disabled in Read-Only mode.", 'error');
                     return;
@@ -3522,6 +3516,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     } else {
         if (hudDictateBtn) {
             hudDictateBtn.addEventListener('click', () => {
+            if (isPrivateWorkspace()) { showToast('Online dictation is disabled in private workspaces.', 'info'); return; }
                 showToast("Speech Recognition not supported in this browser.", 'error');
             });
         }
@@ -3670,25 +3665,34 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         const dropdownGroups = document.querySelectorAll('.dropdown-group');
         let activeMenu = null;
         let activeGroup = null;
-        let closeTimeout = null;
-
-        closeAllDropdowns = function() {
-            clearTimeout(closeTimeout);
-            document.querySelectorAll('.dropdown-menu').forEach(m => {
-                m.classList.remove('show');
-                m.classList.remove('hidden');
-            });
-            document.querySelectorAll('.dropdown-group').forEach(g => {
-                g.classList.remove('active');
-            });
+        let activeTrigger = null;
+        const close = (restoreFocus = false) => {
+            if (activeMenu) activeMenu.classList.remove('show');
+            if (activeGroup) activeGroup.classList.remove('active');
+            if (activeTrigger) {
+                activeTrigger.setAttribute('aria-expanded', 'false');
+                if (restoreFocus) activeTrigger.focus({ preventScroll: true });
+            }
             activeMenu = null;
             activeGroup = null;
+            activeTrigger = null;
         };
+        closeAllDropdowns = () => close();
 
-        dropdownGroups.forEach(group => {
+        dropdownGroups.forEach((group, index) => {
             const menu = group.querySelector('.dropdown-menu');
             if (!menu) return;
-            let lastHoverOpenTime = 0;
+            const trigger = group.querySelector(':scope > button') || group;
+            if (trigger === group) {
+                trigger.setAttribute('role', 'button');
+                trigger.tabIndex = 0;
+            }
+            if (!trigger.hasAttribute('aria-label')) {
+                trigger.setAttribute('aria-label', group.querySelector('.btn-text')?.textContent.trim() || trigger.title || group.title);
+            }
+            menu.id ||= 'quickpad-dropdown-' + index;
+            trigger.setAttribute('aria-controls', menu.id);
+            trigger.setAttribute('aria-expanded', 'false');
 
             // Teleport dropdown menu to document.body so it is never clipped by #app-header or overflow
             document.body.appendChild(menu);
@@ -3745,65 +3749,35 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 menu.style.bottom = 'auto';
             }
 
-            function openThisDropdown() {
-                clearTimeout(closeTimeout);
+            function openThisDropdown(focusFirst = false) {
+                close();
                 menu.classList.remove('hidden');
-                if (activeMenu && activeMenu !== menu) {
-                    activeMenu.classList.remove('show');
-                    if (activeGroup) activeGroup.classList.remove('active');
-                }
-
                 activeMenu = menu;
                 activeGroup = group;
+                activeTrigger = trigger;
                 group.classList.add('active');
+                trigger.setAttribute('aria-expanded', 'true');
                 menu.classList.add('show');
                 updateMenuPosition();
+                if (focusFirst) {
+                    menu.querySelector('button:not(:disabled), a[href], input:not(:disabled), [tabindex="0"]')?.focus({ preventScroll: true });
+                }
             }
 
-            function scheduleClose() {
-                clearTimeout(closeTimeout);
-                closeTimeout = setTimeout(() => {
-                    if (activeMenu === menu) {
-                        closeAllDropdowns();
-                    }
-                }, 180);
-            }
-
-            // Click Toggle (Mobile, Touch, and Desktop)
-            group.addEventListener('click', (e) => {
+            trigger.addEventListener('click', (e) => {
                 e.stopPropagation();
-                if (menu.classList.contains('show')) {
-                    if (Date.now() - lastHoverOpenTime < 350) {
-                        updateMenuPosition();
-                        return;
-                    }
-                    closeAllDropdowns();
-                } else {
-                    openThisDropdown();
-                }
+                if (activeMenu === menu) close();
+                else openThisDropdown(e.detail === 0);
             });
-
-            // Hover Support (Desktop Mouse)
-            group.addEventListener('mouseenter', () => {
-                if (window.matchMedia('(hover: hover)').matches) {
-                    if (!menu.classList.contains('show')) {
-                        lastHoverOpenTime = Date.now();
-                    }
-                    openThisDropdown();
-                }
-            });
-            group.addEventListener('mouseleave', () => {
-                if (window.matchMedia('(hover: hover)').matches) {
-                    scheduleClose();
-                }
-            });
-
-            menu.addEventListener('mouseenter', () => {
-                clearTimeout(closeTimeout);
-            });
-            menu.addEventListener('mouseleave', () => {
-                if (window.matchMedia('(hover: hover)').matches) {
-                    scheduleClose();
+            trigger.addEventListener('keydown', (e) => {
+                if (e.target !== trigger) return;
+                if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    openThisDropdown(true);
+                } else if (trigger === group && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    if (activeMenu === menu) close();
+                    else openThisDropdown(true);
                 }
             });
 
@@ -3813,8 +3787,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 // Immediately close menu if an action item was clicked, but NOT on inputs, sliders, or font adjustments
                 const actionBtn = e.target.closest('.menu-action-btn, .sound-fx-btn, .theme-btn');
                 if (actionBtn && !e.target.closest('input, .ss-btn, .font-size-btn, .font-btn')) {
-                    clearTimeout(closeTimeout);
-                    closeAllDropdowns();
+                    close();
                 }
             });
         });
@@ -3827,7 +3800,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         });
 
         window.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') closeAllDropdowns();
+            if (e.key === 'Escape' && activeMenu) close(true);
         });
 
         window.addEventListener('resize', closeAllDropdowns);
@@ -3894,6 +3867,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         document.documentElement.style.setProperty('--editor-font-size', `${size}px`);
 
         if (fontSizeLabel) fontSizeLabel.innerText = `${size}px`;
+        if (fontDecBtn) fontDecBtn.disabled = size <= 12;
+        if (fontIncBtn) fontIncBtn.disabled = size >= 32;
         if (fontMonoBtn) fontMonoBtn.classList.toggle('active', family === 'mono');
         if (fontSansBtn) fontSansBtn.classList.toggle('active', family === 'sans');
         if (fontSerifBtn) fontSerifBtn.classList.toggle('active', family === 'serif');
@@ -4969,6 +4944,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     }
 
     function openNoteShareModal(tid) {
+        if (isPrivateWorkspace()) {
+            showPrivateSyncOptions(tid);
+            return;
+        }
         if (!noteShareModal || !tabsData[tid]) return;
         noteShareModalTid = tid;
         const existing = noteViews[tid];
@@ -5045,6 +5024,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     }
 
     async function autoBurnNoteTab(tid) {
+        qpEditorHistory.delete(tid);
         if (isReadOnly || isBurnMode || isDuressUnlocked) return;
         const tab = tabsData[tid];
         if (!tab) return;
@@ -5089,13 +5069,17 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     async function promptNoteBurnTimer(tid) {
         if (isReadOnly || isBurnMode || isDuressUnlocked) return;
+        if (isPrivateWorkspace()) {
+            showToast('Timed burn is available for synced notes only.', 'info');
+            return;
+        }
         const tab = tabsData[tid];
         if (!tab) return;
         const current = Number(noteBurnAt[tid]) || 0;
         const currentMinutes = current > Date.now() ? Math.max(1, Math.round((current - Date.now()) / 60000)) : 0;
         const answer = await showCustomPrompt(
             'Note Burn Timer',
-            `"${noteDisplayTitle(tab)}" will be deleted automatically after this many minutes (1–43200). Enter 0 to remove the timer.`,
+            `"${noteDisplayTitle(tab)}" will be removed when a connected Quick-Pad tab next checks its timer. Enter minutes (1–43200), or 0 to turn it off. Copies and backups may remain.`,
             currentMinutes ? String(currentMinutes) : '60'
         );
         if (answer === null) return;
@@ -5431,6 +5415,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         applyReadOnlyUI();
         if (typeof setSaveStatus === 'function') setSaveStatus('stopped');
         if (liveHud) liveHud.classList.remove('hidden');
+        qpEditorHistory.clear();
         tabsData = { 'main': { name: 'notes.txt', content: duressContent || 'Biology 101 Lecture Notes - Cell Mitosis\n\n1. Interphase\n2. Prophase\n3. Metaphase\n4. Anaphase\n5. Telophase', is_encrypted: false } };
         tabOrder = ['main'];
         activeTabId = 'main';
@@ -5449,6 +5434,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     // --- App Initialization ---
     async function init() {
+        qpEditorHistory.clear();
         // Dynamic vendor loading can run before the parser reaches the HUD.
         liveHud = document.getElementById('live-hud');
         hudSaveStatus = document.getElementById('hud-save-status');
@@ -5470,6 +5456,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         const burnToken = urlParams.get('burn');
         
         if (burnToken) {
+            connectCloud();
             isBurnMode = true;
             if (mdToggleBtn) mdToggleBtn.style.display = 'none';
             if (splitToggleBtn) splitToggleBtn.style.display = 'none';
@@ -5518,10 +5505,30 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     rawToken = lastSavedHash.trim();
                     window.history.replaceState({}, '', `#${rawToken}`);
                 } else {
-                    rawToken = generateToken();
+                    if (!window.crypto?.getRandomValues) {
+                        if (editor) { editor.readOnly = true; editor.value = 'Quick-Pad needs a secure browser to start a private workspace.'; }
+                        return;
+                    }
+                    rawToken = 'local.' + generateToken();
                     window.history.replaceState({}, '', `#${rawToken}`);
                     persistActiveHash(rawToken);
                 }
+            }
+
+            privateWorkspace = !viewParam && /^local\.[A-Za-z0-9]{12}_[A-Za-z0-9]{28}$/.test(rawToken);
+            // Malformed private links must never fall through to a cloud workspace.
+            if (!viewParam && rawToken.startsWith('local.') && !privateWorkspace) {
+                if (editor) { editor.readOnly = true; editor.value = 'This private workspace link is incomplete.'; }
+                return;
+            }
+            if (isPrivateWorkspace()) {
+                document.body.classList.add('qp-private-workspace');
+                document.getElementById('workspace-private-badge')?.removeAttribute('hidden');
+                document.getElementById('sync-current-note')?.removeAttribute('hidden');
+                shareBtn?.setAttribute('title', 'Private workspace options');
+                shareBtn?.setAttribute('aria-label', 'Private workspace options');
+            } else {
+                connectCloud();
             }
 
             if (isProtectedReadOnly) {
@@ -5631,14 +5638,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
             if (isReadOnly) {
                 liveDocId = '';
-            } else if (currentToken && urlKey) {
+            } else if (currentToken && urlKey && !isPrivateWorkspace()) {
                 // Firestore sees only a one-way derivation, never the edit key.
                 liveDocId = deriveLiveDocId(currentToken, urlKey);
             } else {
                 liveDocId = '';
             }
 
-            await initCrypto();
+            if (!isPrivateWorkspace()) await initCrypto();
             if (liveHud) liveHud.classList.remove('hidden');
             if (isReadOnly) {
                 await initReadOnlyView();
@@ -5650,6 +5657,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     const parsedTabs = deserializeTabsFromLocalCache(cachedTabsRaw, cachedTabsKey);
                     if (parsedTabs && typeof parsedTabs === 'object' && Object.keys(parsedTabs).length > 0) {
                         tabsData = parsedTabs;
+                        if (isPrivateWorkspace()) localSaveCheckpoint = { token: currentToken, revision: saveUiRevision, ok: true };
                         // The cached body was saved by this device in an earlier
                         // session. Remember it so a late snapshot of that body
                         // is not merged into newer text after a reload.
@@ -5658,8 +5666,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 rememberSentBody(cachedTid, tabsData[cachedTid].content || '');
                             }
                         }
-                        // Seed lastSyncedServerTabs from cache so local deletions before first snapshot are preserved
-                        for (const tid in tabsData) {
+                        // A newly staged copy has never been on the relay. Its
+                        // recovery text is not a common ancestor for cloud merges.
+                        const stagedCopy = safeStorageGet('quickpad_promotion_' + currentToken) === '1';
+                        for (const tid in stagedCopy ? {} : tabsData) {
                             if (tabsData[tid] && !tabsData[tid].is_secret) {
                                 lastSyncedServerTabs[tid] = { content: tabsData[tid].content || '' };
                             }
@@ -5699,7 +5709,17 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             }
             if (!isReadOnly) {
                 initBroadcastSync(currentToken);
-                setupRealtimeSync(await chooseWorkspaceRef());
+                if (!isPrivateWorkspace()) {
+                    if (safeStorageGet('quickpad_promotion_' + currentToken) === '1') {
+                        for (const tid of Object.keys(tabsData)) dirtyTabIds.add(tid);
+                        tabsContentDirty = true;
+                        isTabOrderDirty = true;
+                        pendingCloudSaveAfterInit = true;
+                    }
+                    setupRealtimeSync(await chooseWorkspaceRef());
+                } else {
+                    setSaveStatus('local');
+                }
             }
         }
 
@@ -5723,7 +5743,23 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
         // The card grid is the home screen on every device. The editor opens
         // only after the user picks a note, so no tab strip is needed.
-        if (!isReadOnly && !isBurnMode && !isDuressUnlocked) setNotesHome(true);
+        if (!isReadOnly && !isBurnMode && !isDuressUnlocked) {
+            const openAfterSwitch = safeSessionGet('quickpad_open_staged_note', '') === currentToken;
+            if (openAfterSwitch) safeSessionRemove('quickpad_open_staged_note');
+            setNotesHome(!openAfterSwitch);
+            const previous = safeSessionGet('quickpad_previous_workspace', '');
+            const back = document.getElementById('workspace-back-btn');
+            if (previous && back && previous !== currentToken + '_' + urlKey) {
+                back.hidden = false;
+                back.addEventListener('click', async () => {
+                    if (changingWorkspace) return;
+                    changingWorkspace = true;
+                    try {
+                        if (await flushCurrentNote()) await navigateToWorkspace(previous);
+                    } finally { changingWorkspace = false; }
+                });
+            }
+        }
 
         // Mark initialized synchronously right after history.replaceState settles
         lastKnownHash = window.location.hash;
@@ -5769,9 +5805,11 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     // Save the current note before any navigation. Navigation cancels the
     // debounce, so the newest keystrokes would otherwise stay only in RAM.
     async function flushCurrentNote(timeoutMs = 4000) {
-        if (!currentToken || isReadOnly || isBurnMode || isDuressUnlocked) return;
+        if (!currentToken || isReadOnly || isBurnMode || isDuressUnlocked) return true;
         captureActiveEditorState();
-        persistTabsCacheSync(currentToken);
+        const token = currentToken;
+        const revision = saveUiRevision;
+        const saved = persistTabsCacheSync(token);
         const started = Date.now();
         try {
             await saveWorkspace();
@@ -5780,18 +5818,142 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 await new Promise(resolve => setTimeout(resolve, 50));
             }
         } catch (e) {}
+        const current = currentToken === token && revision === saveUiRevision;
+        const durable = current && (saved || (localSaveCheckpoint?.ok && localSaveCheckpoint.token === token && localSaveCheckpoint.revision === revision)
+            || (cloudSaveCheckpoint?.token === token && cloudSaveCheckpoint.revision === revision));
+        if (!durable) showToast('Your latest changes are not saved. Download a copy or free storage before switching.', 'error', 8000);
+        return durable;
+    }
+
+    const newWorkspaceDialog = document.getElementById('workspace-mode-dialog');
+    const privateWorkspaceDialog = document.getElementById('workspace-private-dialog');
+
+    async function navigateToWorkspace(hash, rememberPrevious = false) {
+        if (rememberPrevious && currentToken && urlKey) safeSessionSet('quickpad_previous_workspace', currentToken + '_' + urlKey);
+        else safeSessionRemove('quickpad_previous_workspace');
+        safeSessionSet('quickpad_active_hash', hash);
+        await persistActiveHash(hash);
+        // Prevent the hashchange save path from saving the old workspace again.
+        window.history.replaceState({}, '', getAppBaseUrl() + '#' + hash);
+        window.location.reload();
     }
 
     async function createNewWorkspace() {
-        await flushCurrentNote();
-        safeStorageRemove('quickpad_last_active_hash');
-        safeSessionRemove('quickpad_active_hash');
-        const freshToken = generateToken();
-        safeSessionSet('quickpad_active_hash', freshToken);
-        persistActiveHash(freshToken);
-        window.location.href = getAppBaseUrl() + '#' + freshToken;
+        if (isDuressUnlocked || isBurnMode) return;
+        if (!newWorkspaceDialog?.open) newWorkspaceDialog?.showModal();
     }
     window.createNewWorkspace = createNewWorkspace;
+
+    let changingWorkspace = false;
+    async function chooseNewWorkspace(privateMode) {
+        if (changingWorkspace || !window.crypto?.getRandomValues) return;
+        changingWorkspace = true;
+        try {
+            if (!await flushCurrentNote()) return;
+            await navigateToWorkspace((privateMode ? 'local.' : '') + generateToken());
+        } finally { changingWorkspace = false; }
+    }
+
+    document.getElementById('workspace-new-private')?.addEventListener('click', () => chooseNewWorkspace(true));
+    document.getElementById('workspace-new-synced')?.addEventListener('click', () => chooseNewWorkspace(false));
+
+    function stageWorkspaceSnapshot(snapshot, privateMode, order, openNote = false) {
+        if (!QP || !window.crypto?.getRandomValues) throw new Error('Secure note storage is unavailable.');
+        if (!privateMode && estimateWorkspaceStorage(snapshot).total > MAX_WORKSPACE_BYTES) {
+            throw new Error('This copy is too large for one synced workspace. Download it or reduce its size first.');
+        }
+        const hash = (privateMode ? 'local.' : '') + generateToken();
+        const [prefix, key] = hash.split('_');
+        const ciphertext = QP.sealFast(JSON.stringify(snapshot), key, 'vault|' + prefix);
+        if (!ciphertext || !safeStorageSet('quickpad_cached_tabs_' + prefix, 'QP_LC_ENC1:' + ciphertext)) {
+            throw new Error('Not enough browser storage to prepare the note. Your original is unchanged.');
+        }
+        if (!safeStorageSet('quickpad_tab_order_' + prefix, JSON.stringify(order.filter(tid => Object.hasOwn(snapshot, tid)))) ||
+            (!privateMode && !safeStorageSet('quickpad_promotion_' + prefix, '1'))) {
+            safeStorageRemove('quickpad_cached_tabs_' + prefix);
+            safeStorageRemove('quickpad_tab_order_' + prefix);
+            throw new Error('Not enough storage to prepare the workspace. Your original is unchanged.');
+        }
+        if (openNote) safeSessionSet('quickpad_open_staged_note', prefix);
+        return hash;
+    }
+
+    let privateSyncNoteId = null;
+    function showPrivateSyncOptions(tid = activeTabId) {
+        if (!isPrivateWorkspace() || isReadOnly || isDuressUnlocked || isBurnMode || !privateWorkspaceDialog || privateWorkspaceDialog.open) return;
+        privateSyncNoteId = tid && tabsData[tid] && !noteBurnAt[tid] ? tid : null;
+        const one = document.getElementById('workspace-sync-one-note');
+        if (one) one.disabled = !privateSyncNoteId;
+        privateWorkspaceDialog.showModal();
+    }
+
+    async function copyOneNoteToMode(tid, privateTarget) {
+        if (changingWorkspace || !canRestoreBackup(currentToken) || !tabsData[tid] || noteBurnAt[tid] || countdownInterval || timerMinutes) return;
+        if (!privateTarget && !navigator.onLine) {
+            showToast('Connect to the internet to sync this note. The local copy is still here.', 'warning');
+            return;
+        }
+        changingWorkspace = true;
+        try {
+            captureActiveEditorState();
+            const note = tabsData[tid];
+            if (!note || noteBurnAt[tid]) return;
+            const revision = saveUiRevision;
+            const source = currentToken;
+            const saved = await persistTabsCache(source);
+            if (saved !== true || revision !== saveUiRevision || currentToken !== source) {
+                throw new Error('Save this workspace before making a copy. Nothing was moved.');
+            }
+            let stale = false;
+            const copy = await buildSanitizedTabsSnapshot({ main: note }, () => { stale = true; });
+            if (stale || revision !== saveUiRevision || currentToken !== source || tabsData[tid] !== note ||
+                noteBurnAt[tid] || countdownInterval || timerMinutes || !canRestoreBackup(source) ||
+                (copy.main?.is_secret && !copy.main.encrypted_blob)) {
+                throw new Error('The note changed or could not be saved safely. Try again.');
+            }
+            await navigateToWorkspace(stageWorkspaceSnapshot(copy, privateTarget, ['main'], true), true);
+        } catch (error) {
+            showToast(error.message || 'Unable to copy this note.', 'error', 8000);
+        } finally { changingWorkspace = false; }
+    }
+
+    async function createSyncedWorkspaceCopy() {
+        if (changingWorkspace || !isPrivateWorkspace() || !QP || isReadOnly || isBurnMode || isDuressUnlocked) return;
+        if (!navigator.onLine || !window.crypto?.getRandomValues) {
+            showToast('Encrypted sync needs a secure browser and internet connection.', 'warning');
+            return;
+        }
+        changingWorkspace = true;
+        const button = document.getElementById('workspace-enable-sync');
+        if (button) button.disabled = true;
+        try {
+            const tokenAtStart = currentToken;
+            captureActiveEditorState();
+            const revisionAtStart = saveUiRevision;
+            if (await persistTabsCache(tokenAtStart) !== true) {
+                throw new Error('Save or download your private workspace before making a synced copy. Storage is not available.');
+            }
+            let stale = false;
+            const safe = await buildSanitizedTabsSnapshot(tabsData, () => { stale = true; });
+            if (stale || currentToken !== tokenAtStart || revisionAtStart !== saveUiRevision ||
+                Object.values(safe).some(t => t.is_secret && !t.encrypted_blob)) {
+                throw new Error('The workspace changed or a protected note could not be saved. Try again.');
+            }
+            // Burn-timed notes must not persist in a second workspace.
+            for (const tid of Object.keys(noteBurnAt)) delete safe[tid];
+            if (!Object.keys(safe).length) throw new Error('There are no eligible notes to copy.');
+            await navigateToWorkspace(stageWorkspaceSnapshot(safe, false, tabOrder), true);
+        } catch (error) {
+            showToast(error.message || 'Could not create the synced copy.', 'error', 8000);
+        } finally {
+            changingWorkspace = false;
+            if (button) button.disabled = false;
+        }
+    }
+
+    document.getElementById('workspace-enable-sync')?.addEventListener('click', createSyncedWorkspaceCopy);
+    document.getElementById('workspace-sync-one-note')?.addEventListener('click', () => copyOneNoteToMode(privateSyncNoteId, false));
+    document.getElementById('sync-current-note')?.addEventListener('click', () => showPrivateSyncOptions());
 
     // --- Local Multi-Tab Real-Time Sync Engine (BroadcastChannel) ---
     function initBroadcastSync(token) {
@@ -5935,6 +6097,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     }
                                     if (tabsData[tid].is_secret !== !!incomingTab.is_secret) {
                                         tabsData[tid].is_secret = !!incomingTab.is_secret;
+                                        if (tabsData[tid].is_secret) qpEditorHistory.delete(tid);
                                         if (!tabsData[tid].is_secret) {
                                             tabsData[tid].secret_pass = null;
                                             tabsData[tid].encrypted_blob = '';
@@ -5950,6 +6113,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             }
                             for (let existingTid in tabsData) {
                                 if (!data.tabs[existingTid] && !dirtyTabIds.has(existingTid)) {
+                                    qpEditorHistory.delete(existingTid);
                                     delete tabsData[existingTid];
                                 }
                             }
@@ -6417,7 +6581,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             // This is a synchronous, encrypted local checkpoint only. The browser
             // may suspend before async writes complete, and a failed seal or full
             // storage must not erase the last good recovery copy.
-            persistTabsCacheSync(currentToken, true);
+            persistTabsCacheSync(currentToken);
         } catch (e) {
             // Leaving the page must not depend on a successful checkpoint.
         }
@@ -6656,6 +6820,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     let hasRenderedBurnScreen = false;
     function teardownBurnedWorkspace(token, subtitle = "This workspace reached its expiration timer or was deleted. Its live content was removed. Host backups may keep older copies for their retention period.") {
+        qpEditorHistory.clear();
         if (hasRenderedBurnScreen) return;
         hasRenderedBurnScreen = true;
         isBurnMode = true;
@@ -7165,6 +7330,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                                 // The manifest or the server has a newer lock, or
                                                 // this client has no local lock yet. Fail closed.
                                                 tabsData[tid].is_secret = true;
+                                                if (tabsData[tid].is_secret) qpEditorHistory.delete(tid);
                                                 tabsData[tid].content = '';
                                                 tabsData[tid].encrypted_blob = sealedBody || tabsData[tid].encrypted_blob || '';
                                                 tabsData[tid].lock_epoch = localEpoch || Date.now();
@@ -7214,6 +7380,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                     }
                                     if (tabsData[tid].is_secret !== isServerSecret) {
                                         tabsData[tid].is_secret = isServerSecret;
+                                        if (tabsData[tid].is_secret) qpEditorHistory.delete(tid);
                                         tabsUpdated = true;
                                         if (!isServerSecret) {
                                             tabsData[tid].secret_pass = null;
@@ -7495,6 +7662,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         if (multiNoteMode === 2 && multiPaneTabs.pane2 === tid) {
                                             deletedPane2Tab = true;
                                         }
+                                        qpEditorHistory.delete(tid);
                                         delete tabsData[tid];
                                         delete lastSyncedServerTabs[tid];
                                         delete lastRemoteTabs[tid];
@@ -7980,6 +8148,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     }
 
     async function performDeleteTab(tid) {
+        qpEditorHistory.delete(tid);
         if (isReadOnly || isBurnMode || isDuressUnlocked) {
             showToast("Cannot delete notes in Read-Only mode.", 'error');
             return;
@@ -8339,6 +8508,57 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         }, 120);
     }
 
+    const noteByteCache = new WeakMap();
+    function getNoteSize(tab, text = tab?.content || '') {
+        if (!tab) return null;
+        // Do not retain extra copies of protected text after it is locked.
+        if (tab.is_secret) {
+            noteByteCache.delete(tab);
+            return tab.secret_pass ? new Blob([text]).size : null;
+        }
+        const cached = noteByteCache.get(tab);
+        if (cached?.text === text) return cached.bytes;
+        const bytes = new Blob([text]).size;
+        noteByteCache.set(tab, { text, bytes });
+        return bytes;
+    }
+
+    function compactNoteSize(bytes) {
+        if (bytes < 1024) return bytes.toLocaleString() + ' B';
+        const unit = bytes < 1024 * 1024 ? 'KiB' : 'MiB';
+        const scale = unit === 'KiB' ? 1024 : 1024 * 1024;
+        return (bytes / scale).toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' ' + unit;
+    }
+
+    function renderNoteSize(element, tab, text) {
+        if (!element) return;
+        const bytes = getNoteSize(tab, text);
+        if (bytes === null) {
+            element.hidden = true;
+            element.textContent = '';
+            element.removeAttribute('title');
+            element.removeAttribute('data-bytes');
+            return;
+        }
+        const label = compactNoteSize(bytes);
+        if (element.textContent !== label) element.textContent = label;
+        element.hidden = false;
+        element.dataset.bytes = String(bytes);
+        element.title = 'Note size: ' + bytes.toLocaleString() + ' bytes of note data, before encryption';
+    }
+
+    function updateVisibleNoteSizes() {
+        const primary = !notesHomeOpen && !isBurnMode && !isDuressUnlocked ? tabsData[activeTabId] : null;
+        const secondary = !notesHomeOpen && multiNoteMode === 2 && !isBurnMode && !isDuressUnlocked
+            ? tabsData[multiPaneTabs.pane2] : null;
+        const mainBody = primary && !primary.name?.endsWith('.draw') && editor
+            ? (glitchInterval ? currentGlitchOriginal : editor.value) : undefined;
+        const secondBody = secondary && !secondary.name?.endsWith('.draw') && multiPane2Editor && !multiPane2Editor.readOnly
+            ? (glitchIntervalPane2 ? currentGlitchOriginalPane2 : multiPane2Editor.value) : undefined;
+        renderNoteSize(document.getElementById('note-data-size'), primary, mainBody);
+        renderNoteSize(document.getElementById('note-data-size-pane2'), secondary, secondBody);
+    }
+
     function noteDisplayTitle(tab) {
         const name = String((tab && tab.name) || 'note.txt');
         const title = name.replace(/\.(txt|md|markdown|draw)$/i, '').replace(/[_-]+/g, ' ').trim();
@@ -8494,7 +8714,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         menuBtn.type = 'button';
         menuBtn.className = 'nh-card-menu';
         menuBtn.textContent = '⋯';
-        menuBtn.title = 'Pin, color & labels';
+        menuBtn.title = 'Note options';
         menuBtn.setAttribute('aria-label', `Options for ${title}`);
         menuBtn.setAttribute('aria-haspopup', 'dialog');
         menuBtn.setAttribute('data-focus-key', 'menu:' + tid);
@@ -8518,6 +8738,12 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             wordsEl.className = 'nh-card-words';
             wordsEl.textContent = `${wordCount} ${wordCount === 1 ? 'word' : 'words'}`;
             metaRow.appendChild(wordsEl);
+        }
+        if (!isLocked) {
+            const size = document.createElement('span');
+            size.className = 'note-data-size';
+            renderNoteSize(size, tab);
+            metaRow.appendChild(size);
         }
         const syncEl = document.createElement('span');
         syncEl.className = 'nh-card-sync';
@@ -8728,6 +8954,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             if (editor && !isReadOnly && !isBurnMode && !isDuressUnlocked) editor.focus();
         }
         syncNotesHomeNav();
+        updateVisibleNoteSizes();
     }
 
     function updateNoteMeta(tid, patch) {
@@ -8923,6 +9150,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             const spans = nmpShare.querySelectorAll('span');
             if (spans.length >= 2) spans[1].textContent = noteViews[noteMetaPopoverTabId] ? 'Shared view link' : 'Share view link';
         }
+        const storage = document.getElementById('nmp-storage');
+        if (storage) storage.disabled = !canMutate || !!noteBurnAt[noteMetaPopoverTabId] || !!countdownInterval || !!timerMinutes;
+        document.getElementById('nmp-storage-label').textContent = isPrivateWorkspace() ? 'Sync this note' : 'Make a private copy';
         if (nmpBurn) {
             nmpBurn.disabled = !canMutate;
             if (nmpBurnText) {
@@ -8941,6 +9171,44 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             }
         }
     }
+
+    document.getElementById('nmp-download')?.addEventListener('click', async () => {
+        const tid = noteMetaPopoverTabId;
+        const token = currentToken;
+        if (!tid || !canRestoreBackup(token)) return;
+        closeNoteMetaPopover();
+        if (noteBurnAt[tid]) return showToast('Notes with burn timers cannot be downloaded here.', 'warning');
+        if (!await showCustomConfirm('Download this note?', 'This download is an unencrypted file. Anyone who has it can read it.')) return;
+        if (!canRestoreBackup(token) || noteBurnAt[tid]) return;
+        captureActiveEditorState();
+        const tab = tabsData[tid];
+        if (!tab || (tab.is_secret && !tab.secret_pass)) return showToast('Unlock this note before downloading it.', 'warning');
+        const name = (tab.name || 'note').replace(/[\\/:*?"<>|]/g, '_');
+        if (name.endsWith('.draw')) {
+            const data = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.exec(tab.content || '');
+            if (!data) return showToast('This whiteboard has no downloadable image.', 'warning');
+            const link = document.createElement('a');
+            link.href = tab.content;
+            link.download = name.slice(0,-5) + '.' + data[1];
+            document.body.append(link); link.click(); link.remove();
+            return;
+        }
+        const markdown = /\.(md|markdown)$/i.test(name);
+        downloadFile(markdown || /\.txt$/i.test(name) ? name : name + '.txt',
+            tab.content || '', markdown ? 'text/markdown' : 'text/plain');
+    });
+
+    document.getElementById('nmp-storage')?.addEventListener('click', async () => {
+        const tid = noteMetaPopoverTabId;
+        if (!tid || noteBurnAt[tid] || !canRestoreBackup(currentToken)) return;
+        closeNoteMetaPopover();
+        if (isPrivateWorkspace()) {
+            showPrivateSyncOptions(tid);
+        } else if (await showCustomConfirm('Make a private copy?',
+            'This opens a device-only copy. It does not delete or stop syncing the original. Remove the synced original separately if you no longer want it there.')) {
+            await copyOneNoteToMode(tid, true);
+        }
+    });
 
     function addNoteLabelFromInput() {
         const tid = noteMetaPopoverTabId;
@@ -8981,7 +9249,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     if (notesHomeNewBtn) {
         notesHomeNewBtn.addEventListener('click', async () => {
             if (isReadOnly || isBurnMode || isDuressUnlocked) return;
-            setNotesHome(false);
             const created = await createNewNoteTab();
             // Cancel returns to the grid instead of an editor the user did not ask for.
             if (!created && !isReadOnly && !isBurnMode && !isDuressUnlocked) setNotesHome(true);
@@ -9246,6 +9513,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     }
 
     function loadMultiPaneContent(paneNum = 2, animate = false) {
+        queueMicrotask(qpRefreshHistoryButtons);
         const tid = multiPaneTabs.pane2;
         if (!tid || !tabsData[tid] || !multiPane2Editor) return;
         if (glitchIntervalPane2) stopCipherGlitchAnimationPane2();
@@ -9428,9 +9696,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         });
         multiPane2Editor.addEventListener('focus', () => {
             lastFocusedPane = 2;
+            qpRefreshHistoryButtons();
             updateHUD(multiPane2Editor);
         });
-        multiPane2Editor.addEventListener('input', () => onMultiPaneInput(2));
+        multiPane2Editor.addEventListener('input', e => { qpRecordEditorHistory(2, e); onMultiPaneInput(2); });
         multiPane2Editor.addEventListener('keydown', (e) => {
             if (isReadOnly || isBurnMode || isDuressUnlocked || multiPane2Editor.readOnly) return;
             // Support Cmd/Ctrl+B (Bold) & Cmd/Ctrl+I (Italic) in Pane 2
@@ -9498,6 +9767,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     let lastLockedTabIdShowing = null;
 
     function checkLockedTabUI(tid) {
+        if (tabsData[tid]?.is_secret) qpEditorHistory.delete(tid);
+        queueMicrotask(qpRefreshHistoryButtons);
         if (!tid) tid = activeTabId;
         const tab = tabsData[tid];
         const isLocked = !!(tab && tab.is_secret && !tab.secret_pass);
@@ -9561,6 +9832,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 }
             }
         }
+        updateVisibleNoteSizes();
     }
 
     // A locked note must always keep its sealed body. If the in-memory copy was
@@ -9701,6 +9973,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     }
 
     async function switchTab(tid, skipSave = false) {
+        queueMicrotask(qpRefreshHistoryButtons);
         if (!tabsData[tid]) return;
         if (notesHomeOpen) setNotesHome(false);
         if (glitchInterval) stopCipherGlitchAnimation();
@@ -9811,10 +10084,52 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             showToast("Cannot create notes in Read-Only mode.", 'error');
             return false;
         }
-        const name = await showCustomPrompt("New Note", "Enter a name (use .draw for a whiteboard):", makeUniqueTabName(`tab-${Object.keys(tabsData).length + 1}.txt`));
-        if (!name || !name.trim()) return false;
+        const dialog = document.getElementById('note-mode-dialog');
+        if (!dialog || dialog.open || changingWorkspace || !window.crypto?.getRandomValues) return false;
+        const nameBox = document.getElementById('note-mode-name');
+        const sameModeButton = document.getElementById(isPrivateWorkspace() ? 'note-mode-private' : 'note-mode-sync');
+        document.getElementById('note-mode-private').classList.toggle('primary-action', isPrivateWorkspace());
+        document.getElementById('note-mode-sync').classList.toggle('primary-action', !isPrivateWorkspace());
+        document.getElementById('note-mode-location').textContent = isPrivateWorkspace()
+            ? 'Syncing opens a separate encrypted workspace for this note. Other notes stay private.'
+            : 'Choosing device-only opens a separate private workspace. It will not sync with this shared workspace.';
+        nameBox.value = makeUniqueTabName(`tab-${Object.keys(tabsData).length + 1}.txt`);
+        // Enter accepts the current workspace mode, never the opposite
+        // privacy choice. The explicit buttons can override that default.
+        const onEnter = (e) => {
+            if (e.key === 'Enter' && !e.isComposing) {
+                e.preventDefault(); sameModeButton.click();
+            }
+        };
+        nameBox.addEventListener('keydown', onEnter);
+        dialog.returnValue = '';
+        const choice = await new Promise(resolve => {
+            dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true });
+            dialog.showModal();
+            nameBox.focus();
+            nameBox.select();
+        });
+        nameBox.removeEventListener('keydown', onEnter);
+        const name = nameBox.value.trim();
+        if (!name || !['private', 'synced'].includes(choice) || !canRestoreBackup(currentToken)) return false;
+        const privateMode = choice === 'private';
+        if (privateMode !== isPrivateWorkspace()) {
+            changingWorkspace = true;
+            try {
+                if (!await flushCurrentNote()) return false;
+                const hash = stageWorkspaceSnapshot({ main: {
+                    name, content: '', is_encrypted: false, updated_at: Date.now()
+                } }, privateMode, ['main'], true);
+                await navigateToWorkspace(hash, true);
+                return true;
+            } catch (error) {
+                showToast(error.message, 'error', 8000);
+                return false;
+            } finally { changingWorkspace = false; }
+        }
+        setNotesHome(false);
         const tid = generateToken();
-        const uniqueName = makeUniqueTabName(name.trim());
+        const uniqueName = makeUniqueTabName(name);
         tabsData[tid] = { name: uniqueName, content: '', is_encrypted: false, pinned: false, color: '', labels: [], updated_at: Date.now() };
         ensureTabOrder();
         if (!tabOrder.includes(tid)) tabOrder.push(tid);
@@ -9934,6 +10249,147 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     // the save queue and leave the sync badge on "Syncing..." forever.
     const CLOUD_WRITE_TIMEOUT_MS = 10000;
     const MAX_WORKSPACE_BYTES = 800000;
+    const WORKSPACE_WARN_BYTES = 650000;
+    const FIRESTORE_DOC_LIMIT = 1024 * 1024;
+
+    function estimateWorkspaceStorage(tabs) {
+        const measured = {};
+        const rows = [];
+        let adjustment = 0;
+        for (const [id, tab] of Object.entries(tabs)) {
+            if (!tab) continue;
+            const locked = tab.is_secret && !tab.secret_pass;
+            const content = String(locked ? tab.encrypted_blob || '' : tab.content || '');
+            const bodyBytes = new Blob([content]).size;
+            // Leave headroom for envelopes, serialized fields and encrypted metadata.
+            const fields = { name: tab.name, content, is_secret: !!tab.is_secret, lock_epoch: tab.lock_epoch || 0 };
+            const extra = (locked ? 0 : Math.ceil(bodyBytes / 3)) + 384 +
+                Math.ceil(new Blob([JSON.stringify(normalizeNoteMeta(tab))]).size * 4 / 3);
+            measured[id] = fields;
+            adjustment += extra;
+            rows.push({ id, title: noteDisplayTitle(tab), bytes: new Blob([JSON.stringify(fields)]).size + extra });
+        }
+        const total = new Blob([JSON.stringify({ tabs: measured, polls: workspacePolls, dms: globalDms })]).size + adjustment;
+        return { measured, rows: rows.sort((a,b) => b.bytes - a.bytes), total };
+    }
+
+    const sizeDialog = document.getElementById('workspace-size-dialog');
+    const sizeWarning = document.getElementById('workspace-size-warning');
+    const sizeMenu = document.getElementById('workspace-size-open');
+    const sizeStatus = document.getElementById('workspace-size-status');
+    const sizeLink = document.getElementById('workspace-size-link');
+    const sizeClose = document.getElementById('workspace-size-close');
+    const sizeRows = document.getElementById('workspace-size-rows');
+    let sizeMoveBusy = false;
+    let sizeRenderedRows = '';
+    const sizeKiB = bytes => (bytes / 1024).toLocaleString(undefined, {maximumFractionDigits:1}) + ' KiB';
+    const sizePrivate = () => typeof isPrivateWorkspace === 'function' && isPrivateWorkspace();
+
+    function renderWorkspaceStorage(estimate) {
+        if (sizeWarning) {
+            sizeWarning.hidden = sizePrivate() || isReadOnly || isBurnMode || isDuressUnlocked || !liveDocId || estimate.total < WORKSPACE_WARN_BYTES;
+            sizeWarning.textContent = estimate.total >= MAX_WORKSPACE_BYTES
+                ? 'Workspace size: sync paused. Review storage' : 'Workspace nearing sync limit. Review storage';
+        }
+        if (!sizeDialog?.open) return;
+        document.getElementById('workspace-size-summary').textContent = sizePrivate()
+            ? 'This workspace stays on this device. Estimated size if synced: ' + sizeKiB(estimate.total) + '. Cloud splitting is off.'
+            : sizeKiB(estimate.total) + ' estimated for sync. ' +
+              sizeKiB(Math.max(0, MAX_WORKSPACE_BYTES - estimate.total)) +
+              ' remaining in Quick-Pad’s safe budget of ' + sizeKiB(MAX_WORKSPACE_BYTES) +
+              ' (Firestore limit: ' + sizeKiB(FIRESTORE_DOC_LIMIT) + '). Estimate includes note encryption and shared metadata overhead.';
+        const rowSignature = JSON.stringify(estimate.rows.map(row =>
+            [row.id, row.title, row.bytes, sizeMoveBusy || !allowNoteSplit(row.id)]));
+        if (rowSignature === sizeRenderedRows) return;
+        sizeRenderedRows = rowSignature;
+        sizeRows.replaceChildren();
+        for (const row of estimate.rows) {
+            const item = document.createElement('li');
+            const label = document.createElement('span');
+            label.textContent = row.title + ' · ' + sizeKiB(row.bytes);
+            const split = document.createElement('button');
+            split.className = 'btn';
+            split.type = 'button';
+            split.textContent = 'Split to encrypted workspace';
+            split.disabled = sizeMoveBusy || !allowNoteSplit(row.id);
+            split.addEventListener('click', () => splitWorkspaceNote(row.id));
+            item.append(label, split);
+            sizeRows.append(item);
+        }
+    }
+
+    function allowNoteSplit(id) {
+        const tab = tabsData[id];
+        return Boolean(tab && !tab.is_secret && !noteBurnAt[id] && !countdownInterval && !timerMinutes &&
+            !isReadOnly && !isBurnMode && !isDuressUnlocked && !sizePrivate() && liveDocId && db && QP &&
+            hasLoadedInitialCloudSnapshot && navigator.onLine);
+    }
+
+    function openWorkspaceStorage() {
+        if (isReadOnly || isBurnMode || isDuressUnlocked || !sizeDialog || sizeDialog.open) return;
+        captureActiveEditorState();
+        sizeDialog.showModal();
+        sizeRenderedRows = '';
+        renderWorkspaceStorage(estimateWorkspaceStorage(tabsData));
+    }
+    sizeMenu?.addEventListener('click', openWorkspaceStorage);
+    sizeWarning?.addEventListener('click', openWorkspaceStorage);
+    sizeDialog?.addEventListener('cancel', e => { if (sizeMoveBusy) e.preventDefault(); });
+    sizeClose?.addEventListener('click', () => { if (!sizeMoveBusy) sizeDialog.close(); });
+    document.getElementById('workspace-size-copy')?.addEventListener('click', () => {
+        if (sizeLink.value) copyToClipboard(sizeLink.value, 'Private edit link copied.');
+    });
+
+    async function splitWorkspaceNote(id) {
+        if (sizeMoveBusy || !allowNoteSplit(id)) return;
+        captureActiveEditorState();
+        const sourceToken = currentToken;
+        const note = tabsData[id];
+        const body = note.content || '';
+        if (isEnvelopeContent(body) || looksLikeSecretBody(body)) return;
+        sizeMoveBusy = true;
+        sizeClose.disabled = true;
+        sizeStatus.textContent = 'Saving encrypted copy. The original will not be removed.';
+        renderWorkspaceStorage(estimateWorkspaceStorage(tabsData));
+        try {
+            const token = generateToken();
+            const [prefix, key] = token.split('_');
+            const docId = deriveLiveDocId(prefix, key);
+            const content = body ? QP.sealFast(body, key, 'vault|' + prefix) : '';
+            const name = QP.sealTabName(note.name || 'note.txt', key, 'tabname|' + prefix);
+            const meta = QP.sealFast(JSON.stringify(normalizeNoteMeta(note)), key, 'vault|' + prefix);
+            if (!docId || !name || !meta || (body && !content)) throw new Error('Encryption unavailable');
+            const payload = { is_encrypted: true, updated_at: Date.now(), tab_order: ['main'],
+                tabs: { main: { name, content, meta, is_secret: false, lock_epoch: 0, unlock_epoch: 0 } } };
+            if (new Blob([JSON.stringify(payload)]).size > MAX_WORKSPACE_BYTES) {
+                sizeStatus.textContent = 'This note alone is too large for safe cloud sync. Download it or reduce its size; nothing was moved.';
+                return;
+            }
+            if (currentToken !== sourceToken || tabsData[id] !== note || !allowNoteSplit(id)) return;
+            const ref = db.collection('workspaces').doc(docId);
+            await awaitCloudWrite(db.runTransaction(async tx => {
+                const existing = await tx.get(ref);
+                if (existing.exists) throw new Error('Destination already exists');
+                tx.set(ref, payload);
+            }), CLOUD_WRITE_TIMEOUT_MS);
+            const confirmed = await awaitCloudWrite(ref.get({source:'server'}), CLOUD_WRITE_TIMEOUT_MS);
+            const saved = confirmed.data()?.tabs?.main;
+            if (!confirmed.exists || saved?.name !== name || saved?.content !== content || saved?.meta !== meta) {
+                throw new Error('Unable to confirm the copy');
+            }
+            sizeLink.value = getAppBaseUrl() + '#' + token;
+            document.getElementById('workspace-size-open-copy').href = sizeLink.value;
+            document.getElementById('workspace-size-result').hidden = false;
+            sizeStatus.textContent = 'Encrypted copy confirmed. Save the edit link and open it to verify the note. Delete the original only when ready; both copies are independent and may differ if edits continued.';
+        } catch (_) {
+            sizeStatus.textContent = 'Could not confirm the encrypted copy. The original note was kept. Check your connection before trying again.';
+        } finally {
+            sizeMoveBusy = false;
+            sizeClose.disabled = false;
+            renderWorkspaceStorage(estimateWorkspaceStorage(tabsData));
+        }
+    }
+
     let hasWarnedOversize = false;
     let hasWarnedContentMergeFailure = false;
     let hasWarnedCloudTimeout = false;
@@ -10014,7 +10470,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     // Read by boot-sw.js before a controllerchange reload: never discard typing.
     window.__qpCanAutoReload = function () {
         try {
-            return !tabsContentDirty && dirtyTabIds.size === 0 && metadataDirtyTabIds.size === 0 && !isSavingWorkspace && !document.querySelector('.modal:not(.hidden), #restore-backup-dialog[open]');
+            return !tabsContentDirty && dirtyTabIds.size === 0 && metadataDirtyTabIds.size === 0 && !isSavingWorkspace && !document.querySelector('.modal:not(.hidden), dialog[open]');
         } catch (e) { return false; }
     };
     let pendingSaveAfterCurrent = false;
@@ -10041,9 +10497,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (tabsContentDirty || dirtyTabIds.size || metadataDirtyTabIds.size
             || isTabOrderDirty || isPollsDirty || timerMinutes || noteBurnDirty) cloudSaveCheckpoint = null;
         if (currentToken) {
-            const fullHash = window.location.hash && window.location.hash.length > 1
-                ? window.location.hash.substring(1)
-                : (urlKey ? `${currentToken}_${urlKey}` : currentToken);
+            const fullHash = urlKey ? `${currentToken}_${urlKey}` : currentToken;
             persistActiveHash(fullHash);
             updateRecentWorkspaces(fullHash).catch(() => {});
             const savedHere = await persistTabsCache(saveToken);
@@ -10056,6 +10510,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         // Normal links carry an edit key, so the live document path is known.
         // Bare-token legacy links keep local cache saves without hitting Firestore.
         if (!liveDocId) {
+            if (!localSaveCheckpoint?.ok || localSaveCheckpoint.token !== saveToken || localSaveCheckpoint.revision !== revision) return;
             dirtyTabIds.clear();
             metadataDirtyTabIds.clear();
             tabsContentDirty = false;
@@ -10074,24 +10529,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         let cloudWriteTimedOut = false;
 
         try {
-            // Compute serialized cloud size estimate without double-counting unlocked secret tabs
-            // (which hold both plaintext `content` and cached `encrypted_blob` in RAM) or retaining `secret_pass`.
-            const tabsForMeasure = {};
-            let estimatedEncryptedExtra = 0;
-            for (const tid in tabsData) {
-                const t = tabsData[tid];
-                if (!t) continue;
-                const body = (t.is_secret && !t.secret_pass) ? (t.encrypted_blob || '') : (t.content || '');
-                tabsForMeasure[tid] = { name: t.name, content: body, is_secret: !!t.is_secret, lock_epoch: t.lock_epoch || 0 };
-                // Account for ~33% Base64 QPV3 expansion + envelope/name headers on plaintext bodies.
-                if (!t.is_secret || t.secret_pass) {
-                    const bodyBytes = (typeof Blob !== 'undefined') ? new Blob([body]).size : body.length;
-                    estimatedEncryptedExtra += Math.ceil(bodyBytes / 3) + 384;
-                }
-            }
-            let currentTabsJSON = JSON.stringify(tabsForMeasure);
-            const fullDocumentJSON = JSON.stringify({ tabs: tabsForMeasure, polls: workspacePolls, dms: globalDms });
-            const workspaceBytes = ((typeof Blob !== 'undefined') ? new Blob([fullDocumentJSON]).size : fullDocumentJSON.length) + estimatedEncryptedExtra;
+            const workspaceEstimate = estimateWorkspaceStorage(tabsData);
+            let currentTabsJSON = JSON.stringify(workspaceEstimate.measured);
+            const workspaceBytes = workspaceEstimate.total;
+            renderWorkspaceStorage(workspaceEstimate);
             if (db && workspaceBytes > MAX_WORKSPACE_BYTES) {
                 setSaveStatus('error');
                 if (!hasWarnedOversize) {
@@ -10465,14 +10906,17 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         if (remoteText === null) continue;
                                     }
                                 }
-                                const base = pickMergeBase(tid, localText, remoteText);
+                                const firstStagedWrite = !cloudTab && safeStorageGet('quickpad_promotion_' + saveToken) === '1';
+                                const base = firstStagedWrite ? '' : pickMergeBase(tid, localText, remoteText);
+                                // A staged note has no remote ancestor; an empty
+                                // cloud slot is not a deletion of that first copy.
                                 // The cloud body can be an earlier save from this device.
                                 // Never merge own history into newer local text: that is
                                 // what pasted the last part of the sentence again.
                                 const remoteIsOwnHistory = isStaleOwnHistoryBody(tid, localText, remoteText);
                                 // No memo inside the retryable transaction. The memo
                                 // is updated only after the commit succeeds.
-                                const mergedText = remoteIsOwnHistory
+                                const mergedText = firstStagedWrite || remoteIsOwnHistory
                                     ? localText
                                     : mergeConcurrentEdits(base, localText, remoteText, 0).text;
                                 const mergeKey = contentFingerprint(base) + '|' + contentFingerprint(remoteText);
@@ -10815,6 +11259,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             && !isTabOrderDirty && !isPollsDirty && !timerMinutes && !noteBurnDirty;
                         if (fullyAcknowledged) {
                             cloudSaveCheckpoint = { token: saveToken, revision };
+                            safeStorageRemove('quickpad_promotion_' + saveToken);
                             cloudSaveUncertain = false;
                         }
                         setSaveStatus(fullyAcknowledged ? 'settled' : 'waiting');
@@ -11166,6 +11611,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         const words = QPSync.countWords(text);
         if (hudWords) hudWords.innerText = words;
         if (hudRead) hudRead.innerText = Math.max(1, Math.ceil(words / 200));
+        updateVisibleNoteSizes();
         if (outlinePanelOpen) scheduleOutlineRender();
         updateTaskProgress(activeEd);
     }
@@ -11258,14 +11704,153 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         }
     }
 
+    // Keep per-note editor history in RAM only. Rebase a local reversal over
+    // a non-overlapping incoming change; never restore an entire stale snapshot.
+    const qpEditorHistory = new Map();
+    let qpApplyingHistory = false;
+    const qpHistoryLimit = 40;
+    const qpHistoryBudget = 2 * 1024 * 1024; // UTF-16 code units across all notes
+    function qpTextChange(before, after) {
+        let start = 0, end = before.length, nextEnd = after.length;
+        while (start < end && start < nextEnd && before[start] === after[start]) start++;
+        while (end > start && nextEnd > start && before[end - 1] === after[nextEnd - 1]) { end--; nextEnd--; }
+        return { start, end, text: after.slice(start, nextEnd) };
+    }
+    function qpRebaseHistory(from, to, current) {
+        const edit = qpTextChange(from, to);
+        let start = edit.start, end = edit.end;
+        if (from !== current) {
+            const remote = qpTextChange(from, current);
+            // Two common-boundary insertions are ambiguous. Refuse to guess.
+            if (remote.start === start && (remote.start === remote.end || start === end)) return null;
+            if (remote.end <= start) {
+                const shift = remote.text.length - (remote.end - remote.start);
+                start += shift; end += shift;
+            } else if (remote.start < end) return null;
+        }
+        if (current.slice(start, end) !== from.slice(edit.start, edit.end)) return null;
+        return { value: current.slice(0, start) + edit.text + current.slice(end), caret: start + edit.text.length };
+    }
+    function qpHistoryTarget(pane) {
+        const ed = pane === 2 ? multiPane2Editor : editor;
+        const id = pane === 2 ? multiPaneTabs.pane2 : activeTabId;
+        const note = id && tabsData[id];
+        if (!ed || !note || ed.readOnly || ed.disabled || isReadOnly || isBurnMode || isDuressUnlocked ||
+            (pane === 2 && multiNoteMode !== 2) || note.is_secret || note.name?.endsWith('.draw')) return null;
+        return { id, ed, note };
+    }
+    function qpRefreshHistoryButtons() {
+        for (const pane of [1, 2]) {
+            const target = qpHistoryTarget(pane);
+            const history = target && qpEditorHistory.get(target.id);
+            for (const action of ['undo', 'redo']) {
+                const button = document.getElementById('qp-' + action + '-' + pane);
+                if (button) button.disabled = !history?.[action].length;
+            }
+        }
+    }
+    function qpTrimHistory() {
+        let size = 0;
+        for (const history of qpEditorHistory.values()) {
+            for (const stack of [history.undo, history.redo]) {
+                if (stack.length > qpHistoryLimit) stack.splice(0, stack.length - qpHistoryLimit);
+                for (const item of stack) size += item.from.length + item.to.length;
+            }
+        }
+        while (size > qpHistoryBudget && qpEditorHistory.size) {
+            const oldest = qpEditorHistory.keys().next().value;
+            const history = qpEditorHistory.get(oldest);
+            const removed = history.undo.shift() || history.redo.shift();
+            if (removed) size -= removed.from.length + removed.to.length;
+            if (!history.undo.length && !history.redo.length) qpEditorHistory.delete(oldest);
+        }
+    }
+    function qpRecordEditorHistory(pane, event) {
+        if (qpApplyingHistory) return;
+        const target = qpHistoryTarget(pane);
+        if (!target) return;
+        const { id, ed, note } = target;
+        const before = note.content || '', after = ed.value;
+        if (before === after) return;
+        const history = qpEditorHistory.get(id) || { undo: [], redo: [] };
+        const last = history.undo.at(-1), now = Date.now();
+        const changed = qpTextChange(before, after);
+        const groupable = event?.inputType === 'insertText' && changed.start === changed.end && changed.text.length === 1;
+        if (groupable && last && last.groupEnd === changed.start && last.from === before && now - last.time <= 700) {
+            last.from = after;
+            last.groupEnd = changed.start + 1;
+            last.time = now;
+        } else {
+            history.undo.push({ from: after, to: before, time: now, groupEnd: groupable ? changed.start + 1 : -1 });
+        }
+        history.redo.length = 0;
+        qpEditorHistory.delete(id);
+        qpEditorHistory.set(id, history);
+        qpTrimHistory();
+        qpRefreshHistoryButtons();
+    }
+    function qpApplyEditorHistory(pane, action) {
+        const target = qpHistoryTarget(pane);
+        if (!target) return;
+        const { id, ed } = target;
+        const history = qpEditorHistory.get(id), entry = history?.[action].at(-1);
+        if (!entry) return;
+        if (pane === 1 && glitchInterval) stopCipherGlitchAnimation();
+        if (pane === 2 && glitchIntervalPane2) stopCipherGlitchAnimationPane2();
+        const current = ed.value;
+        const result = qpRebaseHistory(entry.from, entry.to, current);
+        if (!result) {
+            qpEditorHistory.delete(id);
+            qpRefreshHistoryButtons();
+            showToast('Undo history cleared because an overlapping edit changed this note.', 'info');
+            return;
+        }
+        history[action].pop();
+        history[action === 'undo' ? 'redo' : 'undo'].push({ from: result.value, to: current });
+        qpApplyingHistory = true;
+        try {
+            ed.focus({ preventScroll: true });
+            ed.value = result.value;
+            ed.setSelectionRange(result.caret, result.caret);
+            ed.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: action === 'undo' ? 'historyUndo' : 'historyRedo' }));
+        } finally { qpApplyingHistory = false; }
+        qpTrimHistory();
+        qpRefreshHistoryButtons();
+    }
+    function qpInstallEditorHistory(ed, pane) {
+        if (!ed) return;
+        ed.addEventListener('keydown', e => {
+            if (!(e.ctrlKey || e.metaKey) || e.altKey || e.isComposing) return;
+            const key = e.key.toLowerCase();
+            if (key !== 'z' && key !== 'y') return;
+            if (!qpHistoryTarget(pane)) return;
+            e.preventDefault();
+            qpApplyEditorHistory(pane, key === 'y' || e.shiftKey ? 'redo' : 'undo');
+        }, true);
+        ed.addEventListener('beforeinput', e => {
+            if (!['historyUndo', 'historyRedo'].includes(e.inputType) || !qpHistoryTarget(pane)) return;
+            if (!e.cancelable) return;
+            e.preventDefault();
+            qpApplyEditorHistory(pane, e.inputType === 'historyUndo' ? 'undo' : 'redo');
+        }, true);
+        for (const action of ['undo', 'redo']) {
+            document.getElementById('qp-' + action + '-' + pane)?.addEventListener('click', () => qpApplyEditorHistory(pane, action));
+        }
+    }
+    qpInstallEditorHistory(editor, 1);
+    qpInstallEditorHistory(multiPane2Editor, 2);
+    window.addEventListener('pagehide', () => qpEditorHistory.clear());
+
     // --- Editor Event Handlers ---
     if (editor) {
         editor.addEventListener('focus', () => {
             lastFocusedPane = 1;
+            qpRefreshHistoryButtons();
             updateHUD(editor);
         });
 
-        editor.addEventListener('input', () => {
+        editor.addEventListener('input', e => {
+            qpRecordEditorHistory(1, e);
             if (isBurnMode || isReadOnly) return;
             if (tabsData[activeTabId] && tabsData[activeTabId].is_secret && !tabsData[activeTabId].secret_pass) return;
             lastFocusedPane = 1;
@@ -11509,6 +12094,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 showToast("Sharing is disabled in this mode.", "warning");
                 return;
             }
+            if (isPrivateWorkspace()) {
+                showPrivateSyncOptions();
+                return;
+            }
             syncShareExpirySelectFromState();
             updateShareLinks();
             if (shareModal) shareModal.classList.remove('hidden');
@@ -11607,9 +12196,11 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 return;
             }
             if (glitchInterval) stopCipherGlitchAnimation();
-            if (!db && typeof firebase !== 'undefined' && firebase.firestore) {
-                db = firebase.firestore();
+            if (isPrivateWorkspace()) {
+                showToast("Burn links require a synced workspace. No link was created.", 'info');
+                return;
             }
+            connectCloud();
             if (!db || !navigator.onLine) {
                 showToast("Burn Notes require an active internet connection.", "error");
                 return;
@@ -11688,7 +12279,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
         const confirmed = await showCustomConfirm(
             "💥 Burn Workspace Right Away?",
-            "This will immediately and permanently erase all notes, tabs, whiteboards, chat, and cryptographic keys from the server. All collaborators will instantly lose access. This cannot be undone."
+            "This removes the workspace from this browser and attempts to remove live relay data for synced workspaces. Copies, downloads, and retained backups may remain. You cannot undo this in Quick-Pad."
         );
         if (!confirmed) return;
 
@@ -11719,9 +12310,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     async function fetchBurnNote(tokenKey) {
         try {
-            if (!db && typeof firebase !== 'undefined' && firebase.firestore) {
-                db = firebase.firestore();
-            }
+            connectCloud();
             if (!db) {
                 if (editor) editor.value = "Database connection unavailable. Please check your internet connection.";
                 return;
@@ -11821,11 +12410,15 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     if (timerBtn) {
         timerBtn.addEventListener('click', async () => {
+            if (isPrivateWorkspace()) {
+                showToast('Timed burn is only available in synced workspaces.', 'info');
+                return;
+            }
             if (isReadOnly || isBurnMode || isDuressUnlocked) {
                 showToast("Cannot change auto-destruct timer in this mode.", "warning");
                 return;
             }
-            const mins = await showCustomPrompt("Auto-Destruct Timer", "Enter lifetime in minutes (1–43200, or 0 to disable):", "15");
+            const mins = await showCustomPrompt("Auto-Destruct Timer", "Enter minutes (1–43200, or 0 to disable). Cleanup needs an open Quick-Pad tab and a connection for synced spaces. It cannot erase copies or backups.", "15");
             if (mins === null) return;
             const trimmed = String(mins).trim();
             if (!/^\d+$/.test(trimmed)) {
@@ -12449,30 +13042,53 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
         });
     }
 
-    if (exportJsonBtn) {
-        exportJsonBtn.addEventListener('click', async () => {
-            if (glitchInterval) stopCipherGlitchAnimation();
-            try {
-                // Always strip plaintext secret_pass and preserve secret tab encryption envelopes
-                captureActiveEditorState();
-                const sanitizedTabs = await buildSanitizedTabsSnapshot(tabsData);
-                const backup = {
-                    format: "quickpad-workspace",
-                    version: "5.0",
-                    exported_at: new Date().toISOString(),
-                    // Backups are plaintext by design so they can be re-imported
-                    // without a second secret; label that clearly before download.
-                    encrypted: false,
-                    tab_order: tabOrder.filter(tid => !!sanitizedTabs[tid]),
-                    tabs: sanitizedTabs
-                };
-                showToast("⚠️ JSON backups are unencrypted text files. Store this file securely.", 'warning', 7000);
-                downloadFile(`quickpad-backup-${Date.now()}.json`, JSON.stringify(backup, null, 2), 'application/json');
-            } catch (e) {
-                showToast('Backup could not be prepared.', 'error');
+    let backupExportBusy = false;
+    async function downloadWorkspaceBackup(encrypted) {
+        if (backupExportBusy || isBurnMode || isReadOnly || isDuressUnlocked) return;
+        backupExportBusy = true;
+        const token = currentToken;
+        try {
+            let pass = null;
+            if (encrypted) {
+                pass = await showCustomPrompt('Encrypted workspace backup',
+                    'Use a strong passphrase and keep it somewhere safe. It cannot be recovered. Notes with burn timers are excluded.', '', { password: true });
+                if (pass == null) return;
+                if (pass.trim().length < 12) return showToast('Use a passphrase of at least 12 characters.', 'warning');
+                const verify = await showCustomPrompt('Confirm backup passphrase', 'Enter the same passphrase again.', '', { password: true });
+                if (verify == null) return;
+                if (verify !== pass) return showToast('Passphrases did not match. No backup was downloaded.', 'warning');
+            } else if (!await showCustomConfirm('Download unencrypted backup?',
+                'Anyone with the file can read ordinary notes and note titles. Locked note bodies stay sealed. Notes with burn timers are excluded.')) return;
+            if (!canRestoreBackup(token)) return;
+            captureActiveEditorState();
+            const selected = Object.fromEntries(Object.entries(tabsData).filter(([id]) => !noteBurnAt[id]));
+            if (!Object.keys(selected).length) return showToast('No notes eligible for backup.', 'warning');
+            let stale = false;
+            const tabs = await buildSanitizedTabsSnapshot(selected, () => { stale = true; });
+            if (stale || Object.values(tabs).some(t => t.is_secret && !looksLikeSecretBody(t.encrypted_blob))) {
+                return showToast('A protected note could not be backed up. No file was downloaded.', 'error');
             }
-        });
+            const backup = {
+                format: 'quickpad-workspace', version: '5.0', exported_at: new Date().toISOString(),
+                encrypted: false, tab_order: tabOrder.filter(id => Object.hasOwn(tabs,id)), tabs
+            };
+            const result = encrypted ? {
+                format: 'quickpad-workspace', version: '5.0', encrypted: true,
+                payload: await QP.sealPass(JSON.stringify(backup), pass)
+            } : backup;
+            if (!canRestoreBackup(token)) return;
+            if (encrypted && !result.payload) throw new Error('Could not encrypt backup');
+            const file = JSON.stringify(result, null, 2);
+            if (new Blob([file]).size > BACKUP_FILE_LIMIT || Object.keys(tabs).length > BACKUP_NOTE_COUNT_LIMIT) {
+                return showToast('Backup exceeds the restore limit. No file was downloaded.', 'error');
+            }
+            downloadFile('quickpad-backup-' + Date.now() + (encrypted ? '-encrypted.json' : '-plain.json'), file, 'application/json');
+        } catch (e) {
+            showToast('Backup could not be prepared.', 'error');
+        } finally { backupExportBusy = false; }
     }
+    exportJsonBtn?.addEventListener('click', () => downloadWorkspaceBackup(false));
+    document.getElementById('export-encrypted-backup-btn')?.addEventListener('click', () => downloadWorkspaceBackup(true));
 
     // --- Document Importer (Word .docx, PDF, RTF, Markdown, Code, Text, Backups) ---
     async function extractTextFromPdf(file) {
@@ -12659,7 +13275,18 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
             const sealed = raw.is_secret || raw.locked || raw.is_locked || raw.is_sealed || raw.encrypted_blob ||
                 (typeof content === 'string' && (looksLikeSecretBody(content) || isEnvelopeContent(content))) ||
                 name.startsWith(TAB_NAME_ENVELOPE_PREFIX) || looksLikeSecretBody(name) || isEnvelopeContent(name);
-            if (sealed) return { name: 'Protected note ' + (i + 1), date, type: 'Locked / sealed', reason: 'Skipped: cannot be verified without unlocking' };
+            if (sealed) {
+                const protectedLabel = 'Protected note ' + (i + 1);
+                const blob = raw.encrypted_blob;
+                if (raw.is_secret !== true || typeof blob !== 'string' || !looksLikeSecretBody(blob) ||
+                    blockedBackupIds.has(key) || !key || key.length > 80 ||
+                    new Blob([blob]).size > BACKUP_NOTE_LIMIT * 1.5 ||
+                    name.startsWith(TAB_NAME_ENVELOPE_PREFIX)) {
+                    return { name: protectedLabel, date, type: 'Locked / sealed', reason: 'Skipped: unsupported protected entry' };
+                }
+                return { name: protectedLabel, restoreName: name, date, type: 'Locked / sealed', content: '',
+                    protectedBlob: blob, meta: { pinned: raw.pinned === true, color: normalizeNoteColor(raw.color), labels: normalizeNoteLabels(raw.labels) } };
+            }
             const draw = name.endsWith('.draw');
             const type = draw ? 'Whiteboard' : /\.m(?:d|arkdown)$/i.test(name) ? 'Markdown' :
                 /\.txt$/i.test(name) ? 'Text' : 'Document';
@@ -12761,6 +13388,21 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
 
     async function restoreQuickPadBackup(parsed, filename, token) {
         if (!canRestoreBackup(token)) return;
+        if (parsed.encrypted === true) {
+            try {
+                if (!QP?.isPassphraseEnvelope(parsed.payload) || !QP.isEnvelopeShape(parsed.payload)) throw new Error('Invalid backup');
+                const pass = await showCustomPrompt('Unlock encrypted backup', 'Enter the backup passphrase. Locked notes will keep their original passwords.', '', { password: true });
+                if (pass == null || !canRestoreBackup(token)) return;
+                const plain = await QP.openPass(parsed.payload, pass);
+                if (typeof plain !== 'string' || !plain) throw new Error('Could not open backup');
+                parsed = JSON.parse(plain);
+                if (!looksLikeQuickPadBackup(parsed) || parsed.encrypted !== false) throw new Error('Invalid backup');
+            } catch {
+                showToast('Wrong backup passphrase or invalid backup. No notes were changed.', 'error', 7000);
+                return;
+            }
+        }
+        if (!canRestoreBackup(token)) return;
         const rows = backupNoteRows(parsed);
         if (!rows) {
             showToast('Invalid or unsupported Quick-Pad backup. Try an unencrypted workspace backup with up to 500 notes.', 'error', 6500);
@@ -12788,7 +13430,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
             let tid;
             do { tid = generateToken(); } while (usedIds.has(tid));
             usedIds.add(tid);
-            let name = row.name;
+            let name = row.restoreName || row.name;
             const ext = name.match(/\.[^/.]+$/)?.[0] || '';
             const base = ext ? name.slice(0, -ext.length) : name;
             for (let n = 2; usedNames.has(name.toLowerCase()); n++) {
@@ -12797,17 +13439,33 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
             }
             usedNames.add(name.toLowerCase());
             staged.push([tid, {
-                name, content: row.content, is_encrypted: false, is_secret: false,
+                name, content: row.content, is_encrypted: !!row.protectedBlob, is_secret: !!row.protectedBlob,
+                ...(row.protectedBlob ? { encrypted_blob: row.protectedBlob, lock_epoch: Date.now() } : {}),
                 updated_at: row.date?.getTime() || Date.now(), ...row.meta
             }]);
         }
         const nextTabs = Object.assign(choice.replace ? {} : { ...tabsData }, Object.fromEntries(staged));
-        const projectedSize = new Blob([JSON.stringify({ tabs: nextTabs, polls: workspacePolls, dms: globalDms })]).size;
-        if (projectedSize > MAX_WORKSPACE_BYTES) {
+        const projectedSize = isPrivateWorkspace() ? new Blob([JSON.stringify(nextTabs)]).size : estimateWorkspaceStorage(nextTabs).total;
+        const maxRestoreBytes = isPrivateWorkspace() ? BACKUP_FILE_LIMIT : MAX_WORKSPACE_BYTES;
+        if (projectedSize > maxRestoreBytes) {
             showToast('Nothing was imported. These notes exceed the workspace size limit. Select fewer notes or restore to an empty workspace.', 'error', 8000);
             return;
         }
+        // Stage the encrypted recovery copy before mutating notes or announcing
+        // success. In particular, an unsuccessful replacement must keep the
+        // previous workspace both on screen and in local recovery storage.
+        try {
+            const snapshot = sanitizeTabsSnapshotSync(nextTabs);
+            if (Object.values(snapshot).some(tab => tab.is_secret && !tab.encrypted_blob)) throw new Error('Missing protected note');
+            const cache = sealWorkspaceContent(JSON.stringify(snapshot));
+            if (!cache || !safeStorageSet('quickpad_cached_tabs_' + token, 'QP_LC_ENC1:' + cache)) throw new Error('Storage unavailable');
+            ++tabsCacheWriteGeneration;
+        } catch (_) {
+            showToast('Nothing was imported. Quick-Pad could not save the restore safely on this device.', 'error', 8000);
+            return;
+        }
         if (choice.replace) {
+            qpEditorHistory.clear();
             for (const oldTid of Object.keys(tabsData)) {
                 deletedTabIds.add(oldTid);
                 dirtyTabIds.delete(oldTid);
@@ -13002,10 +13660,10 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
             if (!tab.content.trim() || !/^Guide ⚡(?:-\d+)?$/.test(tab.name || '')) continue;
 
             const hasOlderGuideHeader = /^#\s*⚡?\s*Welcome to QuickPad v[0-9]+(\.[0-9]+)?(\s*Pro)?/i.test(tab.content);
-            const hasExactV50 = tab.content.includes('# ⚡ Welcome to QuickPad v5.0 Pro');
+            const hasCurrentGuide = /^# ⚡ Welcome to QuickPad v5\.(0|1) Pro(?:\r?\n|$)/.test(tab.content);
 
             // Only update the header version line non-destructively so user edits/checklists are never wiped
-            if (hasOlderGuideHeader && !hasExactV50) {
+            if (hasOlderGuideHeader && !hasCurrentGuide) {
                 tab.content = tab.content.replace(/^#\s*⚡?\s*Welcome to QuickPad v[0-9]+(\.[0-9]+)?(\s*Pro)?/i, '# ⚡ Welcome to QuickPad v5.0 Pro');
                 dirtyTabIds.add(tid);
                 upgraded = true;
@@ -13057,7 +13715,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                 senderId: myDeviceId
             });
             saveWorkspace();
-            showToast("Example Guide (v5.0 Pro) loaded into workspace", "success");
+            showToast("Example Guide (v5.1 Pro) loaded into workspace", "success");
         } else {
             // Only match an explicit non-secret Guide tab (never clobber user notes that merely mention QuickPad)
             let existingGuideTid = null;
@@ -13084,7 +13742,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                     senderId: myDeviceId
                 });
                 saveWorkspace();
-                showToast("Updated and switched to Example Guide (v5.0 Pro)", "success");
+                showToast("Updated and switched to Example Guide (v5.1 Pro)", "success");
             } else {
                 const guideTid = 'guide_' + Date.now();
                 tabsData[guideTid] = {
@@ -13105,7 +13763,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                     senderId: myDeviceId
                 });
                 saveWorkspace();
-                showToast("Opened Example Guide (v5.0 Pro) in a new tab", "success");
+                showToast("Opened Example Guide (v5.1 Pro) in a new tab", "success");
             }
         }
     }
@@ -15296,6 +15954,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
     function initWormhole() {
         if (wormholeOpenBtn) {
             wormholeOpenBtn.addEventListener('click', () => {
+                if (isPrivateWorkspace()) return;
                 if (wormholeModal) {
                     wormholeModal.classList.remove('hidden');
                     updateWormholePeersUI();
@@ -15940,10 +16599,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                             name: `Recent Note: ${label}`,
                             shortcut: "Resume",
                             action: async () => {
-                                await flushCurrentNote();
-                                persistActiveHash(r.hash);
-                                window.location.hash = `#${r.hash}`;
-                                window.location.reload();
+                                if (await flushCurrentNote()) await navigateToWorkspace(r.hash);
                             }
                         });
                     }
@@ -16439,8 +17095,15 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
         const pass = await showCustomPrompt("Lock Tab (Nested Vault)", "Enter a secret password for this tab:", "", { password: true });
         if (pass && pass.trim()) {
             const cleanPass = pass.trim();
+            const lockTarget = activeTabId;
+            captureActiveEditorState();
+            const bodyToLock = tab.content || '';
             await warmSecretTabPass(cleanPass);
-            const encryptedBlob = await encryptSecretTabContentAsync(tab.content || '', cleanPass);
+            const encryptedBlob = await encryptSecretTabContentAsync(bodyToLock, cleanPass);
+            if (activeTabId !== lockTarget || tabsData[lockTarget] !== tab || (tab.content || '') !== bodyToLock) {
+                showToast("The note changed before it could be locked. Try again.", 'warning');
+                return;
+            }
             if (!encryptedBlob) {
                 showToast("Could not lock tab: encryption failed. Your note was left unlocked.", 'error', 5000);
                 return;
@@ -16449,19 +17112,25 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
             // checkLockedTabUI() show the vault screen now, rather than waiting
             // for the next reload/tab switch; the encrypted blob is the only
             // copy of the note retained in memory.
-            if (noteViews[activeTabId]) removeNoteViewLink(activeTabId, { clearDoc: true, silent: true }).catch(() => {});
+            const beforeLock = { ...tab };
+            if (tabsData[activeTabId] !== tab) return;
             tab.is_secret = true;
             tab.encrypted_blob = encryptedBlob;
             tab.lock_epoch = Date.now();
             tab.secret_pass = null;
             tab.content = '';
+            // Commit the locked recovery copy before signaling success or revoking links.
+            // Storage failure keeps both the old cache and original in-memory note.
+            if (!persistTabsCacheSync(currentToken)) {
+                Object.assign(tab, beforeLock);
+                showToast("Note was not locked: browser storage could not save it safely.", 'error', 7500);
+                return;
+            }
+            if (noteViews[activeTabId]) removeNoteViewLink(activeTabId, { clearDoc: true, silent: true }).catch(() => {});
+            qpEditorHistory.delete(activeTabId);
             dirtyTabIds.add(activeTabId);
             tabsContentDirty = true;
-            // Hide first, then write the cache synchronously. Hiding must not
-            // wait on multi-tab serialization/PBKDF2; a reload immediately
-            // after this still gets the locked cache entry.
             checkLockedTabUI(activeTabId);
-            const cacheWritten = persistTabsCacheSync(currentToken);
             saveWorkspace();
             if (multiNoteMode === 2 && multiPaneTabs.pane2 === activeTabId) {
                 loadMultiPaneContent(2);
@@ -16472,11 +17141,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                 tab_order: tabOrder,
                 senderId: myDeviceId
             });
-            if (cacheWritten) {
-                showToast("Tab locked. Your note is hidden until you unlock it.", 'success');
-            } else {
-                showToast("Tab locked, but the offline cache could not be updated. Keep this tab open until it syncs.", 'error', 6000);
-            }
+            showToast("Tab locked on this device. Check the save status for cloud sync.", 'success');
         }
     }
 

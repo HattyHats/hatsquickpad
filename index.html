@@ -69,13 +69,14 @@
             <div id="privacy-inspector-btn" class="brand-badge" role="button" tabindex="0" title="QuickPad Zero-Knowledge Workspace • Click for Privacy Inspector">
                 <span class="brand-icon">⚡</span>
                 <span class="brand-title">QUICKPAD</span>
-                <span class="brand-ver-tag">v5.0</span>
+                <span class="brand-ver-tag">v5.1</span>
                 <span class="brand-shield" title="E2EE AES-256 Active • Zero-Knowledge Privacy Inspector">🛡️</span>
             </div>
 
-            <button id="notes-home-btn" class="header-icon-btn notes-home-nav" type="button" title="All notes (Alt+G)" aria-label="All notes">
+            <button id="notes-home-btn" class="header-icon-btn notes-home-nav" type="button" title="All notes (Alt+G)" aria-label="All notes" aria-describedby="note-data-size">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></svg>
                 <span class="notes-home-nav-label">Notes</span>
+                <span id="note-data-size" class="note-data-size" hidden></span>
             </button>
         </div>
 
@@ -85,14 +86,18 @@
             <div class="btn dropdown-group" title="File Actions">
                 <span class="btn-icon">📁</span><span class="btn-text">File</span>
                 <div class="dropdown-menu">
+                    <button id="workspace-size-open" class="menu-action-btn" type="button">Workspace size…</button>
                     <button id="export-md-btn" class="menu-action-btn">
                         <span>📥 Download Markdown (.md)</span>
                     </button>
                     <button id="export-txt-btn" class="menu-action-btn">
                         <span>📄 Download Text (.txt)</span>
                     </button>
+                    <button id="export-encrypted-backup-btn" class="menu-action-btn" type="button">
+                        <span>🔒 Encrypted Workspace Backup (.json)</span>
+                    </button>
                     <button id="export-json-btn" class="menu-action-btn">
-                        <span>📦 Backup All Tabs (.json — Unencrypted)</span>
+                        <span>📦 Plain Workspace Backup (.json)</span>
                     </button>
                     <button id="export-html-btn" class="menu-action-btn" style="color:var(--primary-color);">
                         <span>🔐 Export Encrypted HTML (.html)</span>
@@ -132,6 +137,19 @@
             <div class="btn dropdown-group" title="Edit & Formatting Options">
                 <span class="btn-icon">✏️</span><span class="btn-text">Edit</span>
                 <div class="dropdown-menu">
+
+                    <div class="menu-label">Typography</div>
+                    <div class="menu-row font-size-ctrls" role="group" aria-label="Font size">
+                        <button id="font-dec-btn" type="button" class="font-size-btn" aria-label="Decrease font size">A−</button>
+                        <button id="font-inc-btn" type="button" class="font-size-btn" aria-label="Increase font size">A+</button>
+                        <output id="font-size-label" class="font-size-val" aria-live="polite">16px</output>
+                    </div>
+                    <div class="menu-row font-selector">
+                        <button id="font-mono-btn" class="font-btn active" data-font="mono">Mono</button>
+                        <button id="font-sans-btn" class="font-btn" data-font="sans">Sans</button>
+                        <button id="font-serif-btn" class="font-btn" data-font="serif">Serif</button>
+                    </div>
+                    <div class="menu-divider"></div>
                     <button type="button" id="copy-btn" class="menu-action-btn">
                         <span>📋 Copy Note to Clipboard</span>
                     </button>
@@ -143,18 +161,6 @@
                         <span>⚡ Command Palette</span>
                         <kbd>⌘K</kbd>
                     </button>
-                    <div class="menu-divider"></div>
-                    <div class="menu-label">Typography</div>
-                    <div class="menu-row font-selector">
-                        <button id="font-mono-btn" class="font-btn active" data-font="mono">Mono</button>
-                        <button id="font-sans-btn" class="font-btn" data-font="sans">Sans</button>
-                        <button id="font-serif-btn" class="font-btn" data-font="serif">Serif</button>
-                    </div>
-                    <div class="menu-row font-size-ctrls">
-                        <button id="font-dec-btn" class="menu-action-btn font-size-btn">A-</button>
-                        <span id="font-size-label" class="font-size-val">16px</span>
-                        <button id="font-inc-btn" class="menu-action-btn font-size-btn">A+</button>
-                    </div>
                 </div>
             </div>
 
@@ -285,6 +291,8 @@
                 </div>
             </div>
 
+                <button type="button" class="btn qp-history-btn" id="qp-undo-1" aria-label="Undo note edit" title="Undo note edit" disabled>↶</button>
+                <button type="button" class="btn qp-history-btn" id="qp-redo-1" aria-label="Redo note edit" title="Redo note edit" disabled>↷</button>
             <button id="new-btn" class="btn btn-new-pad" title="Create New Workspace" aria-label="Create new workspace">
                 <span class="btn-icon">✨</span><span class="btn-text">New</span>
             </button>
@@ -313,6 +321,7 @@
     <input type="file" id="restore-backup-input" class="hidden" accept=".json,application/json">
 
     <!-- Workspace Main Editor, Previews & Whiteboard Canvas -->
+    <button id="workspace-size-warning" class="btn" type="button" hidden></button>
     <main id="workspace-main">
         <div id="focus-line-indicator" class="focus-line-indicator"></div>
         <!-- Pane 1 Header Strip (Active when Multi-Note View is active; placed before #editor for clean mobile stacking) -->
@@ -433,8 +442,11 @@
                     <span>📑</span>
                     <span>Pane 2:</span>
                     <select id="multi-pane-2-select" class="multi-pane-tab-select" title="Choose note to display in Pane 2"></select>
+                    <span id="note-data-size-pane2" class="note-data-size" hidden></span>
                 </span>
                 <div class="multi-pane-actions">
+                <button type="button" class="multi-pane-btn qp-history-btn" id="qp-undo-2" aria-label="Undo note edit" title="Undo note edit" disabled>↶</button>
+                <button type="button" class="multi-pane-btn qp-history-btn" id="qp-redo-2" aria-label="Redo note edit" title="Redo note edit" disabled>↷</button>
                     <button type="button" class="multi-pane-btn" id="multi-pane-2-md-btn" title="Toggle Markdown Preview">👁️ Preview</button>
                     <button type="button" class="multi-pane-btn close-pane" id="multi-pane-2-close-btn" title="Close Split Pane">✕</button>
                 </div>
@@ -454,6 +466,7 @@
                     <span id="notes-home-count" class="notes-home-count">0 notes</span>
                     <div class="notes-home-tools">
                         <input id="notes-home-search" class="notes-home-search" type="search" placeholder="Search notes..." autocomplete="off" aria-label="Search notes">
+                        <button id="workspace-back-btn" class="notes-home-new" type="button" hidden>Previous workspace</button>
                         <button id="notes-home-new-btn" class="notes-home-new" type="button" title="Create a new note">＋ New note</button>
                     </div>
                 </div>
@@ -564,6 +577,8 @@
 
         <div class="hud-right-section">
             <!-- Explicit Auto-Save & Cryptographic Sync Status Indicator -->
+            <span id="workspace-private-badge" class="workspace-private-badge" hidden>Private on this device</span>
+            <button id="sync-current-note" type="button" class="hud-tool-menu-btn" hidden>Sync note</button>
             <div id="hud-save-status" class="hud-save-status saving" role="status" aria-live="polite" aria-atomic="true">
                 <span class="save-status-dot" aria-hidden="true"></span>
                 <span id="hud-save-text">Checking save status…</span>
@@ -696,12 +711,12 @@
         <div class="modal-content modal-standard info-modal-content">
             <span id="close-info" class="close-btn" role="button" tabindex="0" aria-label="Close">&times;</span>
             <div class="text-center" style="margin-bottom: 20px;">
-                <div class="splash-badge" style="display:inline-block;margin-bottom:8px;">VERSION 5.0 PRO</div>
+                <div class="splash-badge" style="display:inline-block;margin-bottom:8px;">VERSION 5.1 PRO</div>
                 <h2 class="neon-text" style="font-size: 1.8rem; margin-bottom: 4px;">QuickPad</h2>
-                <p style="color: var(--primary-color); font-family: monospace; font-size: 0.85rem;">Zero-Knowledge Real-Time Scratchpad • v5.0 Pro</p>
+                <p style="color: var(--primary-color); font-family: monospace; font-size: 0.85rem;">Zero-Knowledge Real-Time Scratchpad • v5.1 Pro</p>
             </div>
             
-            <p class="info-intro">QuickPad is a hyper-fast, serverless scratchpad that syncs instantly across your devices. Engineered for pure speed and absolute privacy: <strong>no accounts, no trackers, and no server-side plaintext storage</strong>. Open the link, type, and share.</p>
+            <p class="info-intro">QuickPad is a hyper-fast, serverless scratchpad that syncs instantly across your devices. Designed for private writing and optional encrypted collaboration: <strong>no accounts, no trackers, and no server-side plaintext storage</strong>. Open the link, type, and share.</p>
             
             <div class="feature-section-title">✨ Key Features &amp; Capabilities</div>
             <ul class="feature-list">
@@ -849,7 +864,7 @@
                 <div class="step-card">
                     <div class="step-num">3</div>
                     <div class="step-body">
-                        <strong>Zero-Knowledge Guarantee:</strong> The relay only receives the authenticated ciphertext shown above — no note bodies, no drawings, no tab names, and no Wormhole file metadata or WebRTC SDP addresses. Presence metadata (display name, avatar, cursor position, tab count) is still visible to the relay, so share links with people you trust.
+                        <strong>Zero-Knowledge Guarantee:</strong> The relay only receives the authenticated ciphertext shown above — no note bodies, no drawings, no tab names, and no Wormhole file metadata or WebRTC SDP addresses. The relay still sees collaboration metadata, including display names, avatars, cursor positions, timestamps and poll activity. Share links only with people you trust.
                     </div>
                 </div>
             </div>
@@ -872,6 +887,37 @@
     </button>
 
     <!-- Share Modal -->
+    <dialog id="note-mode-dialog" class="workspace-mode-dialog" aria-labelledby="note-mode-title">
+        <h2 id="note-mode-title">New note</h2>
+        <label for="note-mode-name">Note name</label>
+        <input id="note-mode-name" class="share-url-input" type="text" maxlength="64" autocomplete="off">
+        <p id="note-mode-help">Use .draw for a whiteboard. Pick where this note will be saved.</p>
+        <form method="dialog" class="workspace-mode-choices">
+            <button id="note-mode-private" value="private" class="btn" type="submit">Only on this device</button>
+            <button id="note-mode-sync" value="synced" class="btn" type="submit">Sync across devices</button>
+            <button id="note-mode-cancel" value="cancel" class="btn" type="submit">Cancel</button>
+        </form>
+        <p id="note-mode-location"></p>
+    </dialog>
+    <dialog id="workspace-mode-dialog" class="workspace-mode-dialog" aria-labelledby="workspace-mode-title">
+        <h2 id="workspace-mode-title">New workspace</h2>
+        <p>Choose where Quick-Pad saves your notes.</p>
+        <div class="workspace-mode-choices">
+            <button id="workspace-new-private" type="button" class="btn primary-action">Private on this device</button>
+            <button id="workspace-new-synced" type="button" class="btn">Encrypted sync</button>
+        </div>
+        <p>Private notes stay in this browser. Encrypted sync sends sealed notes and basic collaboration activity to the relay.</p>
+        <form method="dialog"><button class="btn">Cancel</button></form>
+    </dialog>
+    <dialog id="workspace-private-dialog" class="workspace-mode-dialog" aria-labelledby="workspace-private-title">
+        <h2 id="workspace-private-title">Private on this device</h2>
+        <p>Notes and activity in this workspace are not sent to the relay. Clearing browser data can remove these notes, so keep a backup.</p>
+        <p>Syncing one note creates a separate encrypted copy. Other notes will not be sent, and your private original stays on this device.</p>
+        <button id="workspace-sync-one-note" type="button" class="btn primary-action">Sync this note</button>
+        <button id="workspace-enable-sync" type="button" class="btn">Sync a copy of the whole workspace</button>
+        <form method="dialog"><button class="btn">Close</button></form>
+    </dialog>
+
     <div id="share-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Share Workspace">
         <div class="modal-content modal-standard">
             <span id="close-share" class="close-btn" role="button" tabindex="0" aria-label="Close">&times;</span>
@@ -904,7 +950,7 @@
                     </select>
                     <button type="button" id="share-revoke-btn" class="btn share-revoke-btn" title="Clear the current view link and create a new key">Revoke &amp; New Link</button>
                 </div>
-                <span class="input-hint share-expiry-hint" id="share-expiry-hint">Set an expiry to limit how long this view link works. Revoking clears the current snapshot for everyone and makes a fresh link.</span>
+                <span class="input-hint share-expiry-hint" id="share-expiry-hint">Set an expiry to limit how long this view link works. Revoking removes access through this link, but cannot take back copies someone already saved.</span>
             </div>
 
             <!-- Optional Password Protection for Read-Only Link -->
@@ -941,7 +987,7 @@
                 <h2 class="neon-text modal-title" style="margin:0;color:#ff0055;">Burn Note Link Created</h2>
             </div>
             <p class="modal-subtitle" style="color:#94a3b8;font-size:0.85rem;margin-bottom:18px;">
-                This self-destructing link is encrypted end-to-end. Once opened by your recipient, it will be <strong>permanently deleted</strong> after reading.
+                This link opens an encrypted, one-time copy. The first successful open removes the live copy from the relay. Screenshots, downloads, and retained backups can still exist.
             </p>
 
             <div class="form-group">
@@ -959,8 +1005,8 @@
                 <div style="font-weight:600;margin-bottom:4px;color:#fff;">ℹ️ Security & Workspace Status:</div>
                 <ul style="margin:0;padding-left:18px;color:#94a3b8;">
                     <li>Zero-Knowledge: Decryption key is in the link anchor, never sent to the server.</li>
-                    <li>Single View: Ciphertext is shredded from the server upon initial opening.</li>
-                    <li>Your workspace remains active and unharmed.</li>
+                    <li>Single-use: opening consumes the live copy. It doesn’t erase other copies.</li>
+                    <li>Your workspace remains open. If you shared a selection, Quick-Pad removes that selection from the source note.</li>
                 </ul>
             </div>
 
@@ -1464,6 +1510,8 @@
             <button id="nmp-label-add" type="button">Add</button>
         </div>
         <div class="nmp-divider"></div>
+        <button id="nmp-storage" class="nmp-row" type="button"><span aria-hidden="true">⇄</span><span id="nmp-storage-label">Sync note</span></button>
+        <button id="nmp-download" class="nmp-row" type="button"><span>↓</span><span>Download note</span></button>
         <button id="nmp-share" class="nmp-row" type="button"><span>🔗</span><span>Share view link</span></button>
         <button id="nmp-burn" class="nmp-row" type="button"><span>🔥</span><span id="nmp-burn-text">Set burn timer</span></button>
         <div class="nmp-divider"></div>
@@ -1474,6 +1522,21 @@
         <button id="nmp-open" class="nmp-row" type="button"><span>↗</span><span>Open note</span></button>
         <p class="nmp-schema">🔒 Pins, colors and labels are encrypted with your notes before sync.</p>
     </div>
+
+    <dialog id="workspace-size-dialog" aria-labelledby="workspace-size-title">
+        <h2 id="workspace-size-title">Workspace size</h2>
+        <p id="workspace-size-summary"></p>
+        <p>Split a note by creating a separate encrypted workspace. The original stays here. Locked and timed notes cannot be split.</p>
+        <ul id="workspace-size-rows"></ul>
+        <p id="workspace-size-status" role="status"></p>
+        <div id="workspace-size-result" hidden>
+            <label for="workspace-size-link">New workspace edit link (keep private)</label>
+            <input id="workspace-size-link" type="text" readonly>
+            <button id="workspace-size-copy" class="btn" type="button">Copy link</button>
+            <a id="workspace-size-open-copy" target="_blank" rel="noopener noreferrer">Open copy in new tab</a>
+        </div>
+        <button id="workspace-size-close" class="btn" type="button">Close</button>
+    </dialog>
 
     <!-- Toast Notifications Container -->
     <div id="toast-container" class="toast-container"></div>

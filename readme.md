@@ -1,8 +1,17 @@
-# QuickPad ⚡ (v5.0 Pro — Zero-Knowledge Real-Time Scratchpad)
+# QuickPad ⚡ (v5.1 Pro — Zero-Knowledge Real-Time Scratchpad)
 
 QuickPad is a hyper-fast, serverless, real-time scratchpad engineered for absolute privacy and frictionless productivity. Designed to eliminate the bloat of modern note-taking: **no logins, no accounts, no tracking cookies, and no data harvesting**. You open the link, type, sketch, format, and collaborate.
 
 Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files, drawings, and direct messages are encrypted locally on your device using **AES-256** before they ever leave browser RAM. Decryption keys are generated in the browser and carried in the URL fragment (`#`); they are never sent over network requests. Even the database administrator and relay servers cannot read your data. For one-click resume, this browser may keep the current workspace link in local storage—clear site data to remove it.
+
+### What’s new in v5.1
+
+- New visitors start in a device-only workspace. **New Workspace** lets you choose **Private on this device** or **Encrypted sync**. Existing edit and view links retain their behavior. **New note** also asks where to save the note. Choosing a different mode opens a separate workspace, and Notes Home provides a **Previous workspace** button. In a private note, **Sync note** copies just that note to a new encrypted shared workspace without moving the other notes. Device-only notes and activity are not sent to Firestore. Share opens the option to create a separate synced copy; it does not change or delete your private original. Burn-timed notes are not copied.
+- A local checkpoint is kept if a later write runs out of storage. Quick-Pad reports failure rather than deleting other workspaces’ recovery copies. Browser storage is still not a backup: clearing site data or losing the device may remove private notes.
+- A subtle size next to the editor title and on note cards shows note data before encryption. Top and Tools menus open on click or keyboard, not hover.
+- Use **Workspace storage** to review estimated encrypted document size and per-note costs. For eligible synced notes, make a separate encrypted document, verify its edit link, then remove the original manually if desired. This avoids losing the original on a failed or concurrent move.
+- Undo and redo keep bounded per-note history in the current session. History is not saved or synced; it is cleared on workspace changes and is not collected for protected notes. Overlapping collaborator changes can invalidate an undo.
+- The relay sees collaboration metadata such as profile names, avatars, cursors, device identifiers and timing. Expiration and Burn do not erase external copies or backups. Browser-side cleanup requires a running tab and a connection for synced data.
 
 ### 🌐 Live Website: [https://www.quickpad.org/](https://www.quickpad.org/)
 
@@ -127,7 +136,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 - ⌨️ **Command Palette (`⌘K` / `Ctrl+K`):** Instant keyboard command center to trigger any action, format, download, or switch tabs effortlessly.
 - ☑️ **Interactive Markdown Task Meter:** Real-time HUD counter detects `- [ ]` markdown checkboxes and displays active completion percentages (`☑️ 3/5 (60%)`).
 - 🍅 **Customizable Pomodoro Focus Timer:** Integrated sprint timer in the bottom HUD with audio chime completion notifications. Click the timer display anytime to customize the sprint duration (1–360 minutes) to match your workflow.
-- 📁 **File Export & Import:** Download notes as Markdown (`.md`), plain text (`.txt`), encrypted HTML (`.html`), beautiful PNG image cards (`.png`), or export complete multi-tab workspace backups (`.json`). JSON backups are intentionally unencrypted so they can be re-imported without a second secret—store those files securely.
+- 📁 **File Export & Import:** Download notes as Markdown (`.md`), plain text (`.txt`), encrypted HTML (`.html`), beautiful PNG image cards (`.png`), or export complete multi-tab workspace backups (`.json`). Choose Encrypted Workspace Backup to keep notes and titles private in the exported file. Save its passphrase separately; it cannot be recovered. Plain JSON has a warning before download and remains importable. Restored locked notes still need their original passwords. Timed-burn notes are excluded. The note menu also has a Download note action for an explicitly confirmed unencrypted text, Markdown or whiteboard image file. Backups contain notes, not chat or sharing links.
 
 ---
 
@@ -135,7 +144,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 
 - 🖥️ **Adaptive Multi-Stage Desktop Responsiveness:** Automatically collapses top menu buttons into sleek glass icon buttons and streamlines the bottom HUD into an ultra-clean 28px status bar with an interactive `⚡ Tools` dropup menu, ensuring tabs and notes have maximum breathing room with zero overflow.
 - 📲 **Fluid Touch Navigation:** The bottom Live HUD supports smooth drag-and-swipe horizontal scrolling with hidden scrollbars, optimized for smartphones, tablets, and desktops alike.
-- 📴 **Progressive Web App (PWA v167):** Full offline caching with Service Worker v167, background sync resilience, and installability to home screens on iOS, Android, macOS, and Windows.
+- 📴 **Progressive Web App (PWA v172):** Full offline caching with Service Worker v172, background sync resilience, and installability to home screens on iOS, Android, macOS, and Windows.
 - 🌗 **Split View & Markdown:** Side-by-side live Markdown preview with automated syntax highlighting via Highlight.js and interactive task list checkboxes.
 - 🔤 **Typography Controls:** Switch between Monospace (`Fira Code`), Sans-Serif (`Inter`), and Serif (`Lora`) typography with instant font size scaling (`A-` / `A+`).
 - 🎨 **Custom Themes & Screensaver:** 6 cyber neon themes, custom hex background picker, and customizable idle Matrix screensaver.
@@ -182,7 +191,7 @@ QuickPad is engineered for **zero trust and total anonymity**. It uses a serverl
 *   **Relayed Peer Privacy:** Relayed notes, whiteboards, and DMs never expose your IP address to collaborators (direct WebRTC P2P Wormhole file beams negotiate peer-to-peer routes only when you explicitly initiate/accept a transfer).
 *   **Authenticated Encryption:** Notes, whiteboard canvases, live strokes and tab names are sealed locally in a **QPV3 envelope** (AES-256-CBC + HMAC-SHA256, fresh IV per payload). Workspace keys use a SHA-512 key schedule; passphrase-protected tabs and standalone vaults use **PBKDF2-SHA256 at 600,000 iterations** (150,000-recorded fallback where WebCrypto is unavailable). Direct messages are encrypted using **RSA-OAEP 2048-bit with SHA-256** and CSPRNG hybrid session keys. Tabs written by older releases keep their original CryptoJS bodies and plaintext names until that tab is next saved, then upgrade to QPV3. Legacy CryptoJS vaults carry no integrity tag, so a wrong passphrase can yield garbage instead of a clean rejection; QPV3 vaults reject a wrong key.
 *   **No Third-Party Code at Runtime:** Every script library is served from this origin and pinned with a subresource-integrity hash (including Mermaid, PDF.js and Mammoth, which load on demand). Fonts and stylesheets are self-hosted too; SRI cannot cover `@font-face`, and stylesheet hashes would have to be skipped for `file://` pages, so those rely on the strict `script-src 'self'` Content-Security-Policy (with `X-Frame-Options: DENY`, `nosniff` and a no-referrer policy on hosts that apply the bundled `_headers`/`vercel.json`).
-*   **Burn Cleanup:** Once a workspace is burned or reaches expiration, the live tabs, strokes, and keys are removed from the workspace. The host may keep older copies in backups for its retention period. Burn is not a guarantee of forensic erasure.
+*   **Burn Cleanup:** Once a workspace is burned or reaches expiration, an active Quick-Pad tab attempts to remove live tabs, strokes, and keys. Cleanup may need a connection or another visit; copies and host backups can still exist. Burn is not a guarantee of forensic erasure.
 
 ### Firestore Security Rules
 To prevent web scrapers from mass-downloading ciphertext, the database explicitly bans listing documents. Live notes live under a one-way document id (`workspace_<sha256(edit-key)>`); the edit key itself never reaches Firestore. The sealed read-only snapshot lives under a second one-way id (`workspace_view_<sha256(view-key)>`). The bare workspace id is legacy read-only. A known workspace id can read only legacy ciphertext; it cannot read, change, or delete a live note or its snapshot.

@@ -1,9 +1,9 @@
 {
   "name": "quickpad",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "private": true,
   "scripts": {
-    "test:local": "node tests/sync-engine.mjs && node tests/merge-regression.mjs && node tests/local-browser.cjs",
+    "test:local": "node tests/sync-engine.mjs && node tests/merge-regression.mjs && node tests/local-browser.cjs && node tests/private-workspace.cjs && node tests/editor-undo.cjs && node tests/workspace-size.cjs",
     "test": "npm run test:engine && npm run test:merge && npm run test:clients && npm run test:extra && npm run test:lock",
     "test:engine": "node tests/sync-engine.mjs",
     "test:merge": "node tests/merge-regression.mjs",

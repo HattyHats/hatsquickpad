@@ -671,8 +671,6 @@ body, html {
     box-shadow: 0 16px 36px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255,255,255,0.08);
     z-index: 500;
 }
-.dropdown-group:hover .dropdown-menu,
-.dropdown-group.active .dropdown-menu,
 .dropdown-menu.show {
     opacity: 1 !important;
     visibility: visible !important;
@@ -5648,3 +5646,74 @@ body.reduce-motion .glitch-text::after { display: none !important; }
     .outline-panel { right: 8px; left: 8px; width: auto; top: calc(var(--header-height) + 38px); }
     .shortcuts-grid { grid-template-columns: 1fr; }
 }
+
+/* Device-only workspace controls */
+.workspace-mode-dialog {
+    width: min(30rem, calc(100% - 2rem)); max-height: 85dvh; overflow: auto;
+    padding: 1.25rem; border-radius: 1rem;
+    border: 1px solid var(--border-color, #466174);
+    background: var(--bg-card, #14202e); color: var(--text-primary, #e6eff9);
+    background-color: var(--bg-secondary, #14202e);
+}
+.workspace-mode-dialog::backdrop { background: rgba(0,0,0,.68); }
+.workspace-mode-dialog h2 { margin-top: 0; }
+.workspace-mode-dialog p { line-height: 1.45; }
+.workspace-mode-dialog form { margin-top: .75rem; }
+.workspace-mode-choices { display: flex; flex-wrap: wrap; gap: .55rem; }
+.workspace-mode-dialog .btn { min-height: 42px; white-space: normal; }
+.workspace-private-badge:not([hidden]) { white-space: nowrap; font-size: .7rem; padding: .2rem .45rem; }
+.qp-private-workspace #live-peers-container,
+.qp-private-workspace .hud-voice-pill,
+.qp-private-workspace #hud-dictate-btn,
+.qp-private-workspace #hud-voice-mask-tool-btn,
+.qp-private-workspace #burn-btn,
+.qp-private-workspace #timer-btn,
+.qp-private-workspace #nmp-burn,
+.qp-private-workspace #wormhole-open-btn { display: none !important; }
+
+/* Editor history remains reachable while the on-screen keyboard is open. */
+.qp-history-btn { min-inline-size: 32px; min-block-size: 32px; padding: 2px 5px; font-size: 1.05rem; }
+.qp-history-btn:disabled { opacity: .45; cursor: default; }
+/* Workspace size review */
+#workspace-size-dialog {
+    color: var(--text-color, #e5eefb);
+    background: var(--surface-color, #111a28);
+    border: 1px solid var(--primary-color, #69b7ff);
+    border-radius: .8rem;
+    width: min(36rem, calc(100% - 1.5rem));
+    max-height: calc(100dvh - 2rem);
+    overflow: auto;
+    padding: 1rem;
+}
+#workspace-size-dialog::backdrop { background: rgb(0 0 0 / 65%); }
+#workspace-size-dialog p { margin-block: .65rem; }
+#workspace-size-rows { padding: 0; list-style: none; }
+#workspace-size-rows li { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; justify-content:space-between; padding:.4rem 0; border-bottom: 1px solid rgb(140 160 180 / 25%); }
+#workspace-size-rows span { overflow-wrap: anywhere; }
+#workspace-size-link { width:100%; margin-block:.4rem; }
+#workspace-size-close { margin-top:.65rem; }
+#workspace-size-warning:not([hidden]) { align-self:center; margin:.3rem auto; color:#ffca63; }
+#workspace-size-warning[hidden] { display:none; }
+
+/* Keep both size controls fully visible even in a narrow Edit menu. */
+.menu-row.font-size-ctrls { gap: .3rem; flex-wrap: nowrap; }
+.font-size-ctrls .font-size-btn {
+    width: auto; flex: 0 0 auto; min-inline-size: 42px; min-block-size: 40px;
+    padding: .2rem .45rem; background: transparent;
+    border: 1px solid var(--border-color); border-radius: .45rem;
+    color: var(--text-color); cursor: pointer; font-weight: 650;
+}
+.font-size-ctrls .font-size-btn:hover { background: var(--border-color); }
+.font-size-ctrls .font-size-btn:disabled { opacity: .5; cursor: default; }
+.font-size-ctrls output { padding-inline: .25rem; white-space: nowrap; color: var(--text-muted); }
+#note-mode-name { box-sizing: border-box; width: 100%; margin-top: .35rem; }
+#note-mode-location { font-size: .87rem; }
+.notes-home-open #sync-current-note { display: none; }
+
+#workspace-back-btn[hidden], #sync-current-note[hidden] { display: none !important; }
+#workspace-back-btn:not([hidden]) { white-space: normal; }
+
+/* Passive note-data indicator. The detailed budget remains in File → Workspace storage. */
+.note-data-size { color: var(--text-muted); font-size: .69rem; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.note-data-size[hidden] { display: none !important; }
+.notes-home-nav .note-data-size { flex-shrink: 0; padding-inline-start: .3rem; border-inline-start: 1px solid var(--border-color); }

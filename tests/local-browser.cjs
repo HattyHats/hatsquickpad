@@ -11,7 +11,7 @@ const server=require('node:http').createServer((req, res) => {
 (async() => {
     await new Promise(r => server.listen(0, '127.0.0.1', r));
     const origin = 'http://127.0.0.1:'+server.address().port;
-    const browser = await chromium.launch({args:['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'], channel:process.env.QP_BROWSER||undefined});
+    const browser = await chromium.launch({args:['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'], channel:process.env.QP_BROWSER||undefined, executablePath:process.env.QP_CHROMIUM||undefined});
     try {
         await exerciseQuickPad(browser, origin);
     } finally {
@@ -166,8 +166,8 @@ async function exerciseQuickPad(browser, origin) {
     await el('shortcuts-modal').waitFor({ state: 'hidden' });
 
     await el('notes-home-new-btn').click();
-    await el('dialog-input').fill('outline.md');
-    await el('dialog-confirm-btn').click();
+    await el('note-mode-name').fill('outline.md');
+    await el('note-mode-sync').click();
     await poll(() => { const ed = document.getElementById('editor'); return ed && !ed.readOnly && ed.offsetParent !== null; });
     const outlineBody = '# Alpha\nintro\n## Beta\n```js\n# not heading\n```\n### Gamma';
     await el('editor').fill(outlineBody);
@@ -439,7 +439,10 @@ async function exerciseQuickPad(browser, origin) {
     await el('preview').locator('strong').waitFor();
     await click('split-toggle-btn');
     const download = async id => {
-        const [d]=await Promise.all([p.waitForEvent('download'), click(id)]);
+        const pending = p.waitForEvent('download');
+        await click(id);
+        if (id === 'export-json-btn') await el('dialog-confirm-btn').click();
+        const d = await pending;
         return fs.readFileSync(await d.path());
     };
     const backup = await download('export-json-btn');
@@ -484,6 +487,35 @@ async function exerciseQuickPad(browser, origin) {
     assert.ok(!lockedBackup.includes('private sample body')&&!lockedBackup.includes('test-only-passphrase'));
     assert.ok(Object.values(JSON.parse(lockedBackup).tabs).some(t => t.is_secret&&t.encrypted_blob));
     console.log('ok lock, bad password, unlock, protected backup');
+    const newBackup = p.waitForEvent('download');
+    await click('export-encrypted-backup-btn');
+    await el('dialog-input').fill('backup-passphrase-for-test');
+    await el('dialog-confirm-btn').click();
+    await el('dialog-input').fill('backup-passphrase-for-test');
+    await el('dialog-confirm-btn').click();
+    const encryptedBackup = fs.readFileSync(await (await newBackup).path());
+    assert.ok(JSON.parse(encryptedBackup).encrypted);
+    assert.ok(!encryptedBackup.toString().includes('private sample body'));
+    await el('restore-backup-input').setInputFiles(file('encrypted-backup.json', encryptedBackup));
+    await el('dialog-input').fill('wrong-backup-passphrase');
+    await el('dialog-confirm-btn').click();
+    await p.getByText('Wrong backup passphrase or invalid backup. No notes were changed.').waitFor();
+    assert.equal(await ed.inputValue(), 'private sample body');
+    await el('restore-backup-input').setInputFiles(file('encrypted-backup.json', encryptedBackup));
+    await el('dialog-input').fill('backup-passphrase-for-test');
+    await el('dialog-confirm-btn').click();
+    await el('restore-backup-list').getByText('Locked / sealed', {exact:false}).waitFor();
+    await el('restore-backup-list').locator('label').filter({hasText:'Locked / sealed'}).locator('input').check();
+    await el('restore-backup-copies').click();
+    await p.getByText(/Imported 1 copy/).first().waitFor();
+    await el('locked-tab-overlay').waitFor();
+    await el('locked-tab-pass-input').fill('test-only-passphrase');
+    await el('locked-tab-unlock-btn').click();
+    await el('locked-tab-overlay').waitFor({state:'hidden'});
+    await p.locator('#editor:not(.cipher-decrypting)').waitFor();
+    assert.equal(await ed.inputValue(), 'private sample body');
+    console.log('ok encrypted backup rejects wrong password and restores note still protected');
+
 
     await p.setViewportSize({width:1366, height:850});
     await ed.fill('console.log(6 * 7)');
@@ -510,8 +542,8 @@ async function exerciseQuickPad(browser, origin) {
 
     await click('notes-home-btn');
     await el('notes-home-new-btn').click();
-    await el('dialog-input').fill('sketch.draw');
-    await el('dialog-confirm-btn').click();
+    await el('note-mode-name').fill('sketch.draw');
+    await el('note-mode-sync').click();
     const canvas = el('whiteboard-canvas');
     await canvas.waitFor();
     await wait(400);
