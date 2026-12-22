@@ -50,7 +50,7 @@ async function updateWorker(p) {
     await poll(p,()=>!!document.getElementById('note-data-size'));
     await poll(p,async()=>{
         const names=await caches.keys();
-        return names.includes('quickpad-v172') && !names.includes('quickpad-v171') && !names.includes('quickpad-v168') && !names.includes('quickpad-v170') && !!navigator.serviceWorker.controller;
+        return names.includes('quickpad-v173') && !names.includes('quickpad-v172') && !names.includes('quickpad-v171') && !names.includes('quickpad-v168') && !names.includes('quickpad-v170') && !!navigator.serviceWorker.controller;
     });
     // The old controller can trigger its own safe reload while this page
     // is booting. Observe the settled new entry point before clicking.
@@ -145,7 +145,7 @@ async function updateWorker(p) {
         await openCard(guest.p,'Legacy regular');
         await editorValue(guest.p,regular);
         await guest.ctx.close();
-        console.log('PASS: v168 notes kept their IDs and exact content, prior lock password and same cloud edit link after v172.');
+        console.log('PASS: v168 notes kept their IDs and exact content, prior lock password and same cloud edit link after v173.');
 
         await updateWorker(q);
         assert.equal(new URL(q.url()).hash,priorHash);

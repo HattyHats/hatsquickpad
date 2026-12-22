@@ -80,6 +80,21 @@ async function exerciseQuickPad(browser, origin) {
     await p.locator('.nh-card').first().click();
 
     const ed = el('editor');
+    async function editHistory(action) {
+        const trigger = p.locator('.dropdown-group[title="Edit & Formatting Options"]');
+        await trigger.scrollIntoViewIfNeeded();
+        if (await trigger.getAttribute('aria-expanded') === 'false') {
+            await p.waitForTimeout(100);
+            await trigger.click();
+        }
+        const button = el('qp-edit-' + action);
+        assert.ok(await button.isEnabled());
+        const box = await button.boundingBox();
+        assert.ok(box && box.x >= 0 && box.x + box.width <= p.viewportSize().width);
+        await button.click();
+    }
+    assert.equal(await p.locator('#app-header .qp-history-btn, .multi-pane-header .qp-history-btn').count(),0);
+
     await ed.fill('Local words');
     await ed.press('Control+z');
     assert.equal(await ed.inputValue(), '');
@@ -88,19 +103,21 @@ async function exerciseQuickPad(browser, origin) {
 
     // Simulate the editor update made by a collaborator without creating a local edit.
     await ed.evaluate(e => { e.value += ' remote tail'; });
-    await el('qp-undo-1').click();
+    await editHistory('undo');
     assert.equal(await ed.inputValue(), ' remote tail');
-    await el('qp-redo-1').click();
+    await editHistory('redo');
     assert.equal(await ed.inputValue(), 'Local words remote tail');
     await ed.evaluate(e => { e.value = 'Local work remote tail'; });
-    await el('qp-undo-1').click();
+    await editHistory('undo');
     assert.equal(await ed.inputValue(), 'Local work remote tail');
 
-    await p.setViewportSize({width:375,height:760});
+    await p.setViewportSize({width:320,height:650});
+    await wait(650);
+    const beforeTouch = await ed.inputValue();
     await ed.fill('Touch edit');
-    await el('qp-undo-1').click();
-    assert.equal(await ed.inputValue(), 'Local words remote tail');
-    await el('qp-redo-1').click();
+    await editHistory('undo');
+    assert.equal(await ed.inputValue(), beforeTouch);
+    await editHistory('redo');
     assert.equal(await ed.inputValue(), 'Touch edit');
     await p.setViewportSize({width:1366,height:850});
     await click('multi-note-2-btn');
@@ -108,11 +125,11 @@ async function exerciseQuickPad(browser, origin) {
     await pane2.waitFor({state:'visible'});
     const original2 = await pane2.inputValue();
     await pane2.fill('Second pane');
-    await el('qp-undo-2').click();
+    await editHistory('undo');
     assert.equal(await pane2.inputValue(), original2);
-    await el('qp-redo-2').click();
+    await editHistory('redo');
     assert.equal(await pane2.inputValue(), 'Second pane');
     assert.deepEqual(errors, []);
     await ctx.close();
-    console.log('PASS: desktop shortcuts, mobile toolbar, remote non-overlap and conflict safety, split-pane editor history.');
+    console.log('PASS: desktop shortcuts, 320px Edit menu, remote non-overlap and conflict safety, split-pane editor history.');
 }

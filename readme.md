@@ -10,7 +10,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 - A local checkpoint is kept if a later write runs out of storage. Quick-Pad reports failure rather than deleting other workspaces’ recovery copies. Browser storage is still not a backup: clearing site data or losing the device may remove private notes.
 - A subtle size next to the editor title and on note cards shows note data before encryption. Top and Tools menus open on click or keyboard, not hover.
 - Use **Workspace storage** to review estimated encrypted document size and per-note costs. For eligible synced notes, make a separate encrypted document, verify its edit link, then remove the original manually if desired. This avoids losing the original on a failed or concurrent move.
-- Undo and redo keep bounded per-note history in the current session. History is not saved or synced; it is cleared on workspace changes and is not collected for protected notes. Overlapping collaborator changes can invalidate an undo.
+- **Edit → Undo / Redo** and the keyboard shortcuts keep bounded per-note history in the current session. History is not saved or synced; it is cleared on workspace changes and is not collected for protected notes. Overlapping collaborator changes can invalidate an undo.
 - The relay sees collaboration metadata such as profile names, avatars, cursors, device identifiers and timing. Expiration and Burn do not erase external copies or backups. Browser-side cleanup requires a running tab and a connection for synced data.
 
 ### 🌐 Live Website: [https://www.quickpad.org/](https://www.quickpad.org/)
@@ -144,7 +144,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 
 - 🖥️ **Adaptive Multi-Stage Desktop Responsiveness:** Automatically collapses top menu buttons into sleek glass icon buttons and streamlines the bottom HUD into an ultra-clean 28px status bar with an interactive `⚡ Tools` dropup menu, ensuring tabs and notes have maximum breathing room with zero overflow.
 - 📲 **Fluid Touch Navigation:** The bottom Live HUD supports smooth drag-and-swipe horizontal scrolling with hidden scrollbars, optimized for smartphones, tablets, and desktops alike.
-- 📴 **Progressive Web App (PWA v172):** Full offline caching with Service Worker v172, background sync resilience, and installability to home screens on iOS, Android, macOS, and Windows.
+- 📴 **Progressive Web App (PWA v173):** Full offline caching with Service Worker v173, background sync resilience, and installability to home screens on iOS, Android, macOS, and Windows.
 - 🌗 **Split View & Markdown:** Side-by-side live Markdown preview with automated syntax highlighting via Highlight.js and interactive task list checkboxes.
 - 🔤 **Typography Controls:** Switch between Monospace (`Fira Code`), Sans-Serif (`Inter`), and Serif (`Lora`) typography with instant font size scaling (`A-` / `A+`).
 - 🎨 **Custom Themes & Screensaver:** 6 cyber neon themes, custom hex background picker, and customizable idle Matrix screensaver.

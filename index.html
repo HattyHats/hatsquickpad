@@ -150,6 +150,10 @@
                         <button id="font-serif-btn" class="font-btn" data-font="serif">Serif</button>
                     </div>
                     <div class="menu-divider"></div>
+                    <div class="menu-row qp-history-actions" role="group" aria-label="Note edit history">
+                        <button type="button" id="qp-edit-undo" class="menu-action-btn qp-history-btn" disabled>↶ Undo</button>
+                        <button type="button" id="qp-edit-redo" class="menu-action-btn qp-history-btn" disabled>↷ Redo</button>
+                    </div>
                     <button type="button" id="copy-btn" class="menu-action-btn">
                         <span>📋 Copy Note to Clipboard</span>
                     </button>
@@ -291,8 +295,7 @@
                 </div>
             </div>
 
-                <button type="button" class="btn qp-history-btn" id="qp-undo-1" aria-label="Undo note edit" title="Undo note edit" disabled>↶</button>
-                <button type="button" class="btn qp-history-btn" id="qp-redo-1" aria-label="Redo note edit" title="Redo note edit" disabled>↷</button>
+
             <button id="new-btn" class="btn btn-new-pad" title="Create New Workspace" aria-label="Create new workspace">
                 <span class="btn-icon">✨</span><span class="btn-text">New</span>
             </button>
@@ -445,8 +448,8 @@
                     <span id="note-data-size-pane2" class="note-data-size" hidden></span>
                 </span>
                 <div class="multi-pane-actions">
-                <button type="button" class="multi-pane-btn qp-history-btn" id="qp-undo-2" aria-label="Undo note edit" title="Undo note edit" disabled>↶</button>
-                <button type="button" class="multi-pane-btn qp-history-btn" id="qp-redo-2" aria-label="Redo note edit" title="Redo note edit" disabled>↷</button>
+
+
                     <button type="button" class="multi-pane-btn" id="multi-pane-2-md-btn" title="Toggle Markdown Preview">👁️ Preview</button>
                     <button type="button" class="multi-pane-btn close-pane" id="multi-pane-2-close-btn" title="Close Split Pane">✕</button>
                 </div>

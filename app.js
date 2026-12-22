@@ -3758,6 +3758,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 group.classList.add('active');
                 trigger.setAttribute('aria-expanded', 'true');
                 menu.classList.add('show');
+                if (menu.contains(document.getElementById('qp-edit-undo'))) qpRefreshHistoryButtons();
                 updateMenuPosition();
                 if (focusFirst) {
                     menu.querySelector('button:not(:disabled), a[href], input:not(:disabled), [tabindex="0"]')?.focus({ preventScroll: true });
@@ -11739,14 +11740,18 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             (pane === 2 && multiNoteMode !== 2) || note.is_secret || note.name?.endsWith('.draw')) return null;
         return { id, ed, note };
     }
+    function qpHistoryMenuPane() {
+        return multiNoteMode === 2 && lastFocusedPane === 2 && multiPaneTabs.pane2 ? 2 : 1;
+    }
     function qpRefreshHistoryButtons() {
-        for (const pane of [1, 2]) {
-            const target = qpHistoryTarget(pane);
-            const history = target && qpEditorHistory.get(target.id);
-            for (const action of ['undo', 'redo']) {
-                const button = document.getElementById('qp-' + action + '-' + pane);
-                if (button) button.disabled = !history?.[action].length;
-            }
+        const pane = qpHistoryMenuPane();
+        const target = !notesHomeOpen && qpHistoryTarget(pane);
+        const history = target && qpEditorHistory.get(target.id);
+        for (const action of ['undo', 'redo']) {
+            const button = document.getElementById('qp-edit-' + action);
+            if (!button) continue;
+            button.disabled = !history?.[action].length;
+            button.title = (action === 'undo' ? 'Undo' : 'Redo') + (multiNoteMode === 2 ? ' in pane ' + pane : ' note edit');
         }
     }
     function qpTrimHistory() {
@@ -11833,12 +11838,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             e.preventDefault();
             qpApplyEditorHistory(pane, e.inputType === 'historyUndo' ? 'undo' : 'redo');
         }, true);
-        for (const action of ['undo', 'redo']) {
-            document.getElementById('qp-' + action + '-' + pane)?.addEventListener('click', () => qpApplyEditorHistory(pane, action));
-        }
     }
     qpInstallEditorHistory(editor, 1);
     qpInstallEditorHistory(multiPane2Editor, 2);
+    for (const action of ['undo', 'redo']) {
+        document.getElementById('qp-edit-' + action)?.addEventListener('click', () => {
+            if (!notesHomeOpen) qpApplyEditorHistory(qpHistoryMenuPane(), action);
+        });
+    }
     window.addEventListener('pagehide', () => qpEditorHistory.clear());
 
     // --- Editor Event Handlers ---
