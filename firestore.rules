@@ -1,59 +1,97 @@
 rules_version = '2';
-
-// QuickPad workspace rules.
-//
-// A live note is addressed by a one-way id: <workspace>_<sha256(edit-key)>.
-// A read-only snapshot is addressed by a view-key-derived id:
-//   <workspace>_view_<sha256(view-key)>.
-// The bare workspace id is legacy-only: it may be read for migration, but it
-// cannot be created, changed, or deleted. A known bare id therefore cannot
-// read, change, or remove a live note or its read-only snapshot.
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isLiveLinkId(id) {
+    function legacyLive(id) {
       return id.matches('^[A-Za-z0-9]{6,}_[a-f0-9]{40}$');
     }
-
-    function isViewSnapshotId(id) {
-      return id.matches('^[A-Za-z0-9]{6,}_view_[a-f0-9]{40}$');
+    function modernLive(id) {
+      return id.matches('^QP2[A-Za-z0-9]{12}_[a-f0-9]{64}$');
+    }
+    function live(id) {
+      return modernLive(id) || legacyLive(id);
+    }
+    function snapshot(id) {
+      return id.matches('^[A-Za-z0-9]{6,}_view_[a-f0-9]{64}$');
+    }
+    function burn(id) {
+      return id.matches('^burn_[a-f0-9]{64}$');
     }
 
-    function isBareWorkspaceId(id) {
-      // A legacy workspace id is alphanumeric and has no underscore.
-      return id.matches('^[A-Za-z0-9]{6,}$');
+    // Only a new, valid receipt in this very commit counts. A previous
+    // receipt must never authorize a later, unrelated client write.
+    function authorized(id) {
+      let receiptPath = /databases/$(database)/documents/qp_receipts/$(id);
+      return existsAfter(receiptPath) && (!exists(receiptPath) ||
+        get(receiptPath).data.witness != getAfter(receiptPath).data.witness);
+    }
+    function bound(id, secret) {
+      let digest = hashing.sha256(secret).toHexString().lower();
+      return (modernLive(id) && id.split('_')[1] == digest)
+          || (snapshot(id) && id.split('_')[2] == digest)
+          || (burn(id) && id == 'burn_' + digest);
+    }
+    // The witness is ONE scalar so a merge cannot change only the nonce.
+    // Receipts are never client-readable and never contain decryption keys.
+    match /qp_receipts/{id} {
+      function valid() {
+        return request.resource.data.keys().hasOnly(['witness'])
+          && request.resource.data.witness is string
+          && request.resource.data.witness.matches('^[a-f0-9]{64}:[A-Za-z0-9]{24}$');
+      }
+      function secret() {
+        return request.resource.data.witness.split(':')[0];
+      }
+      allow create: if valid() && (bound(id, secret()) ||
+        (legacyLive(id) && exists(/databases/$(database)/documents/workspaces/$(id))));
+      allow update: if valid() && secret() == resource.data.witness.split(':')[0];
+      allow read, delete: if false;
     }
 
-    match /workspaces/{workspaceId} {
-      // The bare id is read-only so old workspaces can migrate. The live and
-      // view documents each have a one-way id.
-      allow get: if isBareWorkspaceId(workspaceId) ||
-        isLiveLinkId(workspaceId) ||
-        isViewSnapshotId(workspaceId);
-      allow list: if false;
+    function validView(v) {
+      return v == null || (v is map &&
+        v.keys().hasOnly(['payload','updated_at','expires_at']) &&
+        v.payload is string && v.payload.matches('^QPV3S:.*') &&
+        v.updated_at is int &&
+        (v.expires_at == null || (v.expires_at is int && v.expires_at > request.time.toMillis())));
+    }
+    function readableView(v) {
+      return v != null && (v.expires_at == null || v.expires_at > request.time.toMillis());
+    }
 
-      // Live notes may be created. A view document may start with only `view`.
-      allow create: if isLiveLinkId(workspaceId) ||
-        (isViewSnapshotId(workspaceId) &&
-          request.resource.data.keys().hasOnly(['view']));
-
-      // Live notes may change. A view document may change only its snapshot.
-      allow update: if isLiveLinkId(workspaceId) ||
-        (isViewSnapshotId(workspaceId) &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['view']));
-
-      // Only the full live link may delete the live document.
-      allow delete: if isLiveLinkId(workspaceId);
+    match /workspaces/{id} {
+      // Bare ids are read-only migration sources. Old snapshot ids are retired.
+      allow get: if id.matches('^[A-Za-z0-9]{6,}$') || live(id) ||
+        (snapshot(id) && readableView(resource.data.view));
+      allow list, delete: if false;
+      allow create: if live(id) && authorized(id);
+      allow update: if live(id) && authorized(id) && resource.data.get('burned',false) != true;
+      allow create, update: if snapshot(id) && authorized(id) &&
+        request.resource.data.keys().hasOnly(['view']) && validView(request.resource.data.view);
 
       match /strokes/{strokeId} {
-        allow get, list, create, delete: if isLiveLinkId(workspaceId);
+        allow get, list: if live(id);
+        allow create: if live(id) && authorized(id) &&
+          get(/databases/$(database)/documents/workspaces/$(id)).data.get('burned',false) != true &&
+          request.resource.data.payload is string && request.resource.data.payload.matches('^QPV3S:.*');
+        allow delete: if live(id) && authorized(id);
       }
     }
 
-    // Burn notes keep their existing separate link model.
-    match /burn_notes/{burnId} {
-      allow get, create, delete: if true;
-      // The sender creates once and the reader consumes by transaction.
-      allow list, update: if false;
+    // Only an encrypted body can be created. Consumption replaces it with
+    // a permanent empty marker so an opened link cannot be recreated.
+    match /burn_notes/{id} {
+      function fresh() {
+        return 'created_at' in resource.data && resource.data.created_at + duration.value(24,'h') > request.time;
+      }
+      allow get: if burn(id) && fresh();
+      allow create: if burn(id) && authorized(id) &&
+        request.resource.data.keys().hasOnly(['content','created_at']) &&
+        request.resource.data.content is string &&
+        request.resource.data.content.matches('^QPV3S:.*') &&
+        request.resource.data.created_at == request.time;
+      allow update: if burn(id) && authorized(id) && fresh() &&
+        request.resource.data.keys().hasOnly(['consumed']) && request.resource.data.consumed == true;
+      allow list, delete: if false;
     }
   }
 }

@@ -4,6 +4,24 @@ QuickPad is a hyper-fast, serverless, real-time scratchpad engineered for absolu
 
 Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files, drawings, and direct messages are encrypted locally on your device using **AES-256** before they ever leave browser RAM. Decryption keys are generated in the browser and carried in the URL fragment (`#`); they are never sent over network requests. Even the database administrator and relay servers cannot read your data. For one-click resume, this browser may keep the current workspace link in local storage—clear site data to remove it.
 
+### Privacy and recovery
+
+Open the shield beside **New note** or use **Security → Privacy & recovery**. Screen lock is off by default. When enabled, QuickPad asks for the browser-local passphrase on startup and after 1, 5, 15 or 30 minutes without activity. **Lock now** signals other tabs on the same origin. Each tab tracks inactivity separately. A screen lock obscures the interface while sync and timers can continue. It does not change workspace encryption, remove in-memory content, protect copied links or prevent access by someone who controls the browser profile. Keep separate backups before enabling it. There is no passphrase reset.
+
+Optional device unlock uses a platform passkey with user verification and the WebAuthn PRF extension. Availability depends on the browser, authenticator and site hostname. The numeric loopback preview uses passphrases only. Removing the local unlock setting leaves the credential in your device's passkey manager.
+
+**Save version** stores a manually triggered encrypted snapshot in IndexedDB, using its own backup passphrase. The five most recent versions per workspace are retained locally. Restoration creates copies. Timer-based notes are excluded when saving. A version saved before locking, deleting or timing a note can still contain earlier text. Use **Delete** beside a version to remove it. Download a separate encrypted backup before clearing browser storage. **Check backup** decrypts and validates the file without importing it. This does not test individual locked-note passwords or available storage. The weekly reminder tracks download requests, not successful file writes.
+
+For local layout checks, start the Mac preview launcher and open `http://127.0.0.1:8123/tests/responsive.html`. It resizes the actual editor. Use test notes since the preview shares storage with the local site. The preview helper belongs under tests and is unnecessary on production.
+
+### Notes library
+
+Choose grid or list view beside search. The layout and sidebar preference stay on this device. On small screens, swipe the navigation rows to see more filters. Recent sorts by edit time. Search covers titles, labels and available note text. Locked bodies and drawings are excluded.
+
+Use the star to favorite a note, or open **⋯ → Notebooks** and enter a path such as `Work/Ideas`. A parent notebook includes all its descendants. Choose a notebook before creating a note in the same workspace to file it there. Click an active notebook chip in the note options to remove membership. Notebooks disappear when empty.
+
+Each notebook uses a slash-prefixed label and favorites use `★ Favorite`. Existing labels in those formats appear in these views. Each membership and favorite consumes one of eight label slots. Paths can contain up to 23 characters before the leading slash is added. These labels use workspace encryption and are visible to other editors in a shared workspace, including for password-protected notes. Avoid sensitive notebook names.
+
 ### What’s new in v5.1
 
 - New visitors start in a device-only workspace. **New Workspace** lets you choose **Private on this device** or **Encrypted sync**. Existing edit and view links retain their behavior. **New note** also asks where to save the note. Choosing a different mode opens a separate workspace, and Notes Home provides a **Previous workspace** button. In a private note, **Sync note** copies just that note to a new encrypted shared workspace without moving the other notes. Device-only notes and activity are not sent to Firestore. Share opens the option to create a separate synced copy; it does not change or delete your private original. Burn-timed notes are not copied.
@@ -98,7 +116,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 - 🖼️ **Ghost Image Steganography:** Conceal AES-256 encrypted or plaintext notes inside ordinary PNG images using Least Significant Bit (LSB) pixel encoding. Drag and drop any Ghost PNG to extract hidden notes instantly.
 - ⚡ **WebRTC P2P "AirDrop" Wormhole:** Direct browser-to-browser encrypted file transfers of unlimited size with 0% server storage, WebRTC data channels, and live transfer progress gauges.
 - 🕶️ **Panic Boss Key & Duress Decoy Vault:** Instant stealth camouflage (`Alt+P` or double-tap `Esc`) swaps the screen to an authentic Q3 corporate status report. Set a secret Duress PIN to open a convincing benign decoy vault under coercion.
-- 🔥 **Burn Notes & Self-Destruct Timers:** Create one-time burn links that wipe from the database the moment they are opened, or configure expiring workspaces with real-time countdown badges.
+- 🔥 **Burn Notes & Self-Destruct Timers:** Create one-time burn links that replace the live body with a consumed marker after opening in QuickPad, or configure expiring workspaces with real-time countdown badges.
 - 🔐 **Self-Decrypting HTML Vault Exporter:** Export complete multi-tab workspaces into zero-dependency standalone `.html` files that decrypt offline in any web browser with your passphrase.
 - 🔒 **Nested Secret Notes (Vault-in-a-Vault):** Lock individual notes from their card menu behind secondary passphrases for multi-tenant privacy.
 
@@ -144,7 +162,7 @@ Because QuickPad uses strict **Zero-Knowledge Architecture**, your notes, files,
 
 - 🖥️ **Adaptive Multi-Stage Desktop Responsiveness:** Automatically collapses top menu buttons into sleek glass icon buttons and streamlines the bottom HUD into an ultra-clean 28px status bar with an interactive `⚡ Tools` dropup menu, ensuring tabs and notes have maximum breathing room with zero overflow.
 - 📲 **Fluid Touch Navigation:** The bottom Live HUD supports smooth drag-and-swipe horizontal scrolling with hidden scrollbars, optimized for smartphones, tablets, and desktops alike.
-- 📴 **Progressive Web App (PWA v173):** Full offline caching with Service Worker v173, background sync resilience, and installability to home screens on iOS, Android, macOS, and Windows.
+- 📴 **Progressive Web App (PWA v176):** Full offline caching with Service Worker v176, background sync resilience, and installability to home screens on iOS, Android, macOS, and Windows.
 - 🌗 **Split View & Markdown:** Side-by-side live Markdown preview with automated syntax highlighting via Highlight.js and interactive task list checkboxes.
 - 🔤 **Typography Controls:** Switch between Monospace (`Fira Code`), Sans-Serif (`Inter`), and Serif (`Lora`) typography with instant font size scaling (`A-` / `A+`).
 - 🎨 **Custom Themes & Screensaver:** 6 cyber neon themes, custom hex background picker, and customizable idle Matrix screensaver.
@@ -193,63 +211,21 @@ QuickPad is engineered for **zero trust and total anonymity**. It uses a serverl
 *   **No Third-Party Code at Runtime:** Every script library is served from this origin and pinned with a subresource-integrity hash (including Mermaid, PDF.js and Mammoth, which load on demand). Fonts and stylesheets are self-hosted too; SRI cannot cover `@font-face`, and stylesheet hashes would have to be skipped for `file://` pages, so those rely on the strict `script-src 'self'` Content-Security-Policy (with `X-Frame-Options: DENY`, `nosniff` and a no-referrer policy on hosts that apply the bundled `_headers`/`vercel.json`).
 *   **Burn Cleanup:** Once a workspace is burned or reaches expiration, an active Quick-Pad tab attempts to remove live tabs, strokes, and keys. Cleanup may need a connection or another visit; copies and host backups can still exist. Burn is not a guarantee of forensic erasure.
 
-### Firestore Security Rules
-To prevent web scrapers from mass-downloading ciphertext, the database explicitly bans listing documents. Live notes live under a one-way document id (`workspace_<sha256(edit-key)>`); the edit key itself never reaches Firestore. The sealed read-only snapshot lives under a second one-way id (`workspace_view_<sha256(view-key)>`). The bare workspace id is legacy read-only. A known workspace id can read only legacy ciphertext; it cannot read, change, or delete a live note or its snapshot.
+### Firestore Security Rules for build 182
 
-```javascript
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    function isLiveLinkId(id) {
-      return id.matches('^[A-Za-z0-9]{6,}_[a-f0-9]{40}$');
-    }
-    function isViewSnapshotId(id) {
-      return id.matches('^[A-Za-z0-9]{6,}_view_[a-f0-9]{40}$');
-    }
-    function isBareWorkspaceId(id) {
-      // A legacy workspace id is alphanumeric and has no underscore.
-      return id.matches('^[A-Za-z0-9]{6,}$');
-    }
+Use the entire local `firestore.rules` file. The site upload does not deploy these rules. The browser sends a separate write credential to a client-unreadable receipt document in the same commit as each protected write. New addresses bind to the credential from creation. A view URL contains a different key from the editor. Possession of the edit link grants editing and revocation rights. No account or verified identity is involved. Database administrators can access receipt credentials. Each commit adds writes and rule lookups that can increase usage.
 
-    match /workspaces/{workspaceId} {
-      allow get: if isBareWorkspaceId(workspaceId) ||
-        isLiveLinkId(workspaceId) || isViewSnapshotId(workspaceId);
-      allow list: if false; // CRITICAL: Blocks scraping
-      allow create: if isLiveLinkId(workspaceId) ||
-        (isViewSnapshotId(workspaceId) && request.resource.data.keys().hasOnly(['view']));
-      allow update: if isLiveLinkId(workspaceId) ||
-        (isViewSnapshotId(workspaceId) &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['view']));
-      allow delete: if isLiveLinkId(workspaceId);
+New view snapshots use the earlier of their link deadline and the workspace deadline at publication. New burn links expire after 24 hours. Opening one in QuickPad replaces its body with a consumed marker. Expiry denies future reads and does not physically purge stored ciphertext. Recipients can keep copies. Workspace timer cleanup still depends on a connected editor.
 
-      match /strokes/{strokeId} {
-        allow get, list, create, delete: if isLiveLinkId(workspaceId);
-      }
-    }
-    match /burn_notes/{burnId} {
-      allow get, create, delete: if true;
-      // The sender creates once and the reader consumes by transaction.
-      allow list, update: if false;
-    }
-  }
-}
-```
+### Verify before publication
 
-The canonical rules are in `firestore.rules`; keep the snippet above in sync with that file. `firebase.json` points at it. Apply them in the Firebase Console (**Firestore Database → Rules → paste → Publish**) or with `firebase deploy --only firestore:rules`. Deploy the v4.9 app before or together with the rules: a v4.8 client saves to the bare id, which these rules make read-only. Applying the rules first blocks old clients. Existing workspaces stored under the bare id are read until the next save, which moves the live note to the one-way live id.
+Run `npm test` and `npm run test:rules` with Node 22, a Java 21 JDK and the locked development dependencies installed via `npm ci`. On macOS open `tests/QuickPad-Verify.command` to run these checks. If needed it installs the locked tools in a temporary folder. The Firestore suite uses demo-quickpad on localhost. Avoid the old test:live suite against production. Test a new editor, a second editor, a view-only recipient, expiry, revocation, drawing and a disposable burn link on a staging project.
 
-View links created by older releases are no longer valid; ask the sender for a new link. Workspace and single-note view documents may change only their `view` field (publishing, expiry updates and revoking with `view: null` all fit the existing rules). Expiry times and per-note burn timers are plaintext metadata on the live document; single-note view keys in `note_views` are sealed with the workspace key.
+### Upgrade from build 181
 
-### Test the Firestore Rules Locally
-
-The rules test uses the local Firestore emulator, not the live project. It needs Java 21 (tested with Temurin 21.0.13.1) and `npm install`. `firebase-tools` is a development-only dependency.
-
-```bash
-npm run test:rules
-```
-
-Run `npm run test:all` to run the app tests and then the rules test. The rules test checks that the bare id can read only its legacy document, cannot create, update, delete, or list workspaces, and cannot read or change the live note or the view snapshot. It also checks the live and view document limits and the strokes path.
-
-The test proves path separation. A guessed 40-hex id is a different document, and a 40-hex hash is not guessable in practice. A person who has a live or view link can use that link's capability; the bare id cannot.
+1. Back up notes and previous rules, finish syncing and close older tabs. Plan a sync interruption.
+2. After verification, replace the full Firestore Database → Rules text with `firestore.rules` and publish. Deploy the matching site immediately and reload all devices. Old clients will no longer save cloud changes.
+3. Replace old view and burn links. Existing hashed edit documents keep their address. The first writer who knows an existing legacy document address binds its credential. For sensitive data create a fresh synced workspace and distribute its new edit link only to trusted editors. Bare legacy documents are read-only migration sources. If an old link has no existing hashed document, save a fresh synced copy. Device-only notes remain local.
 
 ---
 
@@ -260,10 +236,9 @@ QuickPad is a static PWA (Progressive Web App). There is no Node.js build step o
 1. Clone or download this repository.
 2. Create a [Firebase](https://firebase.google.com/) account and initialize a Firestore Database.
 3. Replace the `firebaseConfig` object in `app.js` with your own Firebase project credentials.
-4. Apply the Firestore Security Rules shown above in your Firebase Console.
+4. Apply the contents of `firestore.rules` in your Firebase Console.
 5. Deploy the folder directly to Netlify, Vercel, Cloudflare Pages, or any static host.
 
-For an existing site, the order is different: deploy a compatible app (v4.9 or newer) first or together with the rules. Never apply these rules before a compatible release is live, because a v4.8 client saves to the bare id, which these rules make read-only. Uploading to GitHub is not a deployment; wait until the host serves v4.9.
 
 **Integrity hashes:** every script in `vendor/`, `qp-crypto.js` and `sync-engine.js` is pinned with a SHA-384 hash in `boot-vendor.js` (fail-closed by design over HTTP/HTTPS). If you modify any pinned file, regenerate its hash (`openssl dgst -sha384 -binary <file> | openssl base64 -A`) and update `boot-vendor.js` before deploying. If `sync-engine.js` is missing or blocked, the app stops at startup instead of running without the merge engine.
 
@@ -284,3 +259,21 @@ QuickPad is completely free with no paywalls, subscriptions, tracking cookies, o
 
 ## 🤝 Contributing & License
 Information should be free. Build tools that respect user freedom and privacy. Licensed under the [GNU General Public License v3.0 (GPLv3)](license).
+
+### Templates and Tasks
+
+Choose **New note → Start with** for a daily planner, meeting notes, project plan, research notes, video script or article outline. Blank notes remain the default. Whiteboards use a blank canvas. The usual storage choice applies to every template.
+
+Open **Tasks** in the library to search checklist text and note titles, filter by label or completion, and jump to a line. Change `- [ ]` to `- [x]` in the note to complete an item. Progress covers the matching tasks across the current workspace. This list is computed in memory. It skips fenced code blocks, whiteboards and password-protected notes, including unlocked ones.
+
+### Linked notes and the knowledge graph
+
+Use **View → Quick switcher** or **Option/Alt+J**. Search by filename or title, then use the arrow keys and Enter to open a note. In the single-note editor, **+ Link** inserts a reference after the current selection. You can also type `[[Production plan]]` or `[[Production plan.md]]`. Follow a link in Markdown Preview, or open **View → Links & backlinks**.
+
+**Graph** in the library opens a map of the selected note. Select a neighbor to explore its connections or the center to open the note. Larger groups show six neighbors per page. The note picker can jump to a different group.
+
+QuickPad computes relationships locally from the current workspace. Drawings and protected notes are excluded. Link text is part of the source note, so anyone who receives the source can read that text. Use full filenames when titles overlap. Renaming a target leaves the original text unchanged. Check **Links → Unresolved** to find references that need updating.
+
+### Writing dashboard
+
+The dashboard in All notes resumes the most recently updated unprotected text note. Word and task totals omit drawings and protected notes. Open the gear or **Settings → Writing & dashboard** to hide it, choose shortcuts or change single-editor and Zen typography. Preferences stay in this browser. The dashboard adds no activity log.
