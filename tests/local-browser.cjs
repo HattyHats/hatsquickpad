@@ -91,8 +91,9 @@ async function exerciseQuickPad(browser, origin) {
        const db=firebase.firestore();
        const previous=db.runTransaction.bind(db);
        db.runTransaction=fn => fn({
-           get:async() => ({exists:false}),
-           set:(ref, data) => {window.testShareKey=data.view_key}
+           get:async() => ({exists:!!window.testShareKey,data:()=>({view_key:window.testShareKey,view_expires_at:window.testExpiry})}),
+           update:(ref,data)=>{ if(data.view_key) window.testShareKey=data.view_key; window.testExpiry=data.view_expires_at; },
+           set:(ref, data) => { if(data.witness) return; if(ref.id.includes('_view_')) ref.set(data); else window.testShareKey=data.view_key; }
        });
        const proto=Object.getPrototypeOf(db.collection('workspaces').doc('unused'));
        const set=proto.set;
@@ -196,7 +197,7 @@ async function exerciseQuickPad(browser, origin) {
         db.runTransaction = fn => fn({
             get: async () => ({ exists: true, data: () => ({ tabs: {}, note_views: window.__cloudNoteViews || {} }) }),
             update: (ref, data) => { window.__cloudNoteViews = data.note_views || {}; },
-            set: (ref, data) => { if (data && data.note_views) window.__cloudNoteViews = data.note_views; }
+            set: (ref, data) => { if (data.witness) return; if (ref.id.includes('_view_')) ref.set(data); else if (data && data.note_views) window.__cloudNoteViews = data.note_views; }
         });
         const proto = Object.getPrototypeOf(db.collection('workspaces').doc('unused'));
         const origSet = proto.set;
@@ -221,7 +222,7 @@ async function exerciseQuickPad(browser, origin) {
     const noteViewUrl = new URL(await el('share-note-link').inputValue());
     const noteViewKey = decodeURIComponent(noteViewUrl.hash.slice(1));
     const noteViewDocId = noteViewUrl.searchParams.get('view');
-    assert.match(noteViewDocId, /_view_[a-f0-9]{40}$/);
+    assert.match(noteViewDocId, /_view_[a-f0-9]{64}$/);
     assert.ok(await p.evaluate(({ docId, key }) => {
         const writes = (window.__viewDocWrites || []).filter(w => w.id === docId && w.data && w.data.view && typeof w.data.view.payload === 'string');
         if (!writes.length) return false;
@@ -350,7 +351,7 @@ async function exerciseQuickPad(browser, origin) {
     // Read-only page: the expiry timer clears the decrypted note in the page.
     {
         const viewKey = 'viewExpiryTestKey_0123456789abcdef';
-        const viewDocId = 'viewexpiry1_view_' + 'a'.repeat(40);
+        const viewDocId = 'viewexpiry1_view_' + 'a'.repeat(64);
         const viewAppSource = fs.readFileSync('app.js', 'utf8');
         const viewHook = `(() => {
             const key = ${JSON.stringify(viewKey)};

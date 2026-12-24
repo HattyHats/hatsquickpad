@@ -1,4 +1,4 @@
-# QuickPad ⚡ (v5.1 Pro — Zero-Knowledge Real-Time Scratchpad)
+# QuickPad ⚡ (v5.2 Pro — Zero-Knowledge Real-Time Scratchpad)
 
 QuickPad is a hyper-fast, serverless, real-time scratchpad engineered for absolute privacy and frictionless productivity. Designed to eliminate the bloat of modern note-taking: **no logins, no accounts, no tracking cookies, and no data harvesting**. You open the link, type, sketch, format, and collaborate.
 
@@ -22,9 +22,15 @@ Use the star to favorite a note, or open **⋯ → Notebooks** and enter a path 
 
 Each notebook uses a slash-prefixed label and favorites use `★ Favorite`. Existing labels in those formats appear in these views. Each membership and favorite consumes one of eight label slots. Paths can contain up to 23 characters before the leading slash is added. These labels use workspace encryption and are visible to other editors in a shared workspace, including for password-protected notes. Avoid sensitive notebook names.
 
-### What’s new in v5.1
+### What’s new in v5.2
 
-- New visitors start in a device-only workspace. **New Workspace** lets you choose **Private on this device** or **Encrypted sync**. Existing edit and view links retain their behavior. **New note** also asks where to save the note. Choosing a different mode opens a separate workspace, and Notes Home provides a **Previous workspace** button. In a private note, **Sync note** copies just that note to a new encrypted shared workspace without moving the other notes. Device-only notes and activity are not sent to Firestore. Share opens the option to create a separate synced copy; it does not change or delete your private original. Burn-timed notes are not copied.
+The Notes dashboard is more compact on phones and desktops. Shared snapshots now require a separate write credential. New burn links expire after 24 hours or when opened in QuickPad. Replace older view and burn links.
+
+For each published update, advance the minor version by one (5.2 → 5.3) and increment the cache build separately.
+
+### Previous release (v5.1)
+
+- New visitors start in a device-only workspace. **New Workspace** lets you choose **Private on this device** or **Encrypted sync**. **New note** also asks where to save the note. Choosing a different mode opens a separate workspace, and Notes Home provides a **Previous workspace** button. In a private note, **Sync note** copies just that note to a new encrypted shared workspace without moving the other notes. Device-only notes and activity are not sent to Firestore. Share opens the option to create a separate synced copy; it does not change or delete your private original. Burn-timed notes are not copied.
 - A local checkpoint is kept if a later write runs out of storage. Quick-Pad reports failure rather than deleting other workspaces’ recovery copies. Browser storage is still not a backup: clearing site data or losing the device may remove private notes.
 - A subtle size next to the editor title and on note cards shows note data before encryption. Top and Tools menus open on click or keyboard, not hover.
 - Use **Workspace storage** to review estimated encrypted document size and per-note costs. For eligible synced notes, make a separate encrypted document, verify its edit link, then remove the original manually if desired. This avoids losing the original on a failed or concurrent move.
@@ -211,7 +217,7 @@ QuickPad is engineered for **zero trust and total anonymity**. It uses a serverl
 *   **No Third-Party Code at Runtime:** Every script library is served from this origin and pinned with a subresource-integrity hash (including Mermaid, PDF.js and Mammoth, which load on demand). Fonts and stylesheets are self-hosted too; SRI cannot cover `@font-face`, and stylesheet hashes would have to be skipped for `file://` pages, so those rely on the strict `script-src 'self'` Content-Security-Policy (with `X-Frame-Options: DENY`, `nosniff` and a no-referrer policy on hosts that apply the bundled `_headers`/`vercel.json`).
 *   **Burn Cleanup:** Once a workspace is burned or reaches expiration, an active Quick-Pad tab attempts to remove live tabs, strokes, and keys. Cleanup may need a connection or another visit; copies and host backups can still exist. Burn is not a guarantee of forensic erasure.
 
-### Firestore Security Rules for build 182
+### Firestore Security Rules for builds 182 and 183
 
 Use the entire local `firestore.rules` file. The site upload does not deploy these rules. The browser sends a separate write credential to a client-unreadable receipt document in the same commit as each protected write. New addresses bind to the credential from creation. A view URL contains a different key from the editor. Possession of the edit link grants editing and revocation rights. No account or verified identity is involved. Database administrators can access receipt credentials. Each commit adds writes and rule lookups that can increase usage.
 

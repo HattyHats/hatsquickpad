@@ -1,4 +1,4 @@
-const CACHE_NAME = 'quickpad-v182';
+const CACHE_NAME = 'quickpad-v183';
 const LEGACY_QUICKPAD_CACHE = /^quickpad-v[0-9]+$/;
 const ASSETS = [
   './',

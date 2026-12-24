@@ -1,4 +1,4 @@
-// QuickPad v5.1 - Universal Client Script
+// QuickPad v5.2 - Universal Client Script
 (function() {
     'use strict';
 
@@ -1091,7 +1091,7 @@
     let myAvatarUrl = safeStorageGet('quickpad_avatar', '');
 
     // Welcome template for new guide notes
-    const WELCOME_CHECKLIST_TEMPLATE = `# ⚡ Welcome to QuickPad v5.1 Pro
+    const WELCOME_CHECKLIST_TEMPLATE = `# ⚡ Welcome to QuickPad v5.2 Pro
 
 Your hyper-fast, serverless scratchpad with **zero-knowledge end-to-end encryption**.
 Everything you type is encrypted directly in your browser with AES-256 before leaving your device. No signups, no trackers, 100% private.
@@ -14570,7 +14570,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                 senderId: myDeviceId
             });
             saveWorkspace();
-            showToast("Example Guide (v5.1 Pro) loaded into workspace", "success");
+            showToast("Example Guide (v5.2 Pro) loaded into workspace", "success");
         } else {
             // Only match an explicit non-secret Guide tab (never clobber user notes that merely mention QuickPad)
             let existingGuideTid = null;
@@ -14597,7 +14597,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                     senderId: myDeviceId
                 });
                 saveWorkspace();
-                showToast("Updated and switched to Example Guide (v5.1 Pro)", "success");
+                showToast("Updated and switched to Example Guide (v5.2 Pro)", "success");
             } else {
                 const guideTid = 'guide_' + Date.now();
                 tabsData[guideTid] = {
@@ -14618,7 +14618,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                     senderId: myDeviceId
                 });
                 saveWorkspace();
-                showToast("Opened Example Guide (v5.1 Pro) in a new tab", "success");
+                showToast("Opened Example Guide (v5.2 Pro) in a new tab", "success");
             }
         }
     }

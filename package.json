@@ -1,17 +1,18 @@
 {
   "name": "quickpad",
-  "version": "5.1.0",
+  "version": "5.2.0",
   "private": true,
   "scripts": {
-    "test:local": "node tests/sync-engine.mjs && node tests/merge-regression.mjs && node tests/local-browser.cjs && node tests/private-workspace.cjs && node tests/editor-undo.cjs && node tests/workspace-size.cjs",
-    "test": "npm run test:engine && npm run test:merge && npm run test:clients && npm run test:extra && npm run test:lock",
+    "test:local": "npm test && node tests/local-browser.cjs && node tests/private-workspace.cjs && node tests/editor-undo.cjs && node tests/workspace-size.cjs",
+    "test": "npm run test:engine && npm run test:merge && node --test tests/privacy.cjs tests/library.cjs",
     "test:engine": "node tests/sync-engine.mjs",
     "test:merge": "node tests/merge-regression.mjs",
     "test:clients": "node tests/two-clients.mjs",
     "test:extra": "node tests/two-clients-extra.mjs",
     "test:lock": "node tests/lock-regression.mjs",
     "test:rules": "firebase emulators:exec --only firestore --project demo-quickpad \"node tests/firestore-rules.mjs\"",
-    "test:all": "npm test && npm run test:rules"
+    "test:all": "npm run test:local && npm run test:rules",
+    "test:live": "npm run test:clients && npm run test:extra && npm run test:lock"
   },
   "devDependencies": {
     "firebase-tools": "15.39.0",

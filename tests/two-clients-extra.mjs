@@ -748,7 +748,7 @@ async function readOnlyCase(browser, baseUrl) {
     try {
         alpha = await openClient(browser, baseUrl, token);
         const brandVersion = ((await alpha.page.locator('.brand-ver-tag').textContent().catch(() => '')) || '').trim();
-        assert.equal(brandVersion, 'v5.1', `the page did not show version v5.1: ${JSON.stringify(brandVersion)}`);
+        assert.equal(brandVersion, 'v5.2', `the page did not show version v5.2: ${JSON.stringify(brandVersion)}`);
         await openNote(alpha.page);
         await alpha.page.evaluate((text) => {
             const editor = document.getElementById('editor');
