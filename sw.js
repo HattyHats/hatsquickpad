@@ -1,4 +1,4 @@
-const CACHE_NAME = 'quickpad-v173';
+const CACHE_NAME = 'quickpad-v182';
 const LEGACY_QUICKPAD_CACHE = /^quickpad-v[0-9]+$/;
 const ASSETS = [
   './',
@@ -59,30 +59,32 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Network-First Strategy for static GET assets (never caches workspace/burn query URLs)
+// Only cache known application files, never arbitrary same-origin responses.
+const STATIC_URLS = new Set([...ASSETS, ...OPTIONAL_ASSETS].map(path =>
+  new URL(path, self.registration.scope).href
+));
+const FONT_ROOT = new URL('./vendor/', self.registration.scope).href;
+const SCOPED_INDEX = new URL('./index.html', self.registration.scope).href;
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const parsedUrl = new URL(event.request.url);
   if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') return;
   if (parsedUrl.origin !== self.location.origin) return;
 
-  const hasSensitiveQuery = (
-    parsedUrl.searchParams.has('view') ||
-    parsedUrl.searchParams.has('burn') ||
-    parsedUrl.searchParams.has('pad') ||
-    parsedUrl.searchParams.has('protected') ||
-    parsedUrl.searchParams.has('pin')
-  );
-
-  // Normalize same-origin versioned static assets (?v=...) so they share one cache entry
   const cacheKeyUrl = parsedUrl.origin + parsedUrl.pathname;
-  const scopedIndex = new URL('./index.html', self.registration.scope).href;
+  const isFont = cacheKeyUrl.startsWith(FONT_ROOT) &&
+    /^(?:katex\/)?fonts\/[\w.-]+\.woff2$/.test(cacheKeyUrl.slice(FONT_ROOT.length));
+  const knownAsset = STATIC_URLS.has(cacheKeyUrl) || isFont;
+  const safeQuery = !parsedUrl.search || /^\?v=\d+$/.test(parsedUrl.search) ||
+    (cacheKeyUrl === new URL('./sandbox.html', self.registration.scope).href &&
+      /^\?r=[A-Za-z0-9]{8}$/.test(parsedUrl.search));
+  const cacheable = knownAsset && safeQuery;
 
   let cacheWrite;
   const result =
     fetch(event.request)
       .then((response) => {
-        if (response && response.status === 200 && !hasSensitiveQuery && response.type === 'basic') {
+        if (response && response.status === 200 && cacheable && !response.redirected && response.type === 'basic') {
           const clone = response.clone();
           cacheWrite = caches.open(CACHE_NAME)
             .then(cache => cache.put(cacheKeyUrl, clone))
@@ -93,12 +95,12 @@ self.addEventListener('fetch', (event) => {
       .catch(async () => {
         const cache = await caches.open(CACHE_NAME);
         // A shared-link navigation can load the cached shell, never a cached shared URL.
-        if (!hasSensitiveQuery) {
+        if (cacheable) {
           const cached = await cache.match(cacheKeyUrl);
           if (cached) return cached;
         }
         if (event.request.mode === 'navigate' && event.request.destination === 'document') {
-          const shell = await cache.match(scopedIndex);
+          const shell = await cache.match(SCOPED_INDEX);
           if (shell) return shell;
         }
         return new Response('', { status: 503, statusText: 'Offline' });

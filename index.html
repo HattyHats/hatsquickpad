@@ -28,11 +28,11 @@
     <link rel="stylesheet" href="vendor/fonts.css">
     <link rel="stylesheet" href="vendor/katex/katex.min.css">
     <link rel="stylesheet" href="vendor/atom-one-dark.min.css">
-    <link rel="stylesheet" href="style.css?v=131">
+    <link rel="stylesheet" href="style.css?v=182">
 
     <!-- Every library is served from this origin; boot-vendor.js pins each one
          with subresource integrity over http(s) and loads them in order. -->
-    <script src="boot-vendor.js"></script>
+    <script defer src="boot-vendor.js"></script>
 </head>
 <body>
     <!-- Splash Screen -->
@@ -172,6 +172,9 @@
             <div class="btn dropdown-group" title="View Options">
                 <span class="btn-icon">👁️</span><span class="btn-text">View</span>
                 <div class="dropdown-menu">
+                    <button id="switch-note-btn" class="menu-action-btn"><span>⇄ Quick switcher</span><kbd>Alt+J</kbd></button>
+                    <button id="connections-btn" class="menu-action-btn"><span>◎ Links &amp; backlinks</span></button>
+                    <button id="graph-btn" class="menu-action-btn"><span>⋈ Knowledge graph</span></button>
                     <button id="md-toggle-btn" class="menu-action-btn">
                         <span>👁️ Markdown Preview</span>
                         <kbd>Alt+M</kbd>
@@ -222,7 +225,8 @@
             <div class="btn dropdown-group burn" title="Security & Burn">
                 <span class="btn-icon">🔥</span><span class="btn-text">Security</span>
                 <div class="dropdown-menu">
-                    <button id="instant-burn-btn" class="menu-action-btn burn" style="color:#ff0055;font-weight:600;">💥 Burn Note Right Away</button>
+                    <button id="security-center-btn" type="button" class="menu-action-btn">Privacy &amp; recovery</button>
+                    <button id="instant-burn-btn" class="menu-action-btn burn" style="color:#ff0055;font-weight:600;">💥 Burn entire workspace</button>
                     <div class="menu-divider"></div>
                     <button id="timer-btn" class="menu-action-btn">⏳ Set Self-Destruct Timer</button>
                     <button id="burn-btn" class="menu-action-btn burn">🔥 Create Burn Note Link</button>
@@ -236,6 +240,7 @@
             <div class="btn dropdown-group" title="Settings & Themes">
                 <span class="btn-icon">🎨</span><span class="btn-text">Settings</span>
                 <div id="settings-menu" class="dropdown-menu">
+                    <button id="studio-settings" class="menu-action-btn">✦ Writing &amp; dashboard</button>
                     <div class="menu-label">Theme Accents</div>
                     <div class="menu-row theme-picker-row">
                         <div class="theme-btn" style="background:#00fff9" data-theme="" title="Cyber Cyan" role="button" tabindex="0"></div>
@@ -455,7 +460,7 @@
                 </div>
             </div>
             <div class="multi-pane-body">
-                <textarea id="multi-pane-2-editor" class="multi-pane-editor" placeholder="Start typing in secondary note..."></textarea>
+                <textarea id="multi-pane-2-editor" aria-label="Secondary note editor" class="multi-pane-editor" placeholder="Start typing in secondary note..."></textarea>
                 <div id="multi-pane-2-preview" class="multi-pane-preview markdown-body hidden"></div>
             </div>
         </div>
@@ -465,25 +470,63 @@
         <section id="notes-home" class="notes-home hidden" aria-label="All notes">
             <div class="notes-home-inner">
                 <div class="notes-home-top">
-                    <h2 class="notes-home-title"><span class="notes-home-dot"></span>Notes</h2>
-                    <span id="notes-home-count" class="notes-home-count">0 notes</span>
-                    <div class="notes-home-tools">
-                        <input id="notes-home-search" class="notes-home-search" type="search" placeholder="Search notes..." autocomplete="off" aria-label="Search notes">
-                        <button id="workspace-back-btn" class="notes-home-new" type="button" hidden>Previous workspace</button>
-                        <button id="notes-home-new-btn" class="notes-home-new" type="button" title="Create a new note">＋ New note</button>
-                    </div>
+                    <button type="button" class="library-control" id="library-toggle" aria-controls="library-nav" aria-expanded="true" title="Toggle sidebar" aria-label="Toggle sidebar">
+                        <svg aria-hidden="true" viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M8 3v14"/></svg>
+                    </button>
+                    <h2 class="notes-home-title">Notes</h2>
+                    <span id="notes-home-count" class="notes-home-count" aria-live="polite">0 notes</span>
+                    <button type="button" id="library-shield" aria-label="Privacy and recovery" title="Privacy and recovery"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 6v6c0 5 5 8 9 10 4-2 9-5 9-10V6zM8 12l3 3 5-6"/></svg><span>Privacy</span></button>
+                    <button id="notes-home-new-btn" class="notes-home-new" type="button">＋ New note</button>
                 </div>
-                <p style="margin:0 0 14px;color:var(--text-muted);font-size:.88rem;line-height:1.55">
-                    Open a note to write, or choose <strong>New note</strong> to start another.
-                    <a href="https://local-cast.org/" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:underline">Sending files instead? Open Local-Cast</a>
-                </p>
+                <div class="library-layout">
+                    <nav id="library-nav" aria-label="Browse notes">
+                        <div class="library-heading">Library</div>
+                        <div id="library-views"></div>
+                        <div class="library-heading">Notebooks</div>
+                        <div id="library-books"></div>
+                        <p class="library-tip">Choose ⋯ on a note to add it to a notebook.</p>
+                    </nav>
+                    <div class="library-main">
+                    <section id="my-desk" aria-label="Writing dashboard" hidden>
+                        <button id="desk-resume"><span>Continue writing</span><strong></strong><span aria-hidden="true">↗</span></button>
+                        <div class="desk-stats"><span id="desk-date"></span><span id="desk-words"></span><button id="desk-tasks"></button></div>
+                        <div id="desk-actions" aria-label="Dashboard shortcuts" role="group"></div>
+                        <button id="desk-progress" aria-label="View task progress" hidden><strong></strong></button>
+                        <button id="desk-settings" aria-label="Customize dashboard" title="Customize dashboard">⚙</button>
+                    </section>
+                    <div class="notes-home-tools">
+                        <input id="notes-home-search" class="notes-home-search" type="search" placeholder="Search notes" autocomplete="off" spellcheck="false" aria-label="Search notes">
+                        <div class="library-switch" role="group" aria-label="Note layout">
+                            <button type="button" class="library-control" data-layout="grid" aria-label="Grid view" title="Grid view"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3h5v5H3zM12 3h5v5h-5zM3 12h5v5H3zM12 12h5v5h-5z"/></svg></button>
+                            <button type="button" class="library-control" data-layout="list" aria-label="List view" title="List view"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h1m4 0h9M3 10h1m4 0h9M3 15h1m4 0h9"/></svg></button>
+                        </div>
+                    </div>
+                    <div class="library-context">
+                        <strong id="library-current"></strong>
+                        <button type="button" id="library-clear" hidden>Clear filters</button>
+                        <button id="workspace-back-btn" type="button" hidden>Previous workspace</button>
+                    </div>
                 <div id="notes-home-labels" class="notes-home-label-row" aria-label="Filter by label"></div>
+                <section id="task-panel" aria-label="Workspace tasks" hidden>
+                    <div class="task-controls">
+                        <button type="button" data-status="open">Open</button>
+                        <button type="button" data-status="done">Done</button>
+                        <button type="button" data-status="all">All</button>
+                    </div>
+                    <progress id="task-progress" aria-label="Checklist progress" max="1" value="0"></progress>
+                    <p id="task-summary" role="status"></p>
+                    <div id="task-results"></div>
+                    <p class="task-tip">Write <code>- [ ] Buy milk</code> in a note. Select a task to jump to its line. Use <code>[x]</code> to mark it done. Protected notes are excluded.</p>
+                </section>
                 <div id="notes-home-empty" class="notes-home-empty hidden">
                     <div class="notes-home-empty-icon">🗒️</div>
                     <p class="notes-home-empty-title">No notes here yet</p>
                     <p class="notes-home-empty-text">Create a note to see it as a card.</p>
                 </div>
                 <div id="notes-home-groups"></div>
+                    <a class="library-transfer" href="https://local-cast.org/" target="_blank" rel="noopener noreferrer">Send files with Local-Cast ↗</a>
+                    </div>
+                </div>
             </div>
         </section>
     </main>
@@ -744,7 +787,7 @@
                 <li>⌨️ <strong>Command Palette (<kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd>):</strong> Instant access to all actions, commands, and tab switching via keyboard.</li>
                 <li>📁 <strong>Import &amp; Export:</strong> Export your notes as <code>.md</code>, <code>.txt</code>, <code>.html</code>, or <code>.json</code> workspace backups.</li>
                 <li>💬 <strong>Secure Peer DMs:</strong> RSA-OAEP 2048-bit encrypted direct messaging. Click any collaborator in the presence bar to chat privately.</li>
-                <li>🔥 <strong>Self-Destruct &amp; Burn Notes:</strong> Set timed auto-destruct workspaces or one-time burn links that wipe from the database the moment they are opened.</li>
+                <li>🔥 <strong>Self-Destruct &amp; Burn Notes:</strong> One-time links expire after 24 hours. The first successful open in QuickPad removes the live copy.</li>
             </ul>
             
             <div class="feature-section-title sec-header">🛡️ Cryptographic Security Architecture</div>
@@ -768,6 +811,70 @@
         </div>
     </div>
 
+    <dialog id="writing-studio" class="qp-security" aria-labelledby="studio-heading">
+        <header><h2 id="studio-heading">Writing &amp; dashboard</h2><button id="studio-close" aria-label="Close writing settings">✕</button></header>
+        <section>
+            <h3>Writing space</h3>
+            <label>Page width<select id="studio-width"><option value="full">Full width</option><option value="wide">Wide · 960 px</option><option value="book">Book · 720 px</option></select></label>
+            <label>Line spacing<select id="studio-space"><option value="compact">Compact</option><option value="normal">Standard</option><option value="airy">Relaxed</option></select></label>
+            <p>Applies to the single editor and Zen mode. Set colors in Settings.</p>
+        </section>
+        <section>
+            <label><input type="checkbox" id="studio-show">Show dashboard in All notes</label>
+            <p>Totals and recent activity exclude protected notes and drawings.</p>
+            <h3>Dashboard shortcuts</h3>
+            <div id="studio-pins"></div>
+        </section>
+        <button id="studio-reset">Reset layout</button>
+    </dialog>
+    <dialog id="note-explorer" class="qp-security" aria-labelledby="explorer-title">
+        <header><h2 id="explorer-title">Explore notes</h2><button id="explorer-close" aria-label="Close explorer">✕</button></header>
+        <div class="explorer-tabs" role="group" aria-label="Explore notes">
+            <button data-explore="switch">Switch</button>
+            <button data-explore="links">Links</button>
+            <button data-explore="graph">Graph</button>
+        </div>
+        <input id="explorer-query" type="search" aria-label="Find a note" placeholder="Find a note" autocomplete="off" spellcheck="false">
+        <select id="explorer-focus" aria-label="Explore connections for"></select>
+        <div id="explorer-results"></div>
+        <p id="explorer-tip"></p>
+    </dialog>
+    <dialog id="privacy-center" class="qp-security" aria-labelledby="center-title">
+        <header><h2 id="center-title">Privacy &amp; recovery</h2><button type="button" id="center-close" aria-label="Close privacy dashboard">✕</button></header>
+        <section>
+            <h3 id="center-mode"></h3>
+            <p id="center-status"></p>
+            <div class="security-actions"><button id="center-inspect">Privacy inspector</button><button id="center-lock" class="qp-emphasis" hidden>Lock now</button></div>
+        </section>
+        <section>
+            <h3>Screen lock</h3>
+            <p>Cover QuickPad in this browser on startup and after inactivity. Lock now also signals other open tabs. This does not encrypt the browser profile or prevent access with a copied link. Keep your passphrase safe.</p>
+            <label for="center-timeout">Lock after</label>
+            <select id="center-timeout"><option value="1">1 minute</option><option value="5" selected>5 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option></select>
+            <div class="security-actions"><button id="center-setup">Set passphrase</button><button id="center-device" hidden>Enable device unlock</button></div>
+            <p id="center-device-hint" hidden>Optional device verification uses a compatible passkey. Your device may offer a fingerprint, face scan or PIN. Removing it here leaves the passkey in your password manager.</p>
+        </section>
+        <section>
+            <h3>Encrypted versions</h3>
+            <p>Save up to five snapshots on this device. Each uses the backup passphrase you choose. Older versions may retain notes you later delete or lock. Timed notes are excluded. Saving a sixth version removes the oldest.</p>
+            <div class="security-actions"><button id="center-version">Save version</button><button id="center-backup">Download backup</button><button id="center-verify">Check backup</button></div>
+            <p id="center-reminder"></p>
+            <div id="center-versions"></div>
+        </section>
+        <section><h3>Read-only links</h3><p id="center-links-info"></p><div id="center-links"></div></section>
+        <p id="center-message" role="status"></p>
+    </dialog>
+    <input type="file" id="center-file" accept=".json,application/json" hidden>
+    <dialog id="screen-lock" class="qp-security" aria-labelledby="lock-heading">
+        <form id="lock-form">
+            <h2 id="lock-heading">QuickPad is locked</h2>
+            <label for="lock-pass">Screen lock passphrase</label>
+            <input type="password" autocomplete="current-password" id="lock-pass" required autofocus>
+            <div class="security-actions"><button class="qp-emphasis" type="submit">Unlock</button><button type="button" id="lock-device" hidden>Use device unlock</button></div>
+            <p id="lock-message" role="alert"></p>
+        </form>
+    </dialog>
+
     <!-- Zero-Knowledge & Privacy Inspector Modal -->
     <div id="privacy-inspector-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Privacy Inspector">
         <div class="modal-content privacy-inspector-content">
@@ -778,7 +885,7 @@
                     <span class="live-pulse-dot"></span> ZERO-KNOWLEDGE CRYPTOGRAPHIC AUDIT
                 </div>
                 <h2 class="neon-text inspector-title">Zero-Knowledge &amp; Privacy Inspector</h2>
-                <p class="modal-subtitle">Live, on-device cryptographic verification. Prove mathematically that your plaintext never touches the wire.</p>
+                <p class="modal-subtitle">Compare your active note with its encrypted representation. The preview below can reveal note text.</p>
             </div>
 
             <!-- Top Metric Badges -->
@@ -894,6 +1001,16 @@
         <h2 id="note-mode-title">New note</h2>
         <label for="note-mode-name">Note name</label>
         <input id="note-mode-name" class="share-url-input" type="text" maxlength="64" autocomplete="off">
+        <label for="note-template">Start with</label>
+        <select id="note-template">
+            <option value="">Blank note</option>
+            <option value="daily">Daily planner</option>
+            <option value="meeting">Meeting notes</option>
+            <option value="project">Project plan</option>
+            <option value="research">Research notes</option>
+            <option value="video">Video script</option>
+            <option value="article">Article outline</option>
+        </select>
         <p id="note-mode-help">Use .draw for a whiteboard. Pick where this note will be saved.</p>
         <form method="dialog" class="workspace-mode-choices">
             <button id="note-mode-private" value="private" class="btn" type="submit">Only on this device</button>
@@ -941,7 +1058,7 @@
                     <input type="text" id="share-view-link" readonly class="share-url-input readonly-accent">
                     <button type="button" id="copy-view-link" class="btn primary-action" title="Copy View Link">📋 Copy</button>
                 </div>
-                <span class="input-hint" style="margin-top:5px; display:block; font-size:0.75rem; color:#ffb000;">⚠️ This link uses its own view key, never the edit key. Anyone with this link can read the shared snapshot, but cannot change your notes. Turn on a passcode below to restrict access.</span>
+                <span class="input-hint" style="margin-top:5px; display:block; font-size:0.75rem; color:#ffb000;">⚠️ This link uses its own view key, never the edit key. Anyone with this link can read the snapshot. It does not grant workspace editing access. Anyone with the edit link can update the snapshot.</span>
                 <div class="share-expiry-row">
                     <label for="share-view-expiry">Link expiry</label>
                     <select id="share-view-expiry" class="share-expiry-select">
@@ -990,7 +1107,7 @@
                 <h2 class="neon-text modal-title" style="margin:0;color:#ff0055;">Burn Note Link Created</h2>
             </div>
             <p class="modal-subtitle" style="color:#94a3b8;font-size:0.85rem;margin-bottom:18px;">
-                This link opens an encrypted, one-time copy. The first successful open removes the live copy from the relay. Screenshots, downloads, and retained backups can still exist.
+                This one-time encrypted copy expires after 24 hours. The first successful open removes the live copy from the relay. Screenshots, downloads, and retained backups can still exist.
             </p>
 
             <div class="form-group">
@@ -1432,6 +1549,7 @@
             <div class="shortcuts-grid">
                 <div class="shortcut-group">
                     <h3>Notes &amp; navigation</h3>
+                    <div class="shortcut-row"><span>Quick switcher</span><kbd>Alt+J</kbd></div>
                     <div class="shortcut-row"><span>All notes home</span><kbd>Alt+G</kbd></div>
                     <div class="shortcut-row"><span>New note</span><kbd>Alt+N</kbd></div>
                     <div class="shortcut-row"><span>Command palette</span><kbd>Ctrl+K</kbd></div>
@@ -1469,7 +1587,7 @@
         <div class="modal-content modal-standard">
             <span id="close-note-share" class="close-btn" role="button" tabindex="0" aria-label="Close">&times;</span>
             <h2 class="neon-text modal-title" id="note-share-title">Share Note</h2>
-            <p class="modal-subtitle">A single-note view link carries its own read-only key. Readers can open this note only and cannot change your workspace.</p>
+            <p class="modal-subtitle">A single-note view link carries its own read-only key. It does not grant workspace editing access. Anyone with the edit link can update the snapshot.</p>
             <div class="form-group">
                 <label for="share-note-link">👁️ Read-only link for this note</label>
                 <div class="copy-input-row">
@@ -1492,7 +1610,7 @@
                 <button type="button" id="share-note-create" class="btn primary-action">🔗 Create link</button>
                 <button type="button" id="share-note-revoke" class="btn" disabled>Revoke link</button>
             </div>
-            <span class="input-hint" style="margin-top:8px; display:block; font-size:0.75rem; color:#ffb000;">Locked or secret notes cannot be shared as a view link. Revoking clears the shared snapshot immediately.</span>
+            <span class="input-hint" style="margin-top:8px; display:block; font-size:0.75rem; color:#ffb000;">Locked or secret notes cannot be shared as a view link. Revocation cannot remove copies already saved.</span>
         </div>
     </div>
 
@@ -1506,7 +1624,12 @@
         <button id="nmp-pin" class="nmp-row" type="button"><span id="nmp-pin-icon">📌</span><span id="nmp-pin-text">Pin note</span></button>
         <div class="nmp-section-label">Color</div>
         <div id="nmp-colors" class="nmp-swatches" role="group" aria-label="Note color"></div>
-        <div class="nmp-section-label">Labels</div>
+        <div class="nmp-section-label">Notebooks</div>
+        <div class="nmp-add">
+            <input id="nmp-book" type="text" maxlength="23" placeholder="Work or Work/Ideas" autocomplete="off" aria-label="Notebook path">
+            <button id="nmp-book-add" type="button">Add</button>
+        </div>
+        <div class="nmp-section-label">Labels &amp; notebooks</div>
         <div id="nmp-labels" class="nmp-labels"></div>
         <div class="nmp-add">
             <input id="nmp-label-input" type="text" maxlength="24" placeholder="New label" autocomplete="off" aria-label="New label">
