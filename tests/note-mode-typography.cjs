@@ -63,7 +63,9 @@ async function poll(p,fn,arg,ms=17000){
       let edit=p.locator('[title="Edit & Formatting Options"]');
       await edit.scrollIntoViewIfNeeded();
       await p.waitForTimeout(150);
-      if (!await el('font-inc-btn').isVisible()) await edit.locator('.btn-icon').click();
+      // A closing menu remains CSS-visible briefly during its exit animation.
+      // Check the actual open state, not transient visibility.
+      if (!await edit.evaluate(node=>node.classList.contains('active'))) await edit.locator('.btn-icon').click();
       await p.waitForTimeout(230);
       const [minus,plus]=await Promise.all([el('font-dec-btn').boundingBox(),el('font-inc-btn').boundingBox()]);
       assert.ok(minus&&plus&&Math.abs(minus.y-plus.y)<2&&plus.x-minus.x-minus.width<12 && minus.x>=0 && plus.x+plus.width<=w,JSON.stringify({w,minus,plus}));

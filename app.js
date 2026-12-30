@@ -1,4 +1,4 @@
-// QuickPad v5.2 - Universal Client Script
+// QuickPad v5.3 - Universal Client Script
 (function() {
     'use strict';
 
@@ -1091,7 +1091,7 @@
     let myAvatarUrl = safeStorageGet('quickpad_avatar', '');
 
     // Welcome template for new guide notes
-    const WELCOME_CHECKLIST_TEMPLATE = `# ⚡ Welcome to QuickPad v5.2 Pro
+    const WELCOME_CHECKLIST_TEMPLATE = `# ⚡ Welcome to QuickPad v5.3 Pro
 
 Your hyper-fast, serverless scratchpad with **zero-knowledge end-to-end encryption**.
 Everything you type is encrypted directly in your browser with AES-256 before leaving your device. No signups, no trackers, 100% private.
@@ -2423,7 +2423,8 @@ Everything you type is encrypted directly in your browser with AES-256 before le
 
         const targetTid = activeTabId;
         const doSave = () => {
-            if (!tabsData[targetTid] || targetTid !== activeTabId || wbIsLoading || isReadOnly || isBurnMode || isDuressUnlocked) return;
+            if (tabsData[targetTid] !== tab || targetTid !== activeTabId || !tab.name?.endsWith('.draw') ||
+                (tab.is_secret && !tab.secret_pass) || wbIsLoading || isReadOnly || isBurnMode || isDuressUnlocked) return;
             // Use WebP when supported for compact size (stays well inside Firestore 1 MiB limit), fallback to PNG
             let dataUrl = whiteboardCanvas.toDataURL('image/webp', 0.85);
             if (!dataUrl || !dataUrl.startsWith('data:image/webp') || dataUrl.length > 500000) {
@@ -2459,6 +2460,7 @@ Everything you type is encrypted directly in your browser with AES-256 before le
     function loadWhiteboardFromTab(dataUrl) {
         if (!whiteboardCanvas || !wbCtx) return;
         const mySeq = ++wbLoadSeq;
+        const targetTid = activeTabId, targetTab = tabsData[targetTid], targetToken = currentToken;
         const rect = canvasContainer ? canvasContainer.getBoundingClientRect() : null;
         const toolbarEl = canvasContainer ? canvasContainer.querySelector('.whiteboard-toolbar') : null;
         const tbH = toolbarEl ? toolbarEl.offsetHeight : 42;
@@ -2475,9 +2477,11 @@ Everything you type is encrypted directly in your browser with AES-256 before le
             const img = new Image();
             img.onload = () => {
                 if (mySeq !== wbLoadSeq) return;
+                wbIsLoading = false;
+                if (currentToken !== targetToken || activeTabId !== targetTid || tabsData[targetTid] !== targetTab ||
+                    !targetTab?.name?.endsWith('.draw') || (targetTab.is_secret && !targetTab.secret_pass)) return;
                 wbCtx.drawImage(img, 0, 0);
                 saveWbHistory();
-                wbIsLoading = false;
             };
             img.onerror = () => {
                 if (mySeq !== wbLoadSeq) return;
@@ -5311,6 +5315,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             if (editor) editor.value = message;
             if (typeof notesHomeOpen !== 'undefined' && notesHomeOpen) setNotesHome(false);
             switchTab('main',true);
+            // Do not animate a terminal message or allow a stale render to obscure it.
+            stopCipherGlitchAnimation();
             showReadOnlyViewError(message);
             updatePreview();
             updateHUD();
@@ -5390,6 +5396,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         renderDesk([],false);
         if (explorer.open) explorer.close();
         isDuressUnlocked = true;
+        clearLibrarySelection();
+        bulkBar.hidden = true;
+        librarySelect.hidden = true;
         cancelPendingStorageWrites();
         libraryView = 'all';
         notesHomeLabelFilter = '';
@@ -8507,7 +8516,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     // Labels merge one by one. A tombstone (on: false) keeps a removal from
     // being undone by a stale copy that still lists the label.
     function normalizeNoteLabelRevs(raw) {
-        const out = {};
+        const out = Object.create(null);
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
         for (const key of Object.keys(raw)) {
             const entry = raw[key];
@@ -8522,7 +8531,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     }
 
     function cloneNoteLabelRevs(revs) {
-        const out = {};
+        const out = Object.create(null);
         if (!revs || typeof revs !== 'object') return out;
         for (const key of Object.keys(revs)) {
             if (revs[key] && typeof revs[key] === 'object') out[key] = { ...revs[key] };
@@ -8539,7 +8548,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     }
 
     function emptyNoteMeta() {
-        return { pinned: false, pin_rev: '', color: '', color_rev: '', labels: [], label_revs: {} };
+        return { pinned: false, pin_rev: '', color: '', color_rev: '', labels: [], label_revs: Object.create(null) };
     }
 
     function normalizeNoteMeta(tab) {
@@ -8880,7 +8889,92 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         }
         return paths;
     }
+    function notebookCounts(tabs, ids) {
+        const counts = new Map();
+        for (const id of ids) {
+            const paths = notebookTree(normalizeNoteLabels(tabs[id]?.labels));
+            for (const key of paths.keys()) counts.set(key, (counts.get(key) || 0) + 1);
+        }
+        return counts;
+    }
+
+    function sortLibraryIds(ids, tabs, mode) {
+        if (mode === 'workspace') return ids.slice();
+        const sizes = mode === 'size' ? new Map(ids.map(id => [id, getNoteSize(tabs[id])])) : null;
+        return ids.slice().sort((a, b) => {
+            if (mode === 'name') return noteDisplayTitle(tabs[a]).localeCompare(noteDisplayTitle(tabs[b]), undefined, { numeric: true, sensitivity: 'base' });
+            if (mode === 'edited') return (Number(tabs[b].updated_at) || 0) - (Number(tabs[a].updated_at) || 0);
+            if (sizes) {
+                const x = sizes.get(a), y = sizes.get(b);
+                if (x === null) return y === null ? 0 : 1;
+                if (y === null) return -1;
+                return y - x;
+            }
+            return 0;
+        });
+    }
+
+    const librarySort = document.getElementById('library-sort');
+    const sortModes = ['workspace', 'name', 'edited', 'size'];
+    librarySort.value = sortModes.includes(safeStorageGet('quickpad_notes_sort')) ? safeStorageGet('quickpad_notes_sort') : 'workspace';
+    librarySort.addEventListener('change', () => {
+        safeStorageSet('quickpad_notes_sort', librarySort.value);
+        renderNotesHome();
+    });
+    const librarySelect = document.getElementById('library-select');
+    const bulkBar = document.getElementById('library-bulk');
+    const bulkLabel = document.getElementById('library-bulk-label');
+    const bulkCount = document.getElementById('library-bulk-count');
+    const selectedNotes = new Set();
+    let selectingNotes = false, selectionToken = null;
+    function clearLibrarySelection() {
+        selectingNotes = false;
+        selectedNotes.clear();
+        selectionToken = null;
+        bulkLabel.value = '';
+    }
+    function canBulkLabel(tid) {
+        const tab = tabsData[tid];
+        return !isReadOnly && !isBurnMode && !isDuressUnlocked && !!tab && !tab.is_secret && !noteBurnAt[tid];
+    }
+    function labelsAfterBulk(labels, label, remove) {
+        const current = normalizeNoteLabels(labels);
+        const key = label.toLowerCase();
+        if (remove) return current.filter(item => item.toLowerCase() !== key);
+        if (current.some(item => item.toLowerCase() === key) || current.length >= NOTE_LABEL_LIMIT) return current;
+        return [...current, label];
+    }
+    librarySelect.addEventListener('click', () => {
+        if (selectingNotes) clearLibrarySelection();
+        else { selectingNotes = true; selectionToken = currentToken; }
+        renderNotesHome();
+    });
+    function applyBulkLabels(remove) {
+        if (!selectingNotes || selectionToken !== currentToken) return;
+        const label = normalizeNoteLabels([bulkLabel.value])[0];
+        // Batch ordinary labels only. Notebooks/favorites keep their existing dedicated controls.
+        if (!label || label.startsWith('/') || isFavorite(label)) return showToast('Enter a regular label (not a notebook or favorite).', 'info');
+        let changed = 0, full = 0;
+        for (const tid of selectedNotes) {
+            if (!canBulkLabel(tid) || !libraryMatches(tabsData[tid], libraryView, notesHomeSearch.value.trim().toLowerCase(), notesHomeLabelFilter)) continue;
+            const before = normalizeNoteMeta(tabsData[tid]).labels;
+            const after = labelsAfterBulk(before, label, remove);
+            if (!remove && before.length >= NOTE_LABEL_LIMIT && !before.some(item => item.toLowerCase() === label.toLowerCase())) full++;
+            if (updateNoteMeta(tid, {labels: after}, true)) changed++;
+        }
+        if (changed) {
+            broadcastLocalSync({type:'tabs_structure', tabs:tabsData, tab_order:tabOrder, senderId:myDeviceId});
+            scheduleWorkspaceSave();
+        }
+        showToast(changed + ' note' + (changed === 1 ? '' : 's') + ' updated.' + (full ? ' ' + full + ' at label limit; unchanged.' : ''), changed ? 'success' : 'info');
+        clearLibrarySelection();
+        renderNotesHome();
+    }
+    document.getElementById('library-bulk-add').addEventListener('click', () => applyBulkLabels(false));
+    document.getElementById('library-bulk-remove').addEventListener('click', () => applyBulkLabels(true));
+
     function chooseLibraryView(view) {
+        clearLibrarySelection();
         libraryView = view;
         taskLimit = 80;
         taskStatus = 'open';
@@ -8891,7 +8985,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     }
     libraryClear.addEventListener('click', () => chooseLibraryView('all'));
 
-    function renderLibraryNav(paths) {
+    function renderLibraryNav(paths, counts = new Map()) {
         const views = document.getElementById('library-views');
         const books = document.getElementById('library-books');
         const current = document.getElementById('library-current');
@@ -8907,6 +9001,12 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             const name = document.createElement('span');
             name.textContent = text;
             button.append(icon, name);
+            if (counts.has(id)) {
+                const count = document.createElement('span');
+                count.className = 'library-book-count';
+                count.textContent = String(counts.get(id));
+                button.append(count);
+            }
             if (level) button.style.setProperty('--level', Math.min(level, 4));
             button.addEventListener('click', () => id === 'graph' ? openExplorer('graph') : chooseLibraryView(id));
             parent.appendChild(button);
@@ -8922,6 +9022,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             books.lastChild.title = path.slice(1);
             books.lastChild.dataset.path = path.slice(1);
             books.lastChild.setAttribute('aria-label', path.slice(1));
+            books.lastChild.title = path.slice(1) + ' · ' + (counts.get(key) || 0) + ' notes';
+            books.lastChild.setAttribute('aria-description', (counts.get(key) || 0) + ' notes, including sub-notebooks');
         });
         views.scrollLeft = scroll[0];
         books.scrollLeft = scroll[1];
@@ -9019,6 +9121,55 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         });
     }
 
+    // Card previews are disposable local raster images, never additional note
+    // records, persisted thumbnails, or network requests. Limit encoded and
+    // decoded size before handing data to the browser image decoder.
+    function whiteboardThumbnailSource(tab, timed) {
+        if (!tab || tab.is_secret || timed || !tab.name?.endsWith('.draw')) return '';
+        const data = tab.content;
+        if (typeof data !== 'string' || data.length > 2 * 1024 * 1024) return '';
+        const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(data);
+        if (!match || match[2].length % 4 !== 0) return '';
+        let header;
+        try { header = atob(match[2].slice(0, 131072)); } catch { return ''; }
+        const u = i => header.charCodeAt(i);
+        const le16 = i => u(i) + u(i+1)*256;
+        const le24 = i => le16(i) + u(i+2)*65536;
+        const be16 = i => u(i)*256 + u(i+1);
+        const be32 = i => be16(i)*65536 + be16(i+2);
+        let w = 0, h = 0;
+        if (match[1] === 'png' && header.length >= 24 && header.slice(0,8) === '\x89PNG\r\n\x1a\n' && header.slice(12,16) === 'IHDR' && be32(8) === 13) {
+            w = be32(16); h = be32(20);
+        } else if (match[1] === 'webp' && header.length >= 30 && header.slice(0,4) === 'RIFF' && header.slice(8,12) === 'WEBP') {
+            const kind = header.slice(12,16);
+            if (kind === 'VP8X' && !(u(20) & 2)) {
+                w = 1 + le24(24); h = 1 + le24(27);
+            } else if (kind === 'VP8L' && u(20) === 0x2f) {
+                w = 1 + (le16(21) & 0x3fff);
+                h = 1 + ((le24(22) >>> 6) & 0x3fff);
+            } else if (kind === 'VP8 ' && header.slice(23,26) === '\x9d\x01\x2a') {
+                w = le16(26) & 0x3fff; h = le16(28) & 0x3fff;
+            }
+        } else if (match[1] === 'jpeg' && u(0) === 0xff && u(1) === 0xd8) {
+            // Scan bounded JPEG marker segments for a Start of Frame.
+            for (let pos = 2; pos + 3 < header.length;) {
+                if (u(pos++) !== 0xff) break;
+                while (pos < header.length && u(pos) === 0xff) pos++;
+                const marker = u(pos++);
+                if (marker === 0xda || marker === 0xd9) break;
+                if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+                const len = be16(pos);
+                if (len < 2 || pos + len > header.length) break;
+                if ([0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf].includes(marker) && len >= 8) {
+                    h = be16(pos+3); w = be16(pos+5); break;
+                }
+                pos += len;
+            }
+        }
+        return Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0 &&
+            w <= 8192 && h <= 8192 && w*h <= 16*1024*1024 ? data : '';
+    }
+
     function buildNoteCard(tid) {
         const tab = tabsData[tid];
         if (!tab) return null;
@@ -9047,6 +9198,23 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         titleEl.textContent = title;
         top.appendChild(icon);
         top.appendChild(titleEl);
+        if (selectingNotes && canBulkLabel(tid)) {
+            const select = document.createElement('button');
+            select.type = 'button';
+            select.className = 'nh-select';
+            select.textContent = selectedNotes.has(tid) ? '✓' : '□';
+            select.setAttribute('aria-pressed', String(selectedNotes.has(tid)));
+            select.setAttribute('aria-label', 'Select ' + title);
+            select.dataset.focusKey = 'select:' + tid;
+            select.addEventListener('click', event => {
+                event.stopPropagation();
+                if (selectedNotes.has(tid)) selectedNotes.delete(tid);
+                else selectedNotes.add(tid);
+                renderNotesHome();
+            });
+            top.appendChild(select);
+            card.classList.toggle('nh-selected', selectedNotes.has(tid));
+        }
 
         const menuBtn = document.createElement('button');
         menuBtn.type = 'button';
@@ -9066,6 +9234,33 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         const preview = document.createElement('p');
         preview.className = 'nh-card-preview';
         preview.textContent = noteDisplayPreview(tab);
+        if (isDraw && !isLocked) {
+            const source = document.body.classList.contains('qp-covered') ? '' : whiteboardThumbnailSource(tab, noteBurnAt[tid]);
+            if (source) {
+                const img = document.createElement('img');
+                img.className = 'nh-drawing-thumbnail';
+                img.alt = 'Whiteboard preview';
+                img.loading = 'lazy';
+                img.decoding = 'async';
+                img.draggable = false;
+                img.addEventListener('error', () => {
+                    img.removeAttribute('src');
+                    preview.classList.remove('nh-drawing-preview');
+                    preview.textContent = 'Drawing preview unavailable';
+                }, { once: true });
+                preview.classList.add('nh-drawing-preview');
+                preview.replaceChildren(img);
+                img.src = source;
+            } else if (tab.is_secret) {
+                preview.textContent = 'Protected drawing';
+            } else if (noteBurnAt[tid]) {
+                preview.textContent = 'Timed drawing';
+            } else if (!tab.content) {
+                preview.textContent = 'Blank drawing';
+            } else {
+                preview.textContent = 'Drawing preview unavailable';
+            }
+        }
         card.appendChild(preview);
 
         const metaRow = document.createElement('div');
@@ -9184,14 +9379,37 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         return card;
     }
 
-    function buildNotesGroup(groupTitle, tids) {
+    function buildNotesGroup(groupTitle, tids, pinned = false) {
         const wrap = document.createElement('div');
         const heading = document.createElement('div');
         heading.className = 'notes-group-title';
         heading.textContent = groupTitle;
+        if (pinned) {
+            wrap.classList.add('notes-pinned-group');
+            heading.textContent = '';
+            const toggle = document.createElement('button');
+            toggle.type = 'button';
+            toggle.className = 'library-disclosure';
+            toggle.dataset.focusKey = 'pinned-disclosure';
+            const filtered = libraryView !== 'all' || !!notesHomeLabelFilter || !!notesHomeSearch.value.trim();
+            const expanded = selectingNotes || filtered || safeStorageGet('quickpad_pinned_collapsed') !== 'yes';
+            toggle.textContent = (expanded ? '▾' : '▸') + ' Pinned · ' + tids.length;
+            toggle.setAttribute('aria-expanded', String(expanded));
+            toggle.setAttribute('aria-controls', 'library-pinned-grid');
+            toggle.disabled = selectingNotes || filtered;
+            toggle.addEventListener('click', () => {
+                safeStorageSet('quickpad_pinned_collapsed', expanded ? 'yes' : 'no');
+                renderNotesHome();
+            });
+            heading.appendChild(toggle);
+        }
         if (groupTitle) wrap.appendChild(heading);
         const grid = document.createElement('div');
         grid.className = 'notes-grid';
+        if (pinned) {
+            grid.id = 'library-pinned-grid';
+            grid.hidden = !selectingNotes && libraryView === 'all' && !notesHomeLabelFilter && !notesHomeSearch.value.trim() && safeStorageGet('quickpad_pinned_collapsed') === 'yes';
+        }
         tids.forEach(tid => {
             const card = buildNoteCard(tid);
             if (card) grid.appendChild(card);
@@ -9528,6 +9746,18 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             actions.append(button);
         }
     }
+    const deskToggle = document.getElementById('desk-toggle');
+    function applyDeskCompact() {
+        const compact = safeStorageGet('quickpad_desk_compact') !== 'no';
+        desk.classList.toggle('desk-compact', compact);
+        deskToggle.setAttribute('aria-expanded', String(!compact));
+        deskToggle.textContent = compact ? '▾ Details' : '▴ Hide';
+    }
+    deskToggle.addEventListener('click', () => {
+        safeStorageSet('quickpad_desk_compact', desk.classList.contains('desk-compact') ? 'no' : 'yes');
+        applyDeskCompact();
+    });
+    applyDeskCompact();
     function renderDesk(ids, visible) {
         desk.hidden = !visible || !layoutPrefs.show || isDuressUnlocked || isBurnMode;
         const resume = studioEl('desk-resume');
@@ -9674,7 +9904,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         }
 
         const collected = collectNoteLabels();
-        renderLibraryNav(notebookTree(collected));
+        const allTids = tabOrder.filter(tid => !!tabsData[tid]);
+        renderLibraryNav(notebookTree(collected), notebookCounts(tabsData, allTids));
         const allLabels = collected.filter(label => !isNotebook(label) && !isFavorite(label));
         if (notesHomeLabelFilter && !allLabels.some(label => label.toLowerCase() === notesHomeLabelFilter.toLowerCase())) {
             notesHomeLabelFilter = '';
@@ -9682,7 +9913,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         renderNotesHomeLabels(allLabels);
 
         const query = (notesHomeSearch ? notesHomeSearch.value : '').trim().toLowerCase();
-        const allTids = tabOrder.filter(tid => !!tabsData[tid]);
         renderDesk(allTids, libraryView === 'all' && !query && !notesHomeLabelFilter);
         const taskView = libraryView === 'tasks';
         notesHomeEl.classList.toggle('show-tasks', taskView);
@@ -9691,15 +9921,29 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         notesHomeSearch.setAttribute('aria-label', notesHomeSearch.placeholder);
         if (taskView) renderTasks(allTids, query);
         else taskResults.replaceChildren();
-        const visibleTids = taskView ? [] : allTids.filter(tid => libraryMatches(tabsData[tid], libraryView, query, notesHomeLabelFilter));
+        const mode = libraryView === 'recent' && librarySort.value === 'workspace' ? 'edited' : librarySort.value;
+        const visibleTids = sortLibraryIds(taskView ? [] : allTids.filter(tid => libraryMatches(tabsData[tid], libraryView, query, notesHomeLabelFilter)), tabsData, mode);
+        if (selectionToken !== currentToken || taskView || !canMutate) clearLibrarySelection();
+        const visibleSet = new Set(visibleTids);
+        for (const id of selectedNotes) if (!visibleSet.has(id) || !canBulkLabel(id)) selectedNotes.delete(id);
+        librarySelect.hidden = taskView || !canMutate;
+        librarySelect.textContent = selectingNotes ? 'Cancel' : 'Select';
+        librarySelect.setAttribute('aria-label', selectingNotes ? 'Cancel selection' : 'Select notes');
+        librarySelect.title = selectingNotes ? 'Cancel selection' : 'Select notes to label';
+        librarySort.options[0].textContent = libraryView === 'recent' ? 'Recent order' : 'Default order';
+        librarySelect.setAttribute('aria-pressed', String(selectingNotes));
+        librarySort.hidden = taskView;
+        bulkBar.hidden = !selectingNotes;
+        bulkCount.textContent = selectedNotes.size + ' selected';
+        document.getElementById('library-bulk-add').disabled = !selectedNotes.size;
+        document.getElementById('library-bulk-remove').disabled = !selectedNotes.size;
         notesHomeGroups.replaceChildren();
         if (libraryView === 'recent') {
-            visibleTids.sort((a, b) => (Number(tabsData[b].updated_at) || 0) - (Number(tabsData[a].updated_at) || 0));
-            if (visibleTids.length) notesHomeGroups.appendChild(buildNotesGroup('Last edited', visibleTids));
+            if (visibleTids.length) notesHomeGroups.appendChild(buildNotesGroup(mode === 'edited' ? 'Last edited' : 'Notes', visibleTids));
         } else {
             const pinned = visibleTids.filter(tid => tabsData[tid].pinned);
             const rest = visibleTids.filter(tid => !tabsData[tid].pinned);
-            if (pinned.length) notesHomeGroups.appendChild(buildNotesGroup('📌 Pinned', pinned));
+            if (pinned.length) notesHomeGroups.appendChild(buildNotesGroup('📌 Pinned', pinned, true));
             if (rest.length) notesHomeGroups.appendChild(buildNotesGroup(pinned.length ? 'Other notes' : '', rest));
         }
         const isFiltering = !!query || !!notesHomeLabelFilter || libraryView !== 'all';
@@ -9759,6 +10003,11 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (open && (isBurnMode || isDuressUnlocked)) return;
         if (open && document.body.classList.contains('zen-mode')) zenExitBtn?.click();
         notesHomeOpen = !!open;
+        if (!notesHomeOpen) {
+            clearLibrarySelection();
+            // Release card image sources when leaving the library.
+            notesHomeGroups.replaceChildren();
+        }
         queueMicrotask(qpRefreshHistoryButtons);
         if (!notesHomeOpen && libraryView === 'tasks') taskResults.replaceChildren();
         document.body.classList.toggle('notes-home-open', notesHomeOpen);
@@ -9778,7 +10027,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         updateVisibleNoteSizes();
     }
 
-    function updateNoteMeta(tid, patch) {
+    function updateNoteMeta(tid, patch, defer = false) {
         if (isReadOnly || isBurnMode || isDuressUnlocked) return false;
         const tab = tabsData[tid];
         if (!tab) return false;
@@ -9803,7 +10052,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     labelRevs[key] = { name: label, rev, on: true };
                 }
             });
-            Object.keys(labelRevs).forEach(key => {
+            before.labels.forEach(label => {
+                const key = label.toLowerCase();
                 if (!nextKeys.has(key)) labelRevs[key] = { ...labelRevs[key], rev, on: false };
             });
         }
@@ -9818,6 +10068,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         // resend its body and could overwrite newer remote text with a stale
         // local copy when the user only pins, colors or labels a note.
         metadataDirtyTabIds.add(tid);
+        if (defer) return true;
 
         if (notesHomeOpen) renderNotesHome();
         if (noteMetaPopoverTabId === tid) renderNoteMetaPopover();
@@ -14505,21 +14756,24 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
         }
     });
 
-    // --- Automatic Guide Upgrader (v5.0 Pro — Non-Destructive) ---
+    // Upgrade only the exact, older guide heading; keep the user's body and future versions intact.
+    function upgradeGuideHeading(content) {
+        const match = /^#\s*⚡?\s*Welcome to QuickPad v(\d+)(?:\.(\d+))?(?:[ \t]+Pro)?[ \t]*(?=\r?\n|$)/i.exec(content);
+        if (!match) return content;
+        const major = Number(match[1]), minor = Number(match[2] || 0);
+        if (major > 5 || (major === 5 && minor >= 3)) return content;
+        return '# ⚡ Welcome to QuickPad v5.3 Pro' + content.slice(match[0].length);
+    }
+
     async function upgradeExistingGuideTabs() {
         if (!tabsData || typeof tabsData !== 'object' || isReadOnly || isBurnMode || isDuressUnlocked) return false;
         let upgraded = false;
-        for (let tid in tabsData) {
+        for (const tid of Object.keys(tabsData)) {
             const tab = tabsData[tid];
-            if (!tab || typeof tab.content !== 'string' || tab.is_secret || (tab.name && tab.name.endsWith('.draw'))) continue;
-            if (!tab.content.trim() || !/^Guide ⚡(?:-\d+)?$/.test(tab.name || '')) continue;
-
-            const hasOlderGuideHeader = /^#\s*⚡?\s*Welcome to QuickPad v[0-9]+(\.[0-9]+)?(\s*Pro)?/i.test(tab.content);
-            const hasCurrentGuide = /^# ⚡ Welcome to QuickPad v5\.(0|1) Pro(?:\r?\n|$)/.test(tab.content);
-
-            // Only update the header version line non-destructively so user edits/checklists are never wiped
-            if (hasOlderGuideHeader && !hasCurrentGuide) {
-                tab.content = tab.content.replace(/^#\s*⚡?\s*Welcome to QuickPad v[0-9]+(\.[0-9]+)?(\s*Pro)?/i, '# ⚡ Welcome to QuickPad v5.0 Pro');
+            if (!tab || typeof tab.content !== 'string' || tab.is_secret || noteBurnAt[tid] || !/^Guide ⚡(?:-\d+)?$/.test(tab.name || '')) continue;
+            const next = upgradeGuideHeading(tab.content);
+            if (next !== tab.content) {
+                tab.content = next;
                 dirtyTabIds.add(tid);
                 upgraded = true;
             }
@@ -14570,20 +14824,20 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                 senderId: myDeviceId
             });
             saveWorkspace();
-            showToast("Example Guide (v5.2 Pro) loaded into workspace", "success");
+            showToast("Example Guide (v5.3 Pro) loaded into workspace", "success");
         } else {
             // Only match an explicit non-secret Guide tab (never clobber user notes that merely mention QuickPad)
             let existingGuideTid = null;
             for (let tid in tabsData) {
                 const t = tabsData[tid];
-                if (t && !t.is_secret && (t.name === 'Guide ⚡' || t.name === 'Guide')) {
+                if (t && !t.is_secret && !noteBurnAt[tid] && (t.name === 'Guide ⚡' || t.name === 'Guide') && /^#\s*⚡?\s*Welcome to QuickPad v\d+/i.test(t.content || '')) {
                     existingGuideTid = tid;
                     break;
                 }
             }
             if (existingGuideTid) {
                 tabsData[existingGuideTid].name = 'Guide ⚡';
-                tabsData[existingGuideTid].content = WELCOME_CHECKLIST_TEMPLATE;
+                tabsData[existingGuideTid].content = upgradeGuideHeading(tabsData[existingGuideTid].content || '');
                 dirtyTabIds.add(existingGuideTid);
                 tabsContentDirty = true;
                 isTabOrderDirty = true;
@@ -14597,7 +14851,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                     senderId: myDeviceId
                 });
                 saveWorkspace();
-                showToast("Updated and switched to Example Guide (v5.2 Pro)", "success");
+                showToast("Updated and switched to Example Guide (v5.3 Pro)", "success");
             } else {
                 const guideTid = 'guide_' + Date.now();
                 tabsData[guideTid] = {
@@ -14618,7 +14872,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
                     senderId: myDeviceId
                 });
                 saveWorkspace();
-                showToast("Opened Example Guide (v5.2 Pro) in a new tab", "success");
+                showToast("Opened Example Guide (v5.3 Pro) in a new tab", "success");
             }
         }
     }
@@ -20131,6 +20385,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
         if (studio.open) studio.close();
         if (explorer.open) explorer.close();
         document.body.classList.add('qp-covered');
+        notesHomeGroups?.querySelectorAll('.nh-drawing-thumbnail').forEach(img => { img.removeAttribute('src'); img.remove(); });
         lockField.value = '';
         securityEl('lock-message').textContent = lockConfig.broken ? 'Lock settings could not be read. Keep this browser’s saved data intact.' : '';
         securityEl('lock-device').hidden = !lockConfig.device;
@@ -20172,6 +20427,7 @@ ${ciphertext ? (ciphertext.substring(0, 200) + (ciphertext.length > 200 ? '...' 
         lockField.value = '';
         document.body.classList.remove('qp-covered');
         cover.close();
+        if (isAppInitialized && notesHomeOpen) renderNotesHome();
         if (startAfterUnlock) {
             const resume = startAfterUnlock;
             startAfterUnlock = null;

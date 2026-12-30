@@ -28,7 +28,7 @@
     <link rel="stylesheet" href="vendor/fonts.css">
     <link rel="stylesheet" href="vendor/katex/katex.min.css">
     <link rel="stylesheet" href="vendor/atom-one-dark.min.css">
-    <link rel="stylesheet" href="style.css?v=183">
+    <link rel="stylesheet" href="style.css?v=185">
 
     <!-- Every library is served from this origin; boot-vendor.js pins each one
          with subresource integrity over http(s) and loads them in order. -->
@@ -69,7 +69,7 @@
             <div id="privacy-inspector-btn" class="brand-badge" role="button" tabindex="0" title="QuickPad Zero-Knowledge Workspace • Click for Privacy Inspector">
                 <span class="brand-icon">⚡</span>
                 <span class="brand-title">QUICKPAD</span>
-                <span class="brand-ver-tag">v5.2</span>
+                <span class="brand-ver-tag">v5.3</span>
                 <span class="brand-shield" title="E2EE AES-256 Active • Zero-Knowledge Privacy Inspector">🛡️</span>
             </div>
 
@@ -492,6 +492,7 @@
                         <div class="desk-stats"><span id="desk-date"></span><span id="desk-words"></span><button id="desk-tasks"></button></div>
                         <div id="desk-actions" aria-label="Dashboard shortcuts" role="group"></div>
                         <button id="desk-progress" aria-label="View task progress" hidden><strong></strong></button>
+                        <button type="button" id="desk-toggle" aria-expanded="false" title="Show or hide dashboard details">▾ Details</button>
                         <button id="desk-settings" aria-label="Customize dashboard" title="Customize dashboard">⚙</button>
                     </section>
                     <div class="notes-home-tools">
@@ -503,9 +504,23 @@
                     </div>
                     <div class="library-context">
                         <strong id="library-current"></strong>
+                        <select id="library-sort" aria-label="Sort notes" title="Sort notes">
+                            <option value="workspace">Default order</option>
+                            <option value="name">Name A–Z</option>
+                            <option value="edited">Last edited</option>
+                            <option value="size">Largest first</option>
+                        </select>
+                        <button type="button" id="library-select" aria-pressed="false">Select notes</button>
                         <button type="button" id="library-clear" hidden>Clear filters</button>
                         <button id="workspace-back-btn" type="button" hidden>Previous workspace</button>
                     </div>
+                <div id="library-bulk" hidden>
+                    <strong id="library-bulk-count" role="status">0 selected</strong>
+                    <input id="library-bulk-label" maxlength="24" aria-label="Label for selected notes" placeholder="Label name">
+                    <button type="button" id="library-bulk-add">Add label</button>
+                    <button type="button" id="library-bulk-remove">Remove label</button>
+                    <small>Select regular notes below. Protected and timed notes are excluded.</small>
+                </div>
                 <div id="notes-home-labels" class="notes-home-label-row" aria-label="Filter by label"></div>
                 <section id="task-panel" aria-label="Workspace tasks" hidden>
                     <div class="task-controls">
@@ -757,9 +772,9 @@
         <div class="modal-content modal-standard info-modal-content">
             <span id="close-info" class="close-btn" role="button" tabindex="0" aria-label="Close">&times;</span>
             <div class="text-center" style="margin-bottom: 20px;">
-                <div class="splash-badge" style="display:inline-block;margin-bottom:8px;">VERSION 5.2 PRO</div>
+                <div class="splash-badge" style="display:inline-block;margin-bottom:8px;">VERSION 5.3 PRO</div>
                 <h2 class="neon-text" style="font-size: 1.8rem; margin-bottom: 4px;">QuickPad</h2>
-                <p style="color: var(--primary-color); font-family: monospace; font-size: 0.85rem;">Zero-Knowledge Real-Time Scratchpad • v5.2 Pro</p>
+                <p style="color: var(--primary-color); font-family: monospace; font-size: 0.85rem;">Zero-Knowledge Real-Time Scratchpad • v5.3 Pro</p>
             </div>
             
             <p class="info-intro">QuickPad is a hyper-fast, serverless scratchpad that syncs instantly across your devices. Designed for private writing and optional encrypted collaboration: <strong>no accounts, no trackers, and no server-side plaintext storage</strong>. Open the link, type, and share.</p>

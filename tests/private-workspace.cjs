@@ -136,8 +136,19 @@ async function poll(page, fn, arg) {
                 })));
                 throw error;
             }
+            await page.locator('#notes-home-btn').click();
+            await joined.locator('#notes-home-btn').click();
+            await page.locator('.nh-card').first().locator('.nh-card-menu').click();
+            await page.locator('#nmp-label-input').fill('__proto__');
+            await page.locator('#nmp-label-add').click();
+            await page.locator('#nmp-close').click();
+            await poll(joined,()=>document.querySelector('.nh-card')?.textContent.includes('#__proto__'));
+            await joined.locator('.nh-card').first().locator('.nh-card-menu').click();
+            await joined.locator('[data-nmp-key="label:__proto__"]').click();
+            await joined.locator('#nmp-close').click();
+            await poll(page,()=>!document.querySelector('.nh-card')?.textContent.includes('#__proto__'));
             await remote.close();
-            console.log('PASS: independent browser received the correct note after encrypted sync opt-in on local Firestore.');
+            console.log('PASS: independent browser received the correct note and special label add/removal through encrypted sync on local Firestore.');
         } else {
             assert.ok(await page.evaluate(()=>localStorage.getItem('quickpad_promotion_'+location.hash.slice(1).split('_')[0])==='1'));
         }
