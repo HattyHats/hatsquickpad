@@ -1,4 +1,4 @@
-const CACHE_NAME = 'quickpad-v185';
+const CACHE_NAME = 'quickpad-v189';
 const LEGACY_QUICKPAD_CACHE = /^quickpad-v[0-9]+$/;
 const ASSETS = [
   './',
@@ -34,6 +34,14 @@ const OPTIONAL_ASSETS = [
   './vendor/mammoth.browser.min.js',
   './vendor/pdf.min.js'
 ];
+
+// A freshly loaded document may already be on this release when the
+// new worker takes control. Return only the public cache/build identifier.
+self.addEventListener('message', event => {
+  if (event.data === 'QP_BUILD' && event.ports && event.ports[0]) {
+    event.ports[0].postMessage(CACHE_NAME);
+  }
+});
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

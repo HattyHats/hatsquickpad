@@ -1,4 +1,4 @@
-# QuickPad ⚡ (v5.3 Pro — Zero-Knowledge Real-Time Scratchpad)
+# QuickPad ⚡ (v5.4 Pro — Zero-Knowledge Real-Time Scratchpad)
 
 QuickPad is a hyper-fast, serverless, real-time scratchpad engineered for absolute privacy and frictionless productivity. Designed to eliminate the bloat of modern note-taking: **no logins, no accounts, no tracking cookies, and no data harvesting**. You open the link, type, sketch, format, and collaborate.
 
@@ -22,7 +22,19 @@ Use the star to favorite a note, or open **⋯ → Notebooks** and enter a path 
 
 Each notebook uses a slash-prefixed label and favorites use `★ Favorite`. Existing labels in those formats appear in these views. Each membership and favorite consumes one of eight label slots. Paths can contain up to 23 characters before the leading slash is added. These labels use workspace encryption and are visible to other editors in a shared workspace, including for password-protected notes. Avoid sensitive notebook names.
 
-### What’s new in v5.3
+### What’s new in v5.4
+
+QuickPad includes a newer integrity-pinned DOMPurify sanitizer and disables PDF.js document-code evaluation (the upstream mitigation for CVE-2024-4367). Device-only document/image imports stage an encrypted recovery snapshot before modifying notes, using the browser’s real available storage rather than Firestore’s budget. Synced imports retain a conservative cloud size guard. Backups validate their entries before download; large private notes within the file safety limit can be restored if the browser has enough space. If a synced note is locked/deleted offline, previously published views may still be readable until the relay confirms cleanup; check Privacy & recovery after reconnecting. Canceling deletion preserves undo history. New builds offer Update now without forcing an active editor to reload.
+
+**Archive:** Open a note card’s ⋯ menu and choose Archive note. The Archive library view keeps it available with Restore to active notes, without deleting it or changing existing sharing. Archive status is stored with encrypted note metadata and included in backups; old clients do not understand the archive filter. Timed notes cannot be newly archived.
+
+**Personal templates:** Manage your own starting layouts from the New note dialog or save an eligible regular note as a template from its card menu. Templates are encrypted in this browser’s device vault, are not synced, and are not included in workspace backups. Choosing a template for a newly synced note shares the new note, not your stored template collection. Protected, timed and whiteboard notes are excluded from Save as template. Use Today in the notes library for one daily note per workspace and local calendar date; the storage mode remains an explicit choice.
+
+Local regression tests: `npm test` checks engine, privacy, library metadata and reliability. `npm run test:local` exercises browser workflows with external requests blocked. For encrypted archive/daily-note integration testing, start a disposable Firestore emulator for `demo-quickpad` on 127.0.0.1:8680, then run `node tests/daily-sync.cjs` or `QP_EMULATOR=1 QP_ARCHIVE_RELAY_PORT=8680 node tests/archive-browser.cjs` (set these environment variables in your shell). Run `npm run test:unified` with the same emulator to verify the combined library and local-only isolation. These tests never target production Firebase.
+
+**One notes library:** All notes now shows active notes from the current workspace and saved workspace caches on this browser together, with Local only or Sync enabled badges. Click any card to open its original workspace automatically. No private note is inserted into an encrypted-sync workspace or uploaded to the relay. Other synced workspaces show their last locally saved titles; open the note to refresh and verify sync. Archive, Recent, Favorites, Pinned and Protected also include available saved summaries; Tasks, Graph, notebook editing and bulk actions stay scoped to the current workspace. This workspace and Switch workspace are available for focused work and recovery. The browser keeps an encrypted directory of edit links beyond the ten most recent shortcuts; the existing burn/duress cleanup applies. Keep original edit links and backups, since clearing site data can remove both links and local notes. Private notes cannot appear on a different device unless you explicitly create a synced copy.
+
+### Previous release (v5.3)
 
 Notes Home has a compact expandable writing dashboard and collapsible pinned notes. Ordinary whiteboards show small, local-only raster previews; protected or timed drawings and unsupported images never appear as thumbnails. Sort by workspace order, name, last edited or note size (locked sizes remain unknown). Notebooks show the number of notes, including descendants. Use **Select notes** to add or remove an ordinary label on selected regular notes only; full notes, protected notes and timed notes are left unchanged. Sorting and display preferences stay on this device. Guide updates preserve existing text, and special-character labels round-trip reliably.
 
@@ -30,7 +42,7 @@ Notes Home has a compact expandable writing dashboard and collapsible pinned not
 
 The Notes dashboard is more compact on phones and desktops. Shared snapshots now require a separate write credential. New burn links expire after 24 hours or when opened in QuickPad. Replace older view and burn links.
 
-For each published update, advance the minor version by one (5.3 → 5.4) and increment the cache build separately.
+For each published update, advance the minor version by one (5.4 → 5.5) and increment the cache build separately.
 
 ### Previous release (v5.1)
 

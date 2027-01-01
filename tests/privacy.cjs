@@ -12,7 +12,7 @@ const source = read('app.js');
 const functions = [
     'snapshotDeadline','writeCredential','commitment','addReceipt','authorizeEdit','writeView',
     'ensureTabOrder','publishViewSnapshot','buildViewPayload','deriveViewDocId','changeNoteLink','commitNoteView','revokeWorkspaceViewLink','applyViewPayload',
-    'verifyScreenPass', 'idleLockDue', 'nextVersions', 'restoreQuickPadBackup', 'cardSyncLabel', 'validCachedTabs', 'loadRecentWorkspaces', 'updateRecentWorkspaces', 'buildTabsSnapshotCore', 'buildSanitizedTabsSnapshot', 'serializeTabsForLocalCache',
+    'verifyScreenPass', 'idleLockDue', 'nextVersions', 'restoreQuickPadBackup', 'cardSyncLabel', 'validCachedTabs', 'foreignCachedRows', 'noteDisplayTitle', 'noteDisplayPreview', 'loadRecentWorkspaces', 'updateRecentWorkspaces', 'workspaceLinkToken', 'workspaceDirectoryKey', 'saveWorkspaceDirectoryLink', 'clearWorkspaceDirectory', 'listWorkspaceDirectory', 'buildTabsSnapshotCore', 'buildSanitizedTabsSnapshot', 'serializeTabsForLocalCache',
     'persistTabsCache', 'persistTabsCacheSync', 'deserializeTabsFromLocalCache',
     'qpScope', 'sealWorkspaceContent', 'openWorkspaceContent', 'isEnvelopeContent',
     'isSecretEnvelope', 'secretTabSalt', 'encryptSecretTabContent', 'encryptSecretTabContentAsync',
@@ -26,13 +26,13 @@ const functions = [
 function workspace() {
     const disk = new Map();
     const ctx = {
-        QP, CryptoJS, currentToken: 'local.Testing12345', vaultPassword: 'temporary test key',
+        QP, CryptoJS, Blob, currentToken: 'local.Testing12345', vaultPassword: 'temporary test key',
         urlKey: 'temporary test key', isDuressUnlocked: false, isBurnMode: false,
-        tabsCacheWriteGeneration: 0, activeHashGeneration: 0, MAX_ENVELOPE_UNWRAP: 4,
+        tabsCacheWriteGeneration: 0, activeHashGeneration: 0, WORKSPACE_DIRECTORY_PREFIX:'quickpad_workspace_link_', MAX_ENVELOPE_UNWRAP: 4,
         SECRET_ENVELOPE_PREFIX: 'QPSEC1:', SECRET_ENVELOPE_V2_PREFIX: 'QPSEC2:',
         tabsData: { main: { name: 'private.txt', content: 'local body 🎯' } },
         normalizeNoteColor: () => '', normalizeNoteLabels: () => [], cloneNoteLabelRevs: () => ({}),
-        disk, safeStorageSet: (k,v) => !!disk.set(k,v), safeStorageRemove: k => disk.delete(k),
+        disk, safeStorageGet: (k, fallback) => disk.get(k) ?? fallback, safeStorageSet: (k,v) => !!disk.set(k,v), safeStorageRemove: k => disk.delete(k),
         safeSessionSet: () => {}, safeSessionRemove: () => {},
         localSyncChannel: null, myDeviceId: 'device', myTabInstanceId: 'one',
         BroadcastChannel: class {
@@ -167,7 +167,7 @@ function worker() {
         URL, Response,
         self: {registration:{scope:origin+'/'}, location:{origin}, clients:{claim:async()=>{}},
             addEventListener:(event,listener)=>{events[event]=listener;}},
-        caches:{open: async()=>cache, keys:async()=>['quickpad-v175','unrelated','quickpad-v183','quickpad-v184','quickpad-v185'],
+        caches:{open: async()=>cache, keys:async()=>['quickpad-v175','unrelated','quickpad-v183','quickpad-v184','quickpad-v185','quickpad-v186','quickpad-v187','quickpad-v188','quickpad-v189'],
             delete:async key=>removed.push(key)},
         fetch:async req=>({status:200,type:'basic',clone:()=>req.url})
     };
@@ -184,14 +184,14 @@ function worker() {
 test('shared links, unknown paths and unrecognized queries cannot replace cached shell', async () => {
     const w = worker();
     await w.request('/index.html');
-    await w.request('/app.js?v=185','cors');
+    await w.request('/app.js?v=189','cors');
     await w.request('/vendor/fonts/Inter-400-normal-4.woff2','cors');
     for (const path of ['/index.html?view=test','/?burn=test','/?pad=test','/api/data','/index.html?unknown=test'])
         await w.request(path);
     assert.equal(w.stored.size,3);
     w.ctx.fetch = async()=>{throw new Error('offline');};
     assert.equal(await w.request('/?view=test'), w.origin+'/index.html');
-    assert.equal(await w.request('/app.js?v=185','cors'),w.origin+'/app.js?v=185');
+    assert.equal(await w.request('/app.js?v=189','cors'),w.origin+'/app.js?v=189');
     assert.equal((await w.request('/api/data','cors')).status,503);
 });
 test('service worker upgrade only removes older QuickPad caches', async () => {
@@ -199,7 +199,7 @@ test('service worker upgrade only removes older QuickPad caches', async () => {
     let done;
     w.events.activate({waitUntil:p=>{done=p;}});
     await done;
-    assert.deepEqual(w.removed,['quickpad-v175','quickpad-v183','quickpad-v184']);
+    assert.deepEqual(w.removed,['quickpad-v175','quickpad-v183','quickpad-v184','quickpad-v185','quickpad-v186','quickpad-v187','quickpad-v188']);
 });
 test('idle lock respects user timeouts, clock rollback and disabled state', () => {
     const c=workspace();
@@ -380,4 +380,56 @@ test('release version agrees across package, startup, header and guide',()=>{
     const build=read('sw.js').match(/quickpad-v(\d+)/)[1];
     assert.ok(read('boot-vendor.js').includes("app.js?v="+build+"'"));
     assert.ok(read('index.html').includes('style.css?v='+build+'"'));
+});
+
+
+test('encrypted workspace directory retains more than ten links, distinguishes same-prefix keys and clears only burned workspace links', async () => {
+    const c = workspace(), entries = new Map(), storage = {};
+    Object.assign(c, {
+        isReadOnly:false, isPanicActive:false, workspaceLinkAllowed:()=>true,
+        currentToken:'',urlKey:'',localStorage:storage,
+        safeStorageGet:(k,f=null)=>Object.hasOwn(storage,k)?storage[k]:f,
+        safeStorageSet:(k,v)=>{storage[k]=v;return true;},safeStorageRemove:k=>delete storage[k],
+        safeSessionGet:()=>'',getRecentWorkspaces:()=>[],recentWorkspacesLoadPromise:Promise.resolve(),
+        openLocalString:async enc => entries.get(enc)||null
+    });
+    const hashes = Array.from({length:14},(_,i)=>'local.'+String(i).padStart(12,'0')+'_'+String(i).padStart(28,'9'));
+    hashes.push('local.'+String(0).padStart(12,'0')+'_'+String(3).padStart(28,'8'));
+    hashes.forEach((hash,i)=>{
+        const enc='qpv1:fixture'+i;entries.set(enc,hash);
+        assert.equal(c.saveWorkspaceDirectoryLink(hash,enc,i+1),true);
+    });
+    assert.equal(Object.keys(storage).length,15);
+    assert.ok(Object.values(storage).every(v=>!hashes.some(hash=>v.includes(hash))));
+    assert.equal((await c.listWorkspaceDirectory()).length,15);
+    c.clearWorkspaceDirectory(hashes[0].split('_')[0]);
+    assert.equal((await c.listWorkspaceDirectory()).length,13);
+    c.clearWorkspaceDirectory();
+    assert.equal(Object.keys(storage).length,0);
+});
+
+
+test('unified library reads foreign encrypted summaries without touching active notes', () => {
+    const c = workspace(), local = 'local.ABCDEFGHIJKL', sync = 'QP2abcdef123456', key = 'A'.repeat(28);
+    const localBody = 'Private synthetic **note** content';
+    const localNotes = { main: { name: 'Local.txt', content: localBody }, locked: {name:'Locked.txt', content:'secret', is_secret:true} };
+    const cloudNotes = { main: { name: 'Synced.md', content:'remote synthetic body' } };
+    for (const [token, notes] of [[local, localNotes], [sync, cloudNotes]]) {
+        c.disk.set('quickpad_cached_tabs_'+token, 'QP_LC_ENC1:'+QP.sealFast(JSON.stringify(notes), key, 'vault|'+token));
+    }
+    const before = JSON.stringify(c.tabsData), disk = [...c.disk.entries()];
+    const rows = c.foreignCachedRows({hash:local+'_'+key});
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].title,'Local');
+    assert.equal(rows[0].preview,'Private synthetic note content');
+    assert.equal(rows[0].local,true);
+    assert.equal(rows[1].preview,'');
+    assert.equal(rows[1].size,null);
+    assert.equal(c.foreignCachedRows({hash:sync+'_'+key})[0].preview,'');
+    assert.equal(c.foreignCachedRows({hash:sync+'_'+key})[0].local,false);
+    assert.equal(c.foreignCachedRows({hash:local+'_'+'B'.repeat(28)}).length,0);
+    c.currentToken = local;
+    assert.equal(c.foreignCachedRows({hash:local+'_'+key}).length,0);
+    assert.equal(JSON.stringify(c.tabsData),before);
+    assert.deepEqual([...c.disk.entries()],disk);
 });

@@ -41,7 +41,7 @@ async function poll(p,fn,arg,ms=17000){
     const el=id=>p.locator('#'+id);
     const noteMenu=async(title)=>{
       await el('notes-home-btn').click();
-      const card=p.locator('.nh-card').filter({hasText:title});
+      const card=p.locator('.nh-card[data-tid]').filter({hasText:title});
       await card.locator('.nh-card-menu').click();
     };
     async function create(name,mode) {
@@ -102,8 +102,11 @@ async function poll(p,fn,arg,ms=17000){
     console.log('PASS: one-note sync, second browser read, and private sibling excluded');
     await el('notes-home-btn').click();
     await create('My new local note.txt','private');
-    await poll(p,()=>location.hash.startsWith('#local.'));
+    await poll(p,()=>location.hash.startsWith('#local.') && !document.querySelector('#workspace-private-badge')?.hidden && document.querySelector('.notes-home-nav-label')?.textContent==='My new local note');
+    await p.locator('#editor:not(.cipher-decrypting)').waitFor();
     await el('editor').fill('A new private workspace note');
+    const newPrivate=p.url();
+    await poll(p,()=>{const [token,key]=location.hash.slice(1).split('_');const sealed=localStorage.getItem('quickpad_cached_tabs_'+token);if(!sealed)return false;const decoded=QPCrypto.openWorkspaceLayers(sealed.slice('QP_LC_ENC1:'.length),key,'vault|'+token,4);return !!decoded&&Object.values(JSON.parse(decoded)).some(n=>n.content==='A new private workspace note');});
     const after=requests.length;
     await p.waitForTimeout(1000);
     assert.equal(requests.length,after);
@@ -113,10 +116,35 @@ async function poll(p,fn,arg,ms=17000){
     await poll(p,()=>!location.hash.startsWith('#local.'));
     await el('notes-home-new-btn').waitFor();
     assert.equal(p.url(),synced);
-    await p.goto(source);
-    await p.reload();
-    await p.locator('.nh-card').filter({hasText:'Private sibling'}).waitFor();
-    assert.equal(await p.locator('.nh-card').filter({hasText:'Only this note'}).count(),1);
+    await p.locator('.nh-card[data-tid]').filter({hasText:'Only this note'}).waitFor();
+    await el('workspace-switcher').click();
+    await el('workspace-switch-list').locator('button').filter({hasText:'Previous workspace'}).waitFor();
+    assert.ok((await el('workspace-switch-list').locator('button').count()) >= 3);
+    await el('workspace-switch-list').locator('button').filter({hasText:'Previous workspace'}).click();
+    await poll(p,()=>location.hash.startsWith('#local.'));
+    assert.equal(p.url(),newPrivate);
+    await p.locator('.nh-card[data-tid]').filter({hasText:'My new local note'}).click();
+    await poll(p,()=>document.querySelector('#editor')?.value==='A new private workspace note');
+    await el('notes-home-btn').click();
+    const directory=await p.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('quickpad_workspace_link_')).map(k=>JSON.parse(localStorage.getItem(k)).enc));
+    assert.ok(directory.length>=3 && directory.every(v=>v.startsWith('qpv1:')));
+    // Open a new tab with no previous-workspace session key. The directory
+    // remains available independently of session history.
+    const fresh=await ctx.newPage();
+    await fresh.goto(newPrivate);
+    await fresh.locator('#workspace-switcher').click();
+    const sourceId=new URL(source).hash.slice(1).split('_')[0].slice(-6);
+    const original=fresh.locator('#workspace-switch-list button').filter({hasText:sourceId});
+    await original.waitFor();await original.click();
+    await poll(fresh,()=>location.hash.startsWith('#local.'));
+    await fresh.waitForURL(source);
+    await fresh.locator('.nh-card[data-tid]').filter({hasText:'Private sibling'}).waitFor();
+    await fresh.close();
+    await el('workspace-switcher').click();
+    await el('workspace-switch-list').locator('button').filter({hasText:sourceId}).click();
+    await p.waitForURL(source);
+    await p.locator('.nh-card[data-tid]').filter({hasText:'Private sibling'}).waitFor();
+    assert.equal(await p.locator('.nh-card[data-tid]').filter({hasText:'Only this note'}).count(),1);
     assert.deepEqual(errors,[]);
     console.log('PASS: per-note local choice in synced workspace never relays it; previous workspace and both originals retained');
   }finally{await b.close()}

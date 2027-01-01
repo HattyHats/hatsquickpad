@@ -1,12 +1,13 @@
 {
   "name": "quickpad",
-  "version": "5.3.0",
+  "version": "5.4.0",
   "private": true,
   "scripts": {
-    "test:local": "npm test && node tests/local-browser.cjs && node tests/drawing-thumbnails.cjs && node tests/private-workspace.cjs && node tests/editor-undo.cjs && node tests/workspace-size.cjs",
-    "test": "npm run test:engine && npm run test:merge && node --test tests/privacy.cjs tests/library.cjs",
+    "test:local": "npm test && node tests/local-browser.cjs && node tests/drawing-thumbnails.cjs && node tests/private-workspace.cjs && node tests/editor-undo.cjs && node tests/workspace-size.cjs && node tests/v54-reliability.cjs && node tests/archive-browser.cjs && node tests/personal-templates.cjs",
+    "test": "npm run test:engine && npm run test:merge && node --test tests/privacy.cjs tests/library.cjs tests/reliability-unit.cjs",
     "test:engine": "node tests/sync-engine.mjs",
     "test:merge": "node tests/merge-regression.mjs",
+    "test:unified": "node tests/unified-library.cjs",
     "test:clients": "node tests/two-clients.mjs",
     "test:extra": "node tests/two-clients-extra.mjs",
     "test:lock": "node tests/lock-regression.mjs",

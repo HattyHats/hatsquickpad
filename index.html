@@ -28,7 +28,7 @@
     <link rel="stylesheet" href="vendor/fonts.css">
     <link rel="stylesheet" href="vendor/katex/katex.min.css">
     <link rel="stylesheet" href="vendor/atom-one-dark.min.css">
-    <link rel="stylesheet" href="style.css?v=185">
+    <link rel="stylesheet" href="style.css?v=189">
 
     <!-- Every library is served from this origin; boot-vendor.js pins each one
          with subresource integrity over http(s) and loads them in order. -->
@@ -69,7 +69,7 @@
             <div id="privacy-inspector-btn" class="brand-badge" role="button" tabindex="0" title="QuickPad Zero-Knowledge Workspace • Click for Privacy Inspector">
                 <span class="brand-icon">⚡</span>
                 <span class="brand-title">QUICKPAD</span>
-                <span class="brand-ver-tag">v5.3</span>
+                <span class="brand-ver-tag">v5.4</span>
                 <span class="brand-shield" title="E2EE AES-256 Active • Zero-Knowledge Privacy Inspector">🛡️</span>
             </div>
 
@@ -476,8 +476,12 @@
                     <h2 class="notes-home-title">Notes</h2>
                     <span id="notes-home-count" class="notes-home-count" aria-live="polite">0 notes</span>
                     <button type="button" id="library-shield" aria-label="Privacy and recovery" title="Privacy and recovery"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 6v6c0 5 5 8 9 10 4-2 9-5 9-10V6zM8 12l3 3 5-6"/></svg><span>Privacy</span></button>
+                    <button id="notes-home-today" class="library-control" type="button" title="Open today’s daily note" aria-label="Open today’s daily note">Today</button>
                     <button id="notes-home-new-btn" class="notes-home-new" type="button">＋ New note</button>
                 </div>
+                <button id="workspace-switcher" class="workspace-switcher" type="button" hidden aria-label="Switch workspace">
+                    <span>Workspace: <strong id="workspace-current-mode"></strong></span><span>Switch workspace ⇄</span>
+                </button>
                 <div class="library-layout">
                     <nav id="library-nav" aria-label="Browse notes">
                         <div class="library-heading">Library</div>
@@ -519,7 +523,7 @@
                     <input id="library-bulk-label" maxlength="24" aria-label="Label for selected notes" placeholder="Label name">
                     <button type="button" id="library-bulk-add">Add label</button>
                     <button type="button" id="library-bulk-remove">Remove label</button>
-                    <small>Select regular notes below. Protected and timed notes are excluded.</small>
+                    <small>Select notes in the current workspace. Protected, timed and other-workspace notes are excluded.</small>
                 </div>
                 <div id="notes-home-labels" class="notes-home-label-row" aria-label="Filter by label"></div>
                 <section id="task-panel" aria-label="Workspace tasks" hidden>
@@ -772,9 +776,9 @@
         <div class="modal-content modal-standard info-modal-content">
             <span id="close-info" class="close-btn" role="button" tabindex="0" aria-label="Close">&times;</span>
             <div class="text-center" style="margin-bottom: 20px;">
-                <div class="splash-badge" style="display:inline-block;margin-bottom:8px;">VERSION 5.3 PRO</div>
+                <div class="splash-badge" style="display:inline-block;margin-bottom:8px;">VERSION 5.4 PRO</div>
                 <h2 class="neon-text" style="font-size: 1.8rem; margin-bottom: 4px;">QuickPad</h2>
-                <p style="color: var(--primary-color); font-family: monospace; font-size: 0.85rem;">Zero-Knowledge Real-Time Scratchpad • v5.3 Pro</p>
+                <p style="color: var(--primary-color); font-family: monospace; font-size: 0.85rem;">Zero-Knowledge Real-Time Scratchpad • v5.4 Pro</p>
             </div>
             
             <p class="info-intro">QuickPad is a hyper-fast, serverless scratchpad that syncs instantly across your devices. Designed for private writing and optional encrypted collaboration: <strong>no accounts, no trackers, and no server-side plaintext storage</strong>. Open the link, type, and share.</p>
@@ -1026,6 +1030,7 @@
             <option value="video">Video script</option>
             <option value="article">Article outline</option>
         </select>
+        <button id="personal-templates-manage" class="btn qp-template-manage" type="button">Manage personal templates</button>
         <p id="note-mode-help">Use .draw for a whiteboard. Pick where this note will be saved.</p>
         <form method="dialog" class="workspace-mode-choices">
             <button id="note-mode-private" value="private" class="btn" type="submit">Only on this device</button>
@@ -1033,6 +1038,27 @@
             <button id="note-mode-cancel" value="cancel" class="btn" type="submit">Cancel</button>
         </form>
         <p id="note-mode-location"></p>
+    </dialog>
+    <dialog id="workspace-switch-dialog" class="workspace-mode-dialog" aria-labelledby="workspace-switch-title">
+        <header class="qp-template-header"><h2 id="workspace-switch-title">Your workspaces</h2><button id="workspace-switch-close" class="btn" type="button" aria-label="Close workspace switcher">✕</button></header>
+        <p>All notes shows the saved notes from both storage modes on this browser. The underlying workspaces remain separate for privacy. Switching saves current notes first.</p>
+        <ul id="workspace-switch-list" aria-label="Saved workspaces"></ul>
+        <p id="workspace-switch-status" role="status"></p>
+    </dialog>
+    <dialog id="personal-templates-dialog" class="workspace-mode-dialog" aria-labelledby="personal-templates-title">
+        <header class="qp-template-header"><h2 id="personal-templates-title">Personal templates</h2><button id="personal-templates-close" class="btn" type="button" aria-label="Close personal templates">✕</button></header>
+        <p>Templates are encrypted on this device, not synced or included in workspace backups. When used in a synced note, only that new note is shared. Keep separate copies of important templates.</p>
+        <label for="personal-template-select">Template</label>
+        <select id="personal-template-select"><option value="">New template</option></select>
+        <label for="personal-template-name">Name</label>
+        <input id="personal-template-name" type="text" maxlength="48" autocomplete="off" placeholder="My journal layout">
+        <label for="personal-template-body">Starting text (Markdown or plain text)</label>
+        <textarea id="personal-template-body" rows="7" maxlength="64000" spellcheck="false" autocomplete="off" placeholder="# My template"></textarea>
+        <div class="workspace-mode-choices">
+            <button id="personal-template-save" class="btn primary-action" type="button">Save template</button>
+            <button id="personal-template-delete" class="btn" type="button" hidden>Delete template</button>
+        </div>
+        <p id="personal-template-status" role="status" aria-live="polite"></p>
     </dialog>
     <dialog id="workspace-mode-dialog" class="workspace-mode-dialog" aria-labelledby="workspace-mode-title">
         <h2 id="workspace-mode-title">New workspace</h2>
@@ -1653,15 +1679,17 @@
         <div class="nmp-divider"></div>
         <button id="nmp-storage" class="nmp-row" type="button"><span aria-hidden="true">⇄</span><span id="nmp-storage-label">Sync note</span></button>
         <button id="nmp-download" class="nmp-row" type="button"><span>↓</span><span>Download note</span></button>
+        <button id="nmp-template" class="nmp-row" type="button"><span aria-hidden="true">▤</span><span>Save as personal template</span></button>
         <button id="nmp-share" class="nmp-row" type="button"><span>🔗</span><span>Share view link</span></button>
         <button id="nmp-burn" class="nmp-row" type="button"><span>🔥</span><span id="nmp-burn-text">Set burn timer</span></button>
         <div class="nmp-divider"></div>
         <button id="nmp-rename" class="nmp-row" type="button"><span>✏️</span><span>Rename note</span></button>
         <button id="nmp-lock" class="nmp-row" type="button"><span>🔒</span><span>Lock note</span></button>
+        <button id="nmp-archive" class="nmp-row" type="button"><span>▣</span><span>Archive note</span></button>
         <button id="nmp-delete" class="nmp-row nmp-row-danger" type="button"><span>🗑️</span><span>Delete note</span></button>
         <div class="nmp-divider"></div>
         <button id="nmp-open" class="nmp-row" type="button"><span>↗</span><span>Open note</span></button>
-        <p class="nmp-schema">🔒 Pins, colors and labels are encrypted with your notes before sync.</p>
+        <p class="nmp-schema">🔒 Pins, colors, labels and archive status are encrypted with your notes before sync.</p>
     </div>
 
     <dialog id="workspace-size-dialog" aria-labelledby="workspace-size-title">

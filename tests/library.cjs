@@ -55,8 +55,8 @@ test('bulk add/remove is case insensitive, never evicts existing labels',()=>{
 });
 test('guide only upgrades recognized older first heading and preserves body exactly',async()=>{
  const c=context(), body='\r\n- [x] Edited checklist\nPersonal text';
- for(const v of ['4.2','5.0','5.1','5.2']) assert.equal(c.upgradeGuideHeading('# ⚡ Welcome to QuickPad v'+v+' Pro'+body),'# ⚡ Welcome to QuickPad v5.3 Pro'+body);
- for(const v of ['5.3','5.4','6.0']) assert.equal(c.upgradeGuideHeading('# ⚡ Welcome to QuickPad v'+v+' Pro'+body),'# ⚡ Welcome to QuickPad v'+v+' Pro'+body);
+ for(const v of ['4.2','5.0','5.1','5.2','5.3']) assert.equal(c.upgradeGuideHeading('# ⚡ Welcome to QuickPad v'+v+' Pro'+body),'# ⚡ Welcome to QuickPad v5.4 Pro'+body);
+ for(const v of ['5.4','6.0']) assert.equal(c.upgradeGuideHeading('# ⚡ Welcome to QuickPad v'+v+' Pro'+body),'# ⚡ Welcome to QuickPad v'+v+' Pro'+body);
  assert.equal(c.upgradeGuideHeading('# ⚡ Welcome to QuickPad v5.2 Pro customized'+body),'# ⚡ Welcome to QuickPad v5.2 Pro customized'+body);
  c.tabsData={normal:{name:'Guide ⚡',content:'# ⚡ Welcome to QuickPad v5.2 Pro'+body},locked:{name:'Guide ⚡-2',is_secret:true,content:'# ⚡ Welcome to QuickPad v5.2 Pro'+body},timed:{name:'Guide ⚡-3',content:'# ⚡ Welcome to QuickPad v5.2 Pro'+body}};
  c.noteBurnAt.timed=Date.now()+10000;
@@ -92,4 +92,30 @@ test('unrelated label edits do not advance an old removal or erase a concurrent 
  assert.equal(updated.label_revs.alpha.rev,'1:old');
  const merged=c.mergeNoteMeta(updated,remote);
  assert.deepEqual(plain(merged.labels),['Alpha','Beta']);
+});
+
+test('archive state is independent of labels/pins and restore wins over stale archive revisions',()=>{
+ const c=context(); c.tabsData.one={name:'old.txt',content:'unchanged',pinned:true,labels:['Work']};
+ const before=c.normalizeNoteMeta(c.tabsData.one);
+ assert.equal(before.archived,false);assert.equal(before.archive_rev,'');
+ assert.equal(c.libraryMatches(c.tabsData.one,'all','',''),true);
+ assert.equal(c.updateNoteMeta('one',{archived:true},true),true);
+ const archived=plain(c.normalizeNoteMeta(c.tabsData.one));
+ assert.equal(archived.archived,true);assert.equal(archived.pinned,true);assert.deepEqual(archived.labels,['Work']);
+ assert.equal(c.tabsData.one.content,'unchanged');
+ assert.equal(c.dirtyTabIds.has('one'),false);assert.equal(c.metadataDirtyTabIds.has('one'),true);
+ for(const view of ['all','recent','favorites','pinned','protected','/Work']) assert.equal(c.libraryMatches(c.tabsData.one,view,'',''),false);
+ assert.equal(c.libraryMatches(c.tabsData.one,'archive','unchanged','Work'),true);
+ assert.equal(c.updateNoteMeta('one',{archived:false},true),true);
+ const restored=plain(c.normalizeNoteMeta(c.tabsData.one));
+ assert.equal(restored.archived,false);
+ assert.equal(c.noteMetaEquals(restored,before),false,'a restore carries its revision even when the visible state matches older data');
+ assert.deepEqual(plain(c.mergeNoteMeta(archived,restored)),plain(c.mergeNoteMeta(restored,archived)));
+ assert.equal(c.mergeNoteMeta(archived,restored).archived,false);
+ assert.equal(c.mergeNoteMeta(before,archived).archived,true);
+ assert.equal(c.mergeNoteMeta(before,restored).archive_rev,restored.archive_rev);
+ const other={labels:['Other'],label_revs:{other:{name:'Other',rev:'999:remote',on:true}}};
+ const combined=c.mergeNoteMeta(archived,other);
+ assert.deepEqual(plain(combined.labels),['Other','Work']);assert.equal(combined.archived,true);
+ assert.equal(c.libraryMatches({...c.tabsData.one,archived:true,is_secret:true,content:'hidden'},'archive','hidden',''),false);
 });
