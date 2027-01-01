@@ -105,9 +105,11 @@ const title='Archive worked';
    await activeArchive(p);
    await card(joined).waitFor({state:'hidden'});await view(joined,'archive').click();await card(joined).waitFor();
    // Archive flag is inside encrypted per-note metadata, not a readable relay property.
-   const docs=await fetch(relay+'/v1/projects/demo-quickpad/databases/(default)/documents/workspaces',{headers:{Authorization:'Bearer owner'}}).then(r=>r.json());
-   const doc=docs.documents.find(d=>d.name.includes(new URL(p.url()).hash.slice(1).split('_')[0]));
-   assert.ok(doc);
+   const [prefix,editKey]=new URL(p.url()).hash.slice(1).split('_');
+   const sha=x=>require('node:crypto').createHash('sha256').update(x).digest('hex');
+   const docId=prefix+'_'+sha(sha(JSON.stringify(['quickpad-write-v2','live',prefix,editKey,''])));
+   const response=await fetch(relay+'/v1/projects/demo-quickpad/databases/(default)/documents/workspaces/'+docId,{headers:{Authorization:'Bearer owner'}});
+   assert.equal(response.status,200);const doc=await response.json();
    const entries=Object.values(doc.fields.tabs.mapValue.fields);
    assert.ok(entries.some(t=>/^QPV3/.test(t.mapValue.fields.meta?.stringValue||'')));
    assert.ok(entries.every(t=>!Object.hasOwn(t.mapValue.fields,'archived')));

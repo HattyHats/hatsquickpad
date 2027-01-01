@@ -6177,10 +6177,5 @@ body[data-page-width=wide] { --writing-half:480px; }
 .workspace-switch-row:not(:disabled):hover { border-color:var(--primary-color); }
 @media(max-width:380px) { .workspace-switcher {font-size:11px; padding:8px;} }
 
-.nh-storage-mode { display:inline-flex; align-items:center; padding:2px 7px; border:1px solid var(--border-highlight); border-radius:999px; font-size:.64rem; line-height:1.2; white-space:nowrap; }
-.nh-storage-mode.local { color:var(--primary-color); border-color:rgba(var(--primary-rgb),.35); }
-.nh-storage-mode.synced { color:#93c5fd; border-color:rgba(96,165,250,.4); }
-:is(.theme-light,.light-bg) .nh-storage-mode.synced { color:#1d4ed8; }
-.nh-foreign-hint { font-size:.74rem; color:var(--text-muted); }
-.nh-foreign-card .nh-card-foot { justify-content:space-between; }
+
 .qp-covered .nh-foreign-card { display:none!important; }

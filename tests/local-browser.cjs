@@ -144,7 +144,7 @@ async function exerciseQuickPad(browser, origin) {
     assert.ok(await p.locator('.nh-card-words').first().isVisible());
     assert.match(await p.locator('.nh-card-words').first().textContent(), /\d+ words?/);
     assert.ok(await p.locator('.nh-card-sync').first().isVisible());
-    assert.match(await p.locator('.nh-card-sync').first().textContent(), /Synced|On this device|Waiting to sync/);
+    assert.match(await p.locator('.nh-card-sync').first().textContent(), /Synced|Local only|On this device|Waiting to sync/);
     console.log('ok notes home card word count and sync badge');
 
     await p.locator('.theme-btn[data-theme="theme-light"]').evaluate(b => b.click());

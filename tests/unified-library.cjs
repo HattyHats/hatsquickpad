@@ -37,14 +37,20 @@ try {
  if(root!==currentRoot){
   await el('workspace-back-btn').click();await p.waitForURL(syncUrl);
   await p.locator('.nh-card[data-tid]').filter({hasText:'Synced Alpha'}).waitFor();
-  // Previous release hides the private note when leaving the private workspace.
-  assert.equal(await p.locator('.nh-card').filter({hasText:'Device only Gamma'}).count(),0);
+  const css=await p.locator('link[href^="style.css?v="]').getAttribute('href');
+  const priorGamma=p.locator('.nh-card').filter({hasText:'Device only Gamma'});
+  if(css==='style.css?v=189'){
+    await priorGamma.waitFor();assert.equal(await priorGamma.locator('.nh-card-menu').count(),0);
+  }else{
+    // Earlier release hides the private note when leaving its workspace.
+    assert.equal(await priorGamma.count(),0);
+  }
   root=currentRoot;
-  await p.reload();await poll(p,()=>document.querySelector('link[href^="style.css?v="]')?.getAttribute('href')==='style.css?v=189');
-  console.log('PASS reproduced older hiding behavior, then upgraded same browser without replacing stored workspaces.');
+  await p.reload();await poll(p,()=>document.querySelector('link[href^="style.css?v="]')?.getAttribute('href')==='style.css?v=190');
+  console.log('PASS reproduced prior library behavior, then upgraded same browser without replacing stored workspaces.');
  }
  const alpha=p.locator('.nh-card').filter({hasText:'Synced Alpha'}), beta=p.locator('.nh-card').filter({hasText:'Synced Beta'}), gamma=p.locator('.nh-card').filter({hasText:'Device only Gamma'});
- await alpha.waitFor();await beta.waitFor();await gamma.waitFor();assert.match(await gamma.textContent(),/Local only/);assert.match(await alpha.textContent(),/Sync enabled/);
+ await alpha.waitFor();await beta.waitFor();await gamma.waitFor();assert.match(await gamma.textContent(),/Local only/);assert.match(await alpha.textContent(),/Synced/);
  // Both modes appear together, and a title opens the exact note from its origin.
  if(p.url()===privateUrl){await alpha.click();await p.waitForURL(syncUrl);await poll(p,()=>document.querySelector('#editor')?.value==='Synthetic synced Alpha');await el('notes-home-btn').click();}
  await alpha.waitFor();await gamma.waitFor();assert.equal(await gamma.getAttribute('data-foreign-note'),'1');
@@ -53,9 +59,39 @@ try {
  assert.equal(await alpha.getAttribute('data-foreign-note'),'1');
  await beta.click();await p.waitForURL(syncUrl);await poll(p,()=>document.querySelector('#editor')?.value==='Synthetic synced Beta');
  await el('notes-home-btn').click();await gamma.waitFor();
+ // Every card exposes one status, the full options menu and pin/favorite controls.
+ for(const item of [alpha,beta,gamma]){
+   assert.equal(await item.locator('.nh-card-sync').count(),1);
+   assert.equal(await item.locator('.nh-card-menu').count(),1);
+   assert.equal(await item.locator('.nh-pin-btn').count(),1);
+   assert.equal(await item.locator('.nh-star').count(),1);
+   assert.ok(!(await item.textContent()).includes('Sync enabled'));
+ }
+ await gamma.locator('.nh-card-menu').click();await p.waitForURL(privateUrl);
+ await el('note-meta-popover').waitFor();assert.match(await el('nmp-title').textContent(),/Device only Gamma/);
+ await el('nmp-pin').click();await el('nmp-close').click();await gamma.locator('.nh-pin-btn[aria-pressed="true"]').waitFor();
+ for(const item of [alpha,beta,gamma])await item.locator('.nh-card-menu').waitFor();
+ await beta.locator('.nh-pin-btn').click();await p.waitForURL(syncUrl);
+ await beta.locator('.nh-pin-btn[aria-pressed="true"]').waitFor();await gamma.locator('.nh-pin-btn[aria-pressed="true"]').waitFor();
+ await gamma.locator('.nh-pin-btn').click();await p.waitForURL(privateUrl);await gamma.locator('.nh-pin-btn[aria-pressed="false"]').waitFor();
+ await alpha.locator('.nh-star').click();await p.waitForURL(syncUrl);await alpha.locator('.nh-star[aria-pressed="true"]').waitFor();
+ await alpha.waitFor();await beta.waitFor();await gamma.waitFor();
+ for(const item of [alpha,beta,gamma])await item.locator('.nh-card-menu').waitFor();
+ assert.match(await gamma.locator('.nh-card-sync').textContent(),/Local only/);
+ console.log('PASS one status, full options menu, pin/unpin and favorite across both storage modes; all controls persist after returning.');
+ // Open a synced whiteboard, reload the page and let the initial Firestore
+ // snapshot settle. Launch must show All notes rather than reopening it.
+ await el('notes-home-new-btn').click();await el('note-mode-name').fill('Startup board.draw');await el('note-mode-sync').click();
+ await el('whiteboard-canvas').waitFor();await poll(p,()=>document.querySelector('#hud-save-text')?.textContent==='Synced');
+ await p.reload();await el('notes-home-new-btn').waitFor();await poll(p,()=>document.querySelector('#hud-save-text')?.textContent==='Synced');
+ await p.waitForTimeout(1500);assert.ok(await el('notes-home').isVisible());await p.locator('.nh-card').filter({hasText:'Startup board'}).waitFor();await gamma.waitFor();
+ console.log('PASS initial synced drawing snapshot leaves All notes open on website launch.');
  // A fresh browser with the same shared URL can see only the synced notes.
  const remote=await setup();await remote.p.goto(syncUrl);await remote.p.locator('.nh-card').filter({hasText:'Synced Alpha'}).waitFor();await remote.p.locator('.nh-card').filter({hasText:'Synced Beta'}).waitFor();assert.equal(await remote.p.locator('.nh-card').filter({hasText:'Device only Gamma'}).count(),0);
- const docId=p.url();const cloud=await fetch(relay+'/v1/projects/demo-quickpad/databases/(default)/documents/workspaces',{headers:{Authorization:'Bearer owner'}}).then(r=>r.json());const doc=cloud.documents.find(d=>d.name.includes(syncHash.split('_')[0]));assert.ok(doc);
+ const [prefix,editKey]=syncHash.split('_'),sha=x=>crypto.createHash('sha256').update(x).digest('hex');
+ const docId=prefix+'_'+sha(sha(JSON.stringify(['quickpad-write-v2','live',prefix,editKey,''])));
+ const cloud=await fetch(relay+'/v1/projects/demo-quickpad/databases/(default)/documents/workspaces/'+docId,{headers:{Authorization:'Bearer owner'}});
+ assert.equal(cloud.status,200);const doc=await cloud.json();
  // Compare actual decrypted synthetic records, not just the visible ciphertext.
  const opened=await p.evaluate(({fields,key,token})=>Object.values(fields).map(t=>{const x=t.mapValue.fields;return {title:QPCrypto.openWorkspaceLayers(x.name?.stringValue||'',key,'tabname|'+token,4),body:QPCrypto.openWorkspaceLayers(x.content?.stringValue||'',key,'vault|'+token,4)}}),{fields:doc.fields.tabs.mapValue.fields,key:syncHash.split('_')[1],token:syncHash.split('_')[0]});
  assert.ok(opened.some(x=>x.body==='Synthetic synced Alpha'));assert.ok(opened.some(x=>x.body==='Synthetic synced Beta'));assert.ok(!JSON.stringify(opened).includes(localSecret));

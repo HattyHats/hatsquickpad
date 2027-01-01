@@ -5934,7 +5934,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             const requested = JSON.parse(safeSessionGet('quickpad_open_foreign_note','null'));
                             if (requested?.token === currentToken && typeof requested.tid === 'string') {
                                 requestedForeign = requested;
-                                if (Object.hasOwn(tabsData,requested.tid)) activeTabId = requested.tid;
+                                if ((requested.action || 'open') === 'open' && Object.hasOwn(tabsData,requested.tid)) activeTabId = requested.tid;
                             }
                         } catch (_) {}
                         upgradeExistingGuideTabs();
@@ -6005,10 +6005,12 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (!isReadOnly && !isBurnMode && !isDuressUnlocked) {
             const stagedOpen = safeSessionGet('quickpad_open_staged_note', '') === currentToken;
             if (stagedOpen) safeSessionRemove('quickpad_open_staged_note');
-            const foreignOpen = requestedForeign?.token === currentToken && Object.hasOwn(tabsData,requestedForeign.tid) && activeTabId === requestedForeign.tid;
+            const foreignValid = requestedForeign?.token === currentToken && Object.hasOwn(tabsData,requestedForeign.tid);
+            const foreignOpen = foreignValid && (requestedForeign.action || 'open') === 'open' && activeTabId === requestedForeign.tid;
             safeSessionRemove('quickpad_open_foreign_note');
+            if (foreignValid && !foreignOpen && tabsData[requestedForeign.tid].archived) libraryView = 'archive';
             setNotesHome(!(stagedOpen || foreignOpen));
-            if (requestedForeign && !foreignOpen) showToast('This saved note is no longer available here. Check the workspace after it finishes loading.', 'warning', 7500);
+            if (requestedForeign && !foreignValid) showToast('This saved note is no longer available here. Check the workspace after it finishes loading.', 'warning', 7500);
             const previous = safeSessionGet('quickpad_previous_workspace', '');
             const back = document.getElementById('workspace-back-btn');
             if (previous && back && previous !== currentToken + '_' + urlKey) {
@@ -6034,6 +6036,11 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         // Mark initialized synchronously right after history.replaceState settles
         lastKnownHash = window.location.hash;
         isAppInitialized = true;
+        if (requestedForeign && requestedForeign.action && requestedForeign.action !== 'open') {
+            // Execute a single, explicit card command in its ORIGINAL workspace.
+            // No note body or key is copied into a different workspace.
+            finishForeignCardAction(requestedForeign).catch(()=>showToast('Could not complete that note action safely. Open its options and try again.', 'warning'));
+        }
     }
 
     function initHorizontalScrollbars() {
@@ -6425,7 +6432,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 if (!tabsData[activeTabId]) {
                                     tabsData[activeTabId] = { name: 'main.txt', content: '', is_encrypted: false };
                                 }
-                                switchTab(activeTabId, true);
+                                switchTab(activeTabId, true, true);
                             }
                             lastSavedTabsJSON = JSON.stringify(tabsData);
                             if (!isReadOnly) {
@@ -7225,6 +7232,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     // --- Real-Time Firestore Synchronization ---
     let hasLoadedInitialCloudSnapshot = false;
+    let foreignActionCloudNoteIds = null;
 
     // Read the live doc at the full link. If it does not exist yet and an old
     // bare-id workspace has tabs, listen to that copy until the first save
@@ -7252,6 +7260,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (!db || !workspaceRef || isDuressUnlocked || isBurnMode) return;
         if (unsubscribeWorkspace) unsubscribeWorkspace();
         hasLoadedInitialCloudSnapshot = false;
+        foreignActionCloudNoteIds = null;
         activeWorkspaceRef = workspaceRef;
         initStrokesListener();
 
@@ -8013,7 +8022,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                         if (!tabsData[activeTabId]) {
                                             tabsData[activeTabId] = { name: 'main.txt', content: '', is_encrypted: false };
                                         }
-                                        switchTab(activeTabId, true);
+                                        switchTab(activeTabId, true, true);
                                     }
                                     if (deletedPane2Tab && multiNoteMode === 2) {
                                         updateMultiPaneSelectors();
@@ -8030,7 +8039,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 }
                                 const isDraw = tabsData[firstTab] && tabsData[firstTab].name && tabsData[firstTab].name.endsWith('.draw');
                                 if (isDraw) {
-                                    switchTab(firstTab, true);
+                                    switchTab(firstTab, true, true);
                                 } else if (editor) {
                                     if (glitchInterval) stopCipherGlitchAnimation();
                                     editor.value = tabsData[firstTab].content || '';
@@ -8039,7 +8048,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             } else if (isInitialLoad) {
                                 const isDraw = tabsData[activeTabId] && tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw');
                                 if (isDraw) {
-                                    switchTab(activeTabId, true);
+                                    switchTab(activeTabId, true, true);
                                 } else if (editor && (!tabsData[activeTabId].is_secret || tabsData[activeTabId].secret_pass)) {
                                     const targetContent = tabsData[activeTabId].content || '';
                                     if (!(glitchInterval && currentGlitchOriginal === targetContent)) {
@@ -8351,6 +8360,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             setSaveStatus('settled');
                         }
                     }
+                    // Card actions across workspaces wait for completed snapshot
+                    // processing, not just the first snapshot's arrival.
+                    foreignActionCloudNoteIds = new Set(docSnap?.exists ? Object.keys(docSnap.data()?.tabs || {}) : []);
                 } catch (err) {
                     console.error("Critical error in snapshot handler:", err);
                 }
@@ -9562,7 +9574,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         });
     }
 
-    function cardSyncLabel(state) {
+    function cardSyncLabel(state, privateMode = false) {
+        if (privateMode && ['ready','local','synced'].includes(state)) return 'Local only';
         if (state === 'ready') return 'Private';
         if (state === 'editing') return 'Saving…';
         if (state === 'synced') return 'Synced';
@@ -9582,8 +9595,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     function refreshNotesHomeCardStatus(state) {
         if (typeof state === 'string') lastSaveStatusState = state;
         if (!notesHomeEl) return;
-        const label = cardSyncLabel(lastSaveStatusState);
-        notesHomeEl.querySelectorAll('.nh-card-sync').forEach(el => {
+        const label = cardSyncLabel(lastSaveStatusState, isPrivateWorkspace());
+        notesHomeEl.querySelectorAll('.nh-card-sync:not([data-foreign-status])').forEach(el => {
             el.setAttribute('data-sync-state', lastSaveStatusState);
             if (el.textContent !== label) el.textContent = label;
         });
@@ -9762,14 +9775,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         const syncEl = document.createElement('span');
         syncEl.className = 'nh-card-sync';
         syncEl.setAttribute('data-sync-state', lastSaveStatusState);
-        syncEl.textContent = cardSyncLabel(lastSaveStatusState);
+        syncEl.textContent = cardSyncLabel(lastSaveStatusState, isPrivateWorkspace());
         metaRow.appendChild(syncEl);
-        if (!isReadOnly) {
-            const modeBadge = document.createElement('span');
-            modeBadge.className = 'nh-storage-mode ' + (isPrivateWorkspace() ? 'local' : liveDocId ? 'synced' : 'local');
-            modeBadge.textContent = isPrivateWorkspace() ? 'Local only' : liveDocId ? 'Sync enabled' : 'Local recovery';
-            metaRow.appendChild(modeBadge);
-        }
         card.appendChild(metaRow);
 
         const viewInfo = noteViews[tid];
@@ -9962,7 +9969,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         return [row.title,row.name,...row.labels,row.preview].some(v=>String(v||'').toLowerCase().includes(query));
     }
 
-    async function openForeignNote(row) {
+    async function openForeignNote(row, action = 'open', desired = null) {
         if (changingWorkspace || !workspaceLinkAllowed() || !notesHomeOpen) return;
         changingWorkspace = true;
         try {
@@ -9972,7 +9979,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 showToast('This note is no longer in the saved workspace. Refresh the library.', 'warning');
                 scheduleForeignLibraryRefresh(); return;
             }
-            if (!safeSessionSet('quickpad_open_foreign_note',JSON.stringify({ token:row.token,tid:row.tid }))) {
+            if (!safeSessionSet('quickpad_open_foreign_note',JSON.stringify({ token:row.token,tid:row.tid,action,desired }))) {
                 showToast('Could not prepare this note safely. No workspace was switched.', 'warning');return;
             }
             await navigateToWorkspace(row.hash,true);
@@ -9982,6 +9989,42 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         } finally { changingWorkspace = false; }
     }
 
+    async function finishForeignCardAction(requested) {
+        const token = currentToken, tid = requested.tid;
+        if (requested.token !== token || !['menu','pin','favorite','restore'].includes(requested.action)) return;
+        // On a synced workspace, wait briefly for the first snapshot, so a stale
+        // cached card cannot cause an action against a note removed elsewhere.
+        if (!isPrivateWorkspace() && liveDocId && navigator.onLine) {
+            const end = Date.now() + 6000;
+            while (!foreignActionCloudNoteIds && Date.now() < end && currentToken === token && workspaceLinkAllowed() && notesHomeOpen)
+                await new Promise(resolve=>setTimeout(resolve,100));
+            if (!foreignActionCloudNoteIds) { showToast('Wait for encrypted sync, then try the note action again.', 'info'); return; }
+            if (!foreignActionCloudNoteIds.has(tid)) { showToast('This note is no longer in the synced workspace.', 'warning'); return; }
+        }
+        if (token !== currentToken || !workspaceLinkAllowed() || !notesHomeOpen || !Object.hasOwn(tabsData,tid)) return;
+        const tab = tabsData[tid];
+        if (requested.action === 'menu') {
+            libraryView = tab.archived ? 'archive' : 'all';
+            notesHomeSearch.value = ''; notesHomeLabelFilter = '';
+            if (tab.pinned) safeStorageSet('quickpad_pinned_collapsed','no');
+            renderNotesHome();
+            const anchor = Array.from(notesHomeGroups.querySelectorAll('.nh-card[data-tid]')).find(card=>card.dataset.tid===tid)?.querySelector('.nh-card-menu');
+            if (anchor) { anchor.scrollIntoView({block:'nearest'}); openNoteMetaPopover(tid,anchor); }
+        } else if (requested.action === 'pin' && !tab.archived && typeof requested.desired === 'boolean') {
+            if (requested.desired) safeStorageSet('quickpad_pinned_collapsed','no');
+            updateNoteMeta(tid,{pinned:requested.desired});
+            renderNotesHome();
+        } else if (requested.action === 'favorite' && !tab.archived && typeof requested.desired === 'boolean') {
+            const labels = normalizeNoteMeta(tab).labels;
+            if (requested.desired && !labels.some(isFavorite) && labels.length >= NOTE_LABEL_LIMIT)
+                return showToast('Remove a label first. Favorites and notebooks share the eight-label limit.', 'info');
+            updateNoteMeta(tid,{labels:requested.desired ? (labels.some(isFavorite)?labels:[...labels,FAVORITE_LABEL]) : labels.filter(label=>!isFavorite(label))});
+        } else if (requested.action === 'restore' && tab.archived) {
+            setNoteArchived(tid,false);
+            libraryView='all'; renderNotesHome();
+        }
+    }
+
     function buildForeignNoteCard(row) {
         const card = document.createElement('article');
         card.className = 'nh-card nh-foreign-card';
@@ -9989,21 +10032,28 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         card.dataset.focusKey = 'other:'+row.token+':'+row.tid;
         card.setAttribute('role','link');
         card.tabIndex = 0;
-        card.setAttribute('aria-label','Open '+row.title+' · '+(row.local ? 'Local only' : 'Sync enabled'));
+        card.setAttribute('aria-label','Open '+row.title+' · '+(row.local ? 'Local only' : 'Synced'));
         const top=document.createElement('div');top.className='nh-card-top';
         const icon=document.createElement('span');icon.className='nh-card-icon';icon.textContent=row.protected?'🔒':row.name.endsWith('.draw')?'🎨':'📝';icon.setAttribute('aria-hidden','true');
         const title=document.createElement('h3');title.className='nh-card-title';title.textContent=row.title;
-        top.append(icon,title);
+        const menu=document.createElement('button');menu.type='button';menu.className='nh-card-menu';menu.textContent='⋯';menu.title='Note options';menu.setAttribute('aria-label','Options for '+row.title);menu.setAttribute('aria-haspopup','dialog');
+        menu.addEventListener('click',e=>{e.stopPropagation();openForeignNote(row,'menu');});
+        top.append(icon,title,menu);
         const preview=document.createElement('p');preview.className='nh-card-preview';
         preview.textContent=row.protected?'Protected note · open to unlock':row.local?(row.preview||'Empty note'):'Saved copy · open to check sync';
         const meta=document.createElement('div');meta.className='nh-card-meta';
-        const mode=document.createElement('span');mode.className='nh-storage-mode '+(row.local?'local':'synced');mode.textContent=row.local?'Local only':'Sync enabled';meta.append(mode);
+        const mode=document.createElement('span');mode.className='nh-card-sync';mode.dataset.foreignStatus='1';mode.dataset.syncState=row.local?'local':'synced';mode.textContent=row.local?'Local only':'Synced';mode.title=row.local?'Saved on this browser':'Last saved synced copy. Open to check current sync.';meta.append(mode);
         const foot=document.createElement('div');foot.className='nh-card-foot';
-        const hint=document.createElement('span');hint.className='nh-foreign-hint';hint.textContent=row.archived?'Archived · Open note ↗':'Open note ↗';
+        const command=(cls,text,label,action,desired)=>{const b=document.createElement('button');b.type='button';b.className=cls;b.textContent=text;b.title=label;b.setAttribute('aria-label',label+' '+row.title);b.addEventListener('click',e=>{e.stopPropagation();openForeignNote(row,action,desired);});return b;};
+        if(row.archived) foot.append(command('nh-restore-btn','Restore','Restore','restore',null));
+        else {
+            const pin=command('nh-pin-btn'+(row.pinned?' active':''),'📌',row.pinned?'Unpin':'Pin','pin',!row.pinned);pin.setAttribute('aria-pressed',String(row.pinned));
+            const f=row.labels.some(isFavorite),star=command('nh-star',f?'★':'☆',f?'Remove from favorites':'Add to favorites','favorite',!f);star.setAttribute('aria-pressed',String(f));foot.append(pin,star);
+        }
         const date=document.createElement('span');date.className='nh-card-time';date.textContent=formatNoteTime(row.updated);
-        foot.append(hint,date);card.append(top,preview,meta,foot);
-        card.addEventListener('click',()=>openForeignNote(row));
-        card.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openForeignNote(row);}});
+        foot.append(date);card.append(top,preview,meta,foot);
+        card.addEventListener('click',e=>{if(!e.target.closest('button'))openForeignNote(row);});
+        card.addEventListener('keydown',e=>{if(e.target===card&&(e.key==='Enter'||e.key===' ')){e.preventDefault();openForeignNote(row);}});
         return card;
     }
 
@@ -10621,6 +10671,11 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             } else {
                 notesHomeCount.textContent = `${totalCombined} ${totalCombined === 1 ? 'note' : 'notes'}`;
             }
+        }
+        if (noteMetaPopoverTabId && !noteMetaPopover.classList.contains('hidden')) {
+            const anchor = Array.from(notesHomeGroups.querySelectorAll('.nh-card[data-tid]')).find(card=>card.dataset.tid===noteMetaPopoverTabId)?.querySelector('.nh-card-menu');
+            if (anchor) { noteMetaPopoverAnchor = anchor; positionNoteMetaPopover(anchor); }
+            else if (!tabsData[noteMetaPopoverTabId]) closeNoteMetaPopover();
         }
         if (homeFocusKey) {
             const restore = Array.from(notesHomeEl.querySelectorAll('[data-focus-key]'))
@@ -11744,10 +11799,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         });
     }
 
-    async function switchTab(tid, skipSave = false) {
+    async function switchTab(tid, skipSave = false, preserveHome = false) {
         queueMicrotask(qpRefreshHistoryButtons);
         if (!tabsData[tid]) return;
-        if (notesHomeOpen) setNotesHome(false);
+        if (notesHomeOpen && !preserveHome) setNotesHome(false);
         if (glitchInterval) stopCipherGlitchAnimation();
         if (typeof closeSlashPopup === 'function') closeSlashPopup();
         if (typeof floatingFormatBar !== 'undefined' && floatingFormatBar) floatingFormatBar.classList.add('hidden');
@@ -11845,7 +11900,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             laserTrail = [];
             broadcastLaser(true);
         }
-        if (editor && !isDrawTab && !isMarkdown && !editor.readOnly) editor.focus();
+        if (editor && !notesHomeOpen && !isDrawTab && !isMarkdown && !editor.readOnly) editor.focus();
         if (isFocusMode) scheduleFocusDimmingUpdate();
         if (privacyInspectorModal && !privacyInspectorModal.classList.contains('hidden')) updatePrivacyInspector();
         if (!skipSave) saveWorkspace();

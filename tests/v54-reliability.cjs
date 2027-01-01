@@ -9,7 +9,7 @@ const server = http.createServer((req,res)=>{
   if (!f.startsWith(root+path.sep) || !fs.existsSync(f) || !fs.statSync(f).isFile()) return res.writeHead(404).end();
   res.writeHead(200, {'Content-Type':mime[path.extname(f)]||'application/octet-stream','Cache-Control':'no-store'});
   let data=fs.readFileSync(f);
-  if(rel==='sw.js'&&nextWorker)data=data.toString().replace('quickpad-v189','quickpad-v190');
+  if(rel==='sw.js'&&nextWorker)data=data.toString().replace('quickpad-v190','quickpad-v191');
   res.end(data);
 });
 const poll = async (p, fn, arg, ms=25000) => {
