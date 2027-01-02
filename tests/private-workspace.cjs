@@ -20,7 +20,7 @@ const server = createServer((req,res) => {
         // Use a loopback demo project only; without emulator, just count view initialization.
         const code=source.replace('projectId: "quick-note-4133c"', 'projectId: "demo-quickpad"')
             .replace('db = firebase.firestore();', 'window.__testDbInstances = (window.__testDbInstances || 0) + 1; ' +
-                (emulator?'db = firebase.firestore(); db.useEmulator("127.0.0.1",8680);':'db = null;'));
+                (emulator?'db = firebase.firestore(); db.useEmulator("127.0.0.1",8680);':'db = null;')).replace('const transferDb = transferApp.firestore();',emulator?'const transferDb = transferApp.firestore(); transferDb.useEmulator("127.0.0.1",8680);':'throw new Error("No test relay available");');
         return res.end(code);
     }
     if (target==='index.html'&&emulator)
@@ -114,12 +114,12 @@ async function poll(page, fn, arg) {
         await open();
         assert.equal(await el('editor').inputValue(),example);
         await el('share-btn').click();
-        await el('workspace-enable-sync').click();
+        await el('workspace-sync-one-note').click();
+        if(emulator){
         await poll(page,()=>!location.hash.startsWith('#local.') && window.__testDbInstances===1);
-        await open();
+        await poll(page,()=>document.querySelector('#editor')?.value==='Device-only note with Unicode 🎯');
         assert.equal(await el('editor').inputValue(),example);
-        assert.ok(await page.evaluate(key=>localStorage.getItem(key)?.startsWith('QP_LC_ENC1:'),keyA));
-        if (emulator) {
+        assert.ok(await page.evaluate(({key,hash})=>{const [prefix,secret]=hash.split('_');const raw=localStorage.getItem(key);return raw?.startsWith('QP_LC_ENC1:') && Object.keys(JSON.parse(QPCrypto.openWorkspaceLayers(raw.slice('QP_LC_ENC1:'.length),secret,'vault|'+prefix,4))).length===0;},{key:keyA,hash:new URL(privateLink).hash.slice(1)}));
             await poll(page,()=>document.querySelector('#hud-save-text').textContent==='Synced');
             const remote=await browser.newContext();
             await remote.route('**/*', r=>r.request().url().startsWith(origin+'/')||r.request().url().startsWith(emulator+'/')?r.continue():r.abort());
@@ -150,10 +150,11 @@ async function poll(page, fn, arg) {
             await remote.close();
             console.log('PASS: independent browser received the correct note and special label add/removal through encrypted sync on local Firestore.');
         } else {
-            assert.ok(await page.evaluate(()=>localStorage.getItem('quickpad_promotion_'+location.hash.slice(1).split('_')[0])==='1'));
+            await poll(page,()=>document.querySelector('#toast-container')?.textContent.includes('No test relay available'));
+            assert.equal(page.url(),privateLink);assert.equal(await el('editor').inputValue(),example);
         }
         assert.deepEqual(errors,[]);
-        console.log('PASS: explicit sync opt-in stages the exact note in an independent encrypted workspace, keeping the private original.');
+        console.log('PASS: explicit sync opt-in moves only after confirmation; unavailable relay keeps the local note.');
         await ctx.close();
     } finally { await browser.close(); }
 })().catch(e=>{ console.error(e); process.exitCode=1; }).finally(()=>server.close());

@@ -28,7 +28,7 @@
     <link rel="stylesheet" href="vendor/fonts.css">
     <link rel="stylesheet" href="vendor/katex/katex.min.css">
     <link rel="stylesheet" href="vendor/atom-one-dark.min.css">
-    <link rel="stylesheet" href="style.css?v=190">
+    <link rel="stylesheet" href="style.css?v=194">
 
     <!-- Every library is served from this origin; boot-vendor.js pins each one
          with subresource integrity over http(s) and loads them in order. -->
@@ -69,7 +69,7 @@
             <div id="privacy-inspector-btn" class="brand-badge" role="button" tabindex="0" title="QuickPad Zero-Knowledge Workspace • Click for Privacy Inspector">
                 <span class="brand-icon">⚡</span>
                 <span class="brand-title">QUICKPAD</span>
-                <span class="brand-ver-tag">v5.4</span>
+                <span class="brand-ver-tag">v5.5</span>
                 <span class="brand-shield" title="E2EE AES-256 Active • Zero-Knowledge Privacy Inspector">🛡️</span>
             </div>
 
@@ -776,9 +776,9 @@
         <div class="modal-content modal-standard info-modal-content">
             <span id="close-info" class="close-btn" role="button" tabindex="0" aria-label="Close">&times;</span>
             <div class="text-center" style="margin-bottom: 20px;">
-                <div class="splash-badge" style="display:inline-block;margin-bottom:8px;">VERSION 5.4 PRO</div>
+                <div class="splash-badge" style="display:inline-block;margin-bottom:8px;">VERSION 5.5 PRO</div>
                 <h2 class="neon-text" style="font-size: 1.8rem; margin-bottom: 4px;">QuickPad</h2>
-                <p style="color: var(--primary-color); font-family: monospace; font-size: 0.85rem;">Zero-Knowledge Real-Time Scratchpad • v5.4 Pro</p>
+                <p style="color: var(--primary-color); font-family: monospace; font-size: 0.85rem;">Zero-Knowledge Real-Time Scratchpad • v5.5 Pro</p>
             </div>
             
             <p class="info-intro">QuickPad is a hyper-fast, serverless scratchpad that syncs instantly across your devices. Designed for private writing and optional encrypted collaboration: <strong>no accounts, no trackers, and no server-side plaintext storage</strong>. Open the link, type, and share.</p>
@@ -1033,8 +1033,8 @@
         <button id="personal-templates-manage" class="btn qp-template-manage" type="button">Manage personal templates</button>
         <p id="note-mode-help">Use .draw for a whiteboard. Pick where this note will be saved.</p>
         <form method="dialog" class="workspace-mode-choices">
-            <button id="note-mode-private" value="private" class="btn" type="submit">Only on this device</button>
-            <button id="note-mode-sync" value="synced" class="btn" type="submit">Sync across devices</button>
+            <button id="note-mode-private" value="private" class="btn" type="submit">Local only</button>
+            <button id="note-mode-sync" value="synced" class="btn" type="submit">Synced</button>
             <button id="note-mode-cancel" value="cancel" class="btn" type="submit">Cancel</button>
         </form>
         <p id="note-mode-location"></p>
@@ -1071,12 +1071,19 @@
         <form method="dialog"><button class="btn">Cancel</button></form>
     </dialog>
     <dialog id="workspace-private-dialog" class="workspace-mode-dialog" aria-labelledby="workspace-private-title">
-        <h2 id="workspace-private-title">Private on this device</h2>
-        <p>Notes and activity in this workspace are not sent to the relay. Clearing browser data can remove these notes, so keep a backup.</p>
-        <p>Syncing one note creates a separate encrypted copy. Other notes will not be sent, and your private original stays on this device.</p>
-        <button id="workspace-sync-one-note" type="button" class="btn primary-action">Sync this note</button>
-        <button id="workspace-enable-sync" type="button" class="btn">Sync a copy of the whole workspace</button>
-        <form method="dialog"><button class="btn">Close</button></form>
+        <h2 id="workspace-private-title">Sync this note?</h2>
+        <p>Sync this note across your devices using encrypted sync, or keep it local only. Other local notes will stay private.</p>
+        <p>The local note is only removed after sync is confirmed. If anything changes or fails, Quick-Pad keeps the original.</p>
+        <button id="workspace-sync-one-note" type="button" class="btn primary-action">Sync note</button>
+        <form method="dialog"><button class="btn">Keep local only</button></form>
+    </dialog>
+
+    <dialog id="sync-destination-dialog" class="workspace-mode-dialog" aria-labelledby="sync-destination-title">
+        <header class="qp-template-header"><h2 id="sync-destination-title">Where should this note sync?</h2><button id="sync-destination-close" class="btn" type="button" aria-label="Cancel sync destination">✕</button></header>
+        <p>Choose an existing encrypted sync link or start a separate one. Anyone who has that link may be able to read this note, so choose carefully.</p>
+        <ul id="sync-destination-list" aria-label="Existing synced workspaces"></ul>
+        <div class="workspace-mode-choices"><button id="sync-destination-new" class="btn" type="button">Create a separate sync link</button><button id="sync-destination-cancel" class="btn" type="button">Cancel</button></div>
+        <p id="sync-destination-status" role="status"></p>
     </dialog>
 
     <div id="share-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Share Workspace">
@@ -1167,7 +1174,7 @@
                 <ul style="margin:0;padding-left:18px;color:#94a3b8;">
                     <li>Zero-Knowledge: Decryption key is in the link anchor, never sent to the server.</li>
                     <li>Single-use: opening consumes the live copy. It doesn’t erase other copies.</li>
-                    <li>Your workspace remains open. If you shared a selection, Quick-Pad removes that selection from the source note.</li>
+                    <li>Your workspace remains open. Quick-Pad removes a shared selection only if the source note has not changed.</li>
                 </ul>
             </div>
 

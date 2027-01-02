@@ -1,4 +1,4 @@
-# QuickPad ⚡ (v5.4 Pro — Zero-Knowledge Real-Time Scratchpad)
+# QuickPad ⚡ (v5.5 Pro — Zero-Knowledge Real-Time Scratchpad)
 
 QuickPad is a hyper-fast, serverless, real-time scratchpad engineered for absolute privacy and frictionless productivity. Designed to eliminate the bloat of modern note-taking: **no logins, no accounts, no tracking cookies, and no data harvesting**. You open the link, type, sketch, format, and collaborate.
 
@@ -22,7 +22,19 @@ Use the star to favorite a note, or open **⋯ → Notebooks** and enter a path 
 
 Each notebook uses a slash-prefixed label and favorites use `★ Favorite`. Existing labels in those formats appear in these views. Each membership and favorite consumes one of eight label slots. Paths can contain up to 23 characters before the leading slash is added. These labels use workspace encryption and are visible to other editors in a shared workspace, including for password-protected notes. Avoid sensitive notebook names.
 
-### What’s new in v5.4
+### What’s new in v5.5
+
+Build 194 reduces note storage to Local only and Synced. The entire-workspace copy action is removed. Previously shared notes keep their existing sync links; Quick-Pad never silently deletes or unshares a synced note.
+
+Build 193 cancels pending library rendering when a confirmed workspace burn replaces the editor, including when a second connected browser initiates the burn.
+
+**Reuse a synced workspace:** Choose Local only or Synced when creating a note. To sync an existing local note, select Sync note or Keep local only. Only the chosen note moves after the destination link and encrypted relay write are confirmed; the local version is retained if anything fails or changes. Select an existing encrypted link or create a separate one when needed. Anyone with the destination's edit link can access its new notes. A missing, burned, expired or full destination is rejected without erasing the original. The first synced workspace still needs a new link.
+
+**Burn lifecycle:** A consumed one-time link now offers Open Quick-Pad to return to the normal notes library. Timed note burns leave unrelated notes intact. Whole-workspace burns wait for confirmation of the relay tombstone and report incomplete related cleanup honestly. Burn-link creation protects the original if its contents or workspace change while waiting for the relay. Copies and backups may remain.
+
+Run `npm run test:relay` to start a disposable local emulator, run the transfer, unified library, daily sync, burn acknowledgement and view revocation suites, and stop it. For a single test, run `npm run test:lifecycle` against a disposable Firestore emulator at 127.0.0.1:8680 (project demo-quickpad) for real two-browser encrypted transfer and burn lifecycle checks.
+
+### Previous release (v5.4)
 
 QuickPad includes a newer integrity-pinned DOMPurify sanitizer and disables PDF.js document-code evaluation (the upstream mitigation for CVE-2024-4367). Device-only document/image imports stage an encrypted recovery snapshot before modifying notes, using the browser’s real available storage rather than Firestore’s budget. Synced imports retain a conservative cloud size guard. Backups validate their entries before download; large private notes within the file safety limit can be restored if the browser has enough space. If a synced note is locked/deleted offline, previously published views may still be readable until the relay confirms cleanup; check Privacy & recovery after reconnecting. Canceling deletion preserves undo history. New builds offer Update now without forcing an active editor to reload.
 
@@ -32,7 +44,7 @@ QuickPad includes a newer integrity-pinned DOMPurify sanitizer and disables PDF.
 
 Local regression tests: `npm test` checks engine, privacy, library metadata and reliability. `npm run test:local` exercises browser workflows with external requests blocked. For encrypted archive/daily-note integration testing, start a disposable Firestore emulator for `demo-quickpad` on 127.0.0.1:8680, then run `node tests/daily-sync.cjs` or `QP_EMULATOR=1 QP_ARCHIVE_RELAY_PORT=8680 node tests/archive-browser.cjs` (set these environment variables in your shell). Run `npm run test:unified` with the same emulator to verify the combined library and local-only isolation. These tests never target production Firebase.
 
-**One notes library:** All notes now shows active notes from the current workspace and saved workspace caches on this browser together, with a single Local only or Synced badge (save errors and pending sync remain visible). Click any card, its pin, favorite or options button to open its original workspace automatically and perform the chosen action. All notes opens on page launch, even if the last note was a drawing. No private note is inserted into an encrypted-sync workspace or uploaded to the relay. Other synced workspaces show their last locally saved titles; open the note to refresh and verify sync. Archive, Recent, Favorites, Pinned and Protected also include available saved summaries; Tasks, Graph, notebook editing and bulk actions stay scoped to the current workspace. This workspace and Switch workspace are available for focused work and recovery. The browser keeps an encrypted directory of edit links beyond the ten most recent shortcuts; the existing burn/duress cleanup applies. Keep original edit links and backups, since clearing site data can remove both links and local notes. Private notes cannot appear on a different device unless you explicitly create a synced copy.
+**One notes library:** All notes now shows active notes from the current workspace and saved workspace caches on this browser together, with a single Local only or Synced badge (save errors and pending sync remain visible). Click any card, its pin, favorite or options button to open its original workspace automatically and perform the chosen action. All notes opens on page launch, even if the last note was a drawing. No private note is uploaded unless you explicitly choose Sync note. Other synced workspaces show their last locally saved titles; open the note to refresh and verify sync. Archive, Recent, Favorites, Pinned and Protected also include available saved summaries; Tasks, Graph, notebook editing and bulk actions stay scoped to the current workspace. This workspace and Switch workspace are available for focused work and recovery. The browser keeps an encrypted directory of edit links beyond the ten most recent shortcuts; the existing burn/duress cleanup applies. Keep original edit links and backups, since clearing site data can remove both links and local notes. Private notes cannot appear on a different device unless you explicitly sync that note.
 
 ### Previous release (v5.3)
 
@@ -42,11 +54,11 @@ Notes Home has a compact expandable writing dashboard and collapsible pinned not
 
 The Notes dashboard is more compact on phones and desktops. Shared snapshots now require a separate write credential. New burn links expire after 24 hours or when opened in QuickPad. Replace older view and burn links.
 
-For each published update, advance the minor version by one (5.4 → 5.5) and increment the cache build separately.
+For each published update, advance the minor version by one (5.5 → 5.6) and increment the cache build separately.
 
 ### Previous release (v5.1)
 
-- New visitors start in a device-only workspace. **New Workspace** lets you choose **Private on this device** or **Encrypted sync**. **New note** also asks where to save the note. Choosing a different mode opens a separate workspace, and Notes Home provides a **Previous workspace** button. In a private note, **Sync note** copies just that note to a new encrypted shared workspace without moving the other notes. Device-only notes and activity are not sent to Firestore. Share opens the option to create a separate synced copy; it does not change or delete your private original. Burn-timed notes are not copied.
+- New visitors start in a device-only workspace. **New Workspace** lets you choose **Private on this device** or **Encrypted sync**. **New note** also asks where to save the note. Choosing a different mode opens a separate workspace, and Notes Home provides a **Previous workspace** button. In a private note, **Sync note** moves just that note after encrypted sync is confirmed; all other private notes stay local. Share offers the same note-level choice. Burn-timed notes cannot change their storage. Already synced notes are marked Synced; this action does not silently revoke existing shared links or remove remote notes.
 - A local checkpoint is kept if a later write runs out of storage. Quick-Pad reports failure rather than deleting other workspaces’ recovery copies. Browser storage is still not a backup: clearing site data or losing the device may remove private notes.
 - A subtle size next to the editor title and on note cards shows note data before encryption. Top and Tools menus open on click or keyboard, not hover.
 - Use **Workspace storage** to review estimated encrypted document size and per-note costs. For eligible synced notes, make a separate encrypted document, verify its edit link, then remove the original manually if desired. This avoids losing the original on a failed or concurrent move.

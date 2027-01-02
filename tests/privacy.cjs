@@ -167,7 +167,7 @@ function worker() {
         URL, Response,
         self: {registration:{scope:origin+'/'}, location:{origin}, clients:{claim:async()=>{}},
             addEventListener:(event,listener)=>{events[event]=listener;}},
-        caches:{open: async()=>cache, keys:async()=>['quickpad-v175','unrelated','quickpad-v183','quickpad-v184','quickpad-v185','quickpad-v186','quickpad-v187','quickpad-v188','quickpad-v189','quickpad-v190'],
+        caches:{open: async()=>cache, keys:async()=>['quickpad-v175','unrelated','quickpad-v183','quickpad-v184','quickpad-v185','quickpad-v186','quickpad-v187','quickpad-v188','quickpad-v189','quickpad-v190','quickpad-v191','quickpad-v192','quickpad-v193','quickpad-v194'],
             delete:async key=>removed.push(key)},
         fetch:async req=>({status:200,type:'basic',clone:()=>req.url})
     };
@@ -184,14 +184,14 @@ function worker() {
 test('shared links, unknown paths and unrecognized queries cannot replace cached shell', async () => {
     const w = worker();
     await w.request('/index.html');
-    await w.request('/app.js?v=190','cors');
+    await w.request('/app.js?v=194','cors');
     await w.request('/vendor/fonts/Inter-400-normal-4.woff2','cors');
     for (const path of ['/index.html?view=test','/?burn=test','/?pad=test','/api/data','/index.html?unknown=test'])
         await w.request(path);
     assert.equal(w.stored.size,3);
     w.ctx.fetch = async()=>{throw new Error('offline');};
     assert.equal(await w.request('/?view=test'), w.origin+'/index.html');
-    assert.equal(await w.request('/app.js?v=190','cors'),w.origin+'/app.js?v=190');
+    assert.equal(await w.request('/app.js?v=194','cors'),w.origin+'/app.js?v=194');
     assert.equal((await w.request('/api/data','cors')).status,503);
 });
 test('service worker upgrade only removes older QuickPad caches', async () => {
@@ -199,7 +199,7 @@ test('service worker upgrade only removes older QuickPad caches', async () => {
     let done;
     w.events.activate({waitUntil:p=>{done=p;}});
     await done;
-    assert.deepEqual(w.removed,['quickpad-v175','quickpad-v183','quickpad-v184','quickpad-v185','quickpad-v186','quickpad-v187','quickpad-v188','quickpad-v189']);
+    assert.deepEqual(w.removed,['quickpad-v175','quickpad-v183','quickpad-v184','quickpad-v185','quickpad-v186','quickpad-v187','quickpad-v188','quickpad-v189','quickpad-v190','quickpad-v191','quickpad-v192','quickpad-v193']);
 });
 test('idle lock respects user timeouts, clock rollback and disabled state', () => {
     const c=workspace();

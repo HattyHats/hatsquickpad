@@ -55,8 +55,8 @@ test('bulk add/remove is case insensitive, never evicts existing labels',()=>{
 });
 test('guide only upgrades recognized older first heading and preserves body exactly',async()=>{
  const c=context(), body='\r\n- [x] Edited checklist\nPersonal text';
- for(const v of ['4.2','5.0','5.1','5.2','5.3']) assert.equal(c.upgradeGuideHeading('# ⚡ Welcome to QuickPad v'+v+' Pro'+body),'# ⚡ Welcome to QuickPad v5.4 Pro'+body);
- for(const v of ['5.4','6.0']) assert.equal(c.upgradeGuideHeading('# ⚡ Welcome to QuickPad v'+v+' Pro'+body),'# ⚡ Welcome to QuickPad v'+v+' Pro'+body);
+ for(const v of ['4.2','5.0','5.1','5.2','5.3','5.4']) assert.equal(c.upgradeGuideHeading('# ⚡ Welcome to QuickPad v'+v+' Pro'+body),'# ⚡ Welcome to QuickPad v5.5 Pro'+body);
+ for(const v of ['5.5','6.0']) assert.equal(c.upgradeGuideHeading('# ⚡ Welcome to QuickPad v'+v+' Pro'+body),'# ⚡ Welcome to QuickPad v'+v+' Pro'+body);
  assert.equal(c.upgradeGuideHeading('# ⚡ Welcome to QuickPad v5.2 Pro customized'+body),'# ⚡ Welcome to QuickPad v5.2 Pro customized'+body);
  c.tabsData={normal:{name:'Guide ⚡',content:'# ⚡ Welcome to QuickPad v5.2 Pro'+body},locked:{name:'Guide ⚡-2',is_secret:true,content:'# ⚡ Welcome to QuickPad v5.2 Pro'+body},timed:{name:'Guide ⚡-3',content:'# ⚡ Welcome to QuickPad v5.2 Pro'+body}};
  c.noteBurnAt.timed=Date.now()+10000;

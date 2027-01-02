@@ -11,7 +11,7 @@ const server=require('node:http').createServer((req,res)=>{
  res.setHeader('Content-Type',mime[path.extname(file)]||'application/octet-stream');
  if(file.endsWith('/app.js')){
    const code=fs.readFileSync(file,'utf8').replace('projectId: "quick-note-4133c"','projectId: "demo-quickpad"')
-   .replace('db = firebase.firestore();',relay?'db = firebase.firestore(); db.useEmulator("127.0.0.1",'+port+');':'db = null;');
+   .replace('db = firebase.firestore();',relay?'db = firebase.firestore(); db.useEmulator("127.0.0.1",'+port+');':'db = null;').replace('const transferDb = transferApp.firestore();','const transferDb = transferApp.firestore(); transferDb.useEmulator("127.0.0.1",'+port+');');
    return res.end(code);
  }
  if(file.endsWith('/index.html')&&relay)return res.end(fs.readFileSync(file,'utf8').replace("connect-src 'self'","connect-src 'self' "+relay));

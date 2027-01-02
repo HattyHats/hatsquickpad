@@ -6179,3 +6179,7 @@ body[data-page-width=wide] { --writing-half:480px; }
 
 
 .qp-covered .nh-foreign-card { display:none!important; }
+
+#sync-destination-dialog { margin:auto; width:min(32rem,calc(100vw - 24px)); max-height:88dvh; overflow:auto; background:var(--bg-color); color:var(--text-color); box-sizing:border-box; }
+#sync-destination-list { list-style:none; margin:12px 0; padding:0; display:grid; gap:8px; max-height:40dvh; overflow:auto; }
+#sync-destination-list .workspace-switch-row { width:100%; }

@@ -10,7 +10,7 @@ const srv=createServer((req,res)=>{
   if(!target.startsWith(root+path.sep)||!existsSync(target)||!statSync(target).isFile()) return res.writeHead(404).end();
   res.setHeader('Content-Type',files[path.extname(target)]||'application/octet-stream');
   let bytes=readFileSync(target);
-  if(target.endsWith('/app.js')||target.endsWith('\\app.js')) bytes=bytes.toString().replace('projectId: "quick-note-4133c"','projectId: "demo-quickpad"').replace('db = firebase.firestore();','db = firebase.firestore(); db.useEmulator("127.0.0.1",8680);');
+  if(target.endsWith('/app.js')||target.endsWith('\\app.js')) bytes=bytes.toString().replace('projectId: "quick-note-4133c"','projectId: "demo-quickpad"').replace('db = firebase.firestore();','db = firebase.firestore(); db.useEmulator("127.0.0.1",8680);').replace('const transferDb = transferApp.firestore();','const transferDb = transferApp.firestore(); transferDb.useEmulator("127.0.0.1",8680);');
   if(path.basename(target)==='index.html') bytes=bytes.toString().replace("connect-src 'self'","connect-src 'self' "+emulator);
   res.end(bytes);
 });
@@ -144,8 +144,8 @@ async function poll(p,fn,arg,ms=17000){
     await el('workspace-switch-list').locator('button').filter({hasText:sourceId}).click();
     await p.waitForURL(source);
     await p.locator('.nh-card[data-tid]').filter({hasText:'Private sibling'}).waitFor();
-    assert.equal(await p.locator('.nh-card[data-tid]').filter({hasText:'Only this note'}).count(),1);
+    assert.equal(await p.locator('.nh-card[data-tid]').filter({hasText:'Only this note'}).count(),0);
     assert.deepEqual(errors,[]);
-    console.log('PASS: per-note local choice in synced workspace never relays it; previous workspace and both originals retained');
+    console.log('PASS: per-note local choice in synced workspace never relays it; previous workspace retained; synced note no longer duplicated locally');
   }finally{await b.close()}
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>srv.close());
