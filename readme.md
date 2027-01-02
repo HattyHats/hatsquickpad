@@ -24,6 +24,8 @@ Each notebook uses a slash-prefixed label and favorites use `★ Favorite`. Exis
 
 ### What’s new in v5.5
 
+Build 197 keeps a workspace empty after the last note is deleted, including after reload and on linked devices. Create a new note only when you choose to; the existing encrypted sync link remains usable.
+
 Build 196 syncs a local note straight into its current linked encrypted workspace without a destination picker. The exact link is remembered on this device, including across reloads; opening a local note from another synced workspace makes that workspace its active sync connection. A first-time user gets one encrypted sync link automatically. A missing or burned link is never silently replaced by another shared workspace.
 
 Build 195 opens options for saved notes directly in All notes without navigating until an action requires the owning workspace. Deletion waits for a durable local checkpoint or encrypted relay confirmation; individual read-only links are revoked and the existing workspace view is refreshed without the deleted note. An offline synced delete leaves the note intact. Removing the last note leaves a fresh, empty Untitled note.

@@ -41,14 +41,14 @@ try {
   const priorGamma=p.locator('.nh-card').filter({hasText:'Device only Gamma'});
   if(css==='style.css?v=189'){
     await priorGamma.waitFor();assert.equal(await priorGamma.locator('.nh-card-menu').count(),0);
-  }else if(['style.css?v=190','style.css?v=191','style.css?v=192','style.css?v=193','style.css?v=194','style.css?v=195'].includes(css)){
+  }else if(['style.css?v=190','style.css?v=191','style.css?v=192','style.css?v=193','style.css?v=194','style.css?v=195','style.css?v=196'].includes(css)){
     await priorGamma.waitFor();assert.equal(await priorGamma.locator('.nh-card-menu').count(),1);
   }else{
     // Earlier release hides the private note when leaving its workspace.
     assert.equal(await priorGamma.count(),0);
   }
   root=currentRoot;
-  await p.reload();await poll(p,()=>document.querySelector('link[href^="style.css?v="]')?.getAttribute('href')==='style.css?v=196');
+  await p.reload();await poll(p,()=>document.querySelector('link[href^="style.css?v="]')?.getAttribute('href')==='style.css?v=197');
   console.log('PASS reproduced prior library behavior, then upgraded same browser without replacing stored workspaces.');
  }
  const alpha=p.locator('.nh-card').filter({hasText:'Synced Alpha'}), beta=p.locator('.nh-card').filter({hasText:'Synced Beta'}), gamma=p.locator('.nh-card').filter({hasText:'Device only Gamma'});

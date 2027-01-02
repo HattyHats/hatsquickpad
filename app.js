@@ -5200,14 +5200,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         ensureTabOrder();
         tabsContentDirty = true;
         if (tid === activeTabId) {
-            activeTabId = tabOrder[0] || null;
-            if (!activeTabId) {
-                activeTabId = generateToken();
-                tabsData[activeTabId] = { name: 'main.txt', content: '', is_encrypted: false };
-                tabOrder = [activeTabId];
-                dirtyTabIds.add(activeTabId);
-            }
-            switchTab(activeTabId, true, true);
+            selectRemainingNote();
         }
         updateMultiPaneSelectors();
         broadcastLocalSync({
@@ -5927,7 +5920,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     }
                     // Only remember a link after it has opened the existing recovery copy.
                     if (urlKey) persistActiveHash(rawToken);
-                    if (parsedTabs && Object.keys(parsedTabs).length > 0) {
+                    if (validCachedTabs(parsedTabs)) {
                         tabsData = parsedTabs;
                         if (isPrivateWorkspace()) localSaveCheckpoint = { token: currentToken, revision: saveUiRevision, ok: true };
                         // The cached body was saved by this device in an earlier
@@ -5972,14 +5965,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 }
                 ensureTabOrder();
                 if (!tabsData[activeTabId]) {
-                    activeTabId = tabOrder[0] || Object.keys(tabsData)[0] || 'main';
+                    activeTabId = tabOrder[0] || Object.keys(tabsData)[0] || null;
                 }
                 if (tabsData[activeTabId]) {
                     switchTab(activeTabId, true);
                 }
                 if (!isReadOnly) {
                     const savedMulti = safeStorageGet('quickpad_multi_note_' + currentToken, null);
-                    if (savedMulti === '2') {
+                    if (savedMulti === '2' && Object.keys(tabsData).length >= 2) {
                         setTimeout(() => setMultiNoteLayout(2, null, true), 100);
                     }
                 }
@@ -6028,6 +6021,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             safeSessionRemove('quickpad_open_foreign_note');
             if (foreignValid && !foreignOpen && tabsData[requestedForeign.tid].archived) libraryView = 'archive';
             setNotesHome(!(stagedOpen || foreignOpen));
+            if(!activeTabId && editor)editor.readOnly=true;
             if (requestedForeign && !foreignValid && requestedForeign.action !== 'received') showToast('This saved note is no longer available here. Check the workspace after it finishes loading.', 'warning', 7500);
             const previous = safeSessionGet('quickpad_previous_workspace', '');
             const back = document.getElementById('workspace-back-btn');
@@ -6427,9 +6421,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             delete tabsData[tid];dirtyTabIds.delete(tid);metadataDirtyTabIds.delete(tid);
             tabOrder=tabOrder.filter(id=>id!==tid);ensureTabOrder();
             if(activeTabId===tid){
-                activeTabId=tabOrder[0]||null;
-                if(activeTabId)await switchTab(activeTabId,true,true);
-                else {if(editor)editor.value='';if(multiPane2Editor)multiPane2Editor.value='';}
+                selectRemainingNote();
             }
             updateMultiPaneSelectors();
             broadcastLocalSync({type:'tabs_structure',tabs:tabsData,tab_order:tabOrder,senderId:myDeviceId});
@@ -6622,11 +6614,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             }
                             ensureTabOrder();
                             if (!tabsData[activeTabId]) {
-                                activeTabId = tabOrder[0] || Object.keys(tabsData)[0] || 'main';
-                                if (!tabsData[activeTabId]) {
-                                    tabsData[activeTabId] = { name: 'main.txt', content: '', is_encrypted: false };
-                                }
-                                switchTab(activeTabId, true, true);
+                                selectRemainingNote();
                             }
                             lastSavedTabsJSON = JSON.stringify(tabsData);
                             if (!isReadOnly) {
@@ -6764,7 +6752,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                         }
                     } else if (data.type === 'request_initial_sync') {
                         const hasAuthoritativeLocalData = hasLoadedInitialCloudSnapshot || !!lastSavedTabsJSON || tabsContentDirty;
-                        if (hasAuthoritativeLocalData && tabsData && Object.keys(tabsData).length > 0) {
+                        if (hasAuthoritativeLocalData && tabsData) {
                             broadcastLocalSync({
                                 type: 'tabs_structure',
                                 tabs: tabsData,
@@ -7677,7 +7665,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
                         // Synchronize workspace tabs
                         const hasMissingTabs = data.tabs && Object.keys(data.tabs).some(tid => !tabsData[tid] && !deletedTabIds.has(tid));
-                        const hasRemoteDeletedTabs = data.tabs && Object.keys(data.tabs).length > 0 && Object.keys(tabsData).some(tid => !data.tabs[tid] && !dirtyTabIds.has(tid));
+                        const hasAuthoritativeTabMap = data.tabs && (Object.keys(data.tabs).length > 0 || (Array.isArray(data.tab_order) && data.tab_order.length === 0));
+                        const hasRemoteDeletedTabs = hasAuthoritativeTabMap && Object.keys(tabsData).some(tid => !data.tabs[tid] && !dirtyTabIds.has(tid));
                         const hasOrderMismatch = !isTabOrderDirty && Array.isArray(data.tab_order) && data.tab_order.length > 0 && JSON.stringify(tabOrder) !== JSON.stringify(data.tab_order);
                         const shouldSyncTabs = (!isSelfWriter || isInitialLoad || hasMissingTabs || hasRemoteDeletedTabs || hasOrderMismatch || hasUnappliedServerChanges) && (data.tabs || data.content);
                         if (shouldSyncTabs) {
@@ -8213,7 +8202,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             }
                             
                             // Remove tabs deleted remotely
-                            if (Object.keys(serverTabs).length > 0) {
+                            if (hasAuthoritativeTabMap) {
                                 let deletedAnyRemoteTab = false;
                                 let deletedPane2Tab = false;
                                 for (let tid in tabsData) {
@@ -8239,11 +8228,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                                 if (deletedAnyRemoteTab) {
                                     ensureTabOrder();
                                     if (!tabsData[activeTabId]) {
-                                        activeTabId = tabOrder[0] || Object.keys(tabsData)[0] || 'main';
-                                        if (!tabsData[activeTabId]) {
-                                            tabsData[activeTabId] = { name: 'main.txt', content: '', is_encrypted: false };
-                                        }
-                                        switchTab(activeTabId, true, true);
+                                        selectRemainingNote();
                                     }
                                     if (deletedPane2Tab && multiNoteMode === 2) {
                                         updateMultiPaneSelectors();
@@ -8253,19 +8238,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                             }
                             
                             if (!tabsData[activeTabId]) {
-                                let firstTab = tabOrder[0] || Object.keys(tabsData)[0] || 'main';
-                                activeTabId = firstTab;
-                                if (!tabsData[activeTabId]) {
-                                    tabsData[activeTabId] = { name: 'main.txt', content: '', is_encrypted: false };
-                                }
-                                const isDraw = tabsData[firstTab] && tabsData[firstTab].name && tabsData[firstTab].name.endsWith('.draw');
-                                if (isDraw) {
-                                    switchTab(firstTab, true, true);
-                                } else if (editor) {
-                                    if (glitchInterval) stopCipherGlitchAnimation();
-                                    editor.value = tabsData[firstTab].content || '';
-                                    editor.readOnly = isReadOnly;
-                                }
+                                selectRemainingNote();
                             } else if (isInitialLoad) {
                                 const isDraw = tabsData[activeTabId] && tabsData[activeTabId].name && tabsData[activeTabId].name.endsWith('.draw');
                                 if (isDraw) {
@@ -8710,11 +8683,30 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     }
 
     let noteDeleteBusy=false, noteDeleteCommitActive=false;
-    function blankAfterDelete(tid){
-        const name=String(tabsData[tid]?.name||'');
-        return {id:generateToken(),tab:{name:name==='Untitled.txt'?'New note.txt':'Untitled.txt',content:'',is_encrypted:false}};
+    // Never synthesize a note when deleting the last one. Keep the existing
+    // workspace/link and show the normal library empty state instead.
+    function selectRemainingNote(){
+        ensureTabOrder();
+        activeTabId=tabOrder[0]||null;
+        if(activeTabId){switchTab(activeTabId,true,true);return;}
+        if(glitchInterval)stopCipherGlitchAnimation();
+        if(glitchIntervalPane2)stopCipherGlitchAnimationPane2();
+        if(editor){editor.value='';editor.readOnly=true;}
+        if(multiPane2Editor){multiPane2Editor.value='';multiPane2Editor.readOnly=true;}
+        if(preview)preview.replaceChildren();
+        if(multiPane2Preview)multiPane2Preview.replaceChildren();
+        if(editorMirror)editorMirror.textContent='';
+        if(canvasContainer)canvasContainer.classList.add('hidden');
+        if(whiteboardCanvas&&wbCtx)wbCtx.clearRect(0,0,whiteboardCanvas.width,whiteboardCanvas.height);
+        wbHistory=[];strokeBatch=[];
+        if(strokesUnsubscribe){try{strokesUnsubscribe();}catch{}strokesUnsubscribe=null;}
+        multiPaneTabs.pane2=null;
+        if(multiNoteMode===2)setMultiNoteLayout(1);
+        if(currentToken&&!isReadOnly)safeStorageRemove('quickpad_active_tab_'+currentToken);
+        setNotesHome(true);
+        if(editor)editor.readOnly=true;
     }
-    async function confirmSyncedNoteDeletion(tid,token,expectedName,blank){
+    async function confirmSyncedNoteDeletion(tid,token,expectedName){
         const ref=liveWorkspaceRef();
         if(!ref||!navigator.onLine)throw new Error('Reconnect before deleting this synced note. Nothing was removed.');
         let active=true;
@@ -8725,10 +8717,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 const serverTabs=data.tabs||{},serverTab=serverTabs[tid];
                 if(serverTab&&openTabName(serverTab.name)!==expectedName)throw new Error('The note was renamed on another device. Open it again before deleting.');
                 const remaining=Object.keys(serverTabs).filter(id=>id!==tid);
-                const replacement=remaining.length?null:blank;
-                const fields={tab_order:[...new Set([...(Array.isArray(data.tab_order)?data.tab_order:[]).filter(id=>remaining.includes(id)),...remaining,...(replacement?[replacement.id]:[])])],last_writer:myDeviceId,updated_at:Date.now()};
+                const fields={tab_order:[...new Set([...(Array.isArray(data.tab_order)?data.tab_order:[]).filter(id=>remaining.includes(id)),...remaining])],last_writer:myDeviceId,updated_at:Date.now()};
                 const del=firebase.firestore.FieldValue.delete();
-                if(serverTab)fields['tabs.'+tid]=del;
+                if(!remaining.length)fields.tabs={};
+                else if(serverTab)fields['tabs.'+tid]=del;
                 if(data.locked_tabs&&Object.hasOwn(data.locked_tabs,tid))fields['locked_tabs.'+tid]=del;
                 if(data.note_burn&&Object.hasOwn(data.note_burn,tid))fields['note_burn.'+tid]=del;
                 const clearView=key=>{
@@ -8742,13 +8734,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                     clearView(info?.key);fields['note_views.'+tid]=del;
                 }
                 if(data.view_key)clearView(openWorkspaceContent(data.view_key));
-                if(replacement){
-                    const sealedName=sealTabName(replacement.tab.name),meta=sealNoteMetaRecord(normalizeNoteMeta(replacement.tab));
-                    if(!sealedName||!meta)throw new Error('Could not create a fresh blank note securely.');
-                    fields['tabs.'+replacement.id]={name:sealedName,content:'',meta,is_secret:false,lock_epoch:0,unlock_epoch:0};
-                }
                 authorizeEdit(tx);tx.update(ref,fields);
-                return {replacement};
+                return true;
             }),CLOUD_WRITE_TIMEOUT_MS);
         }finally{active=false;}
     }
@@ -8768,8 +8755,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         let relayConfirmed=false;
         try{
             if(!await flushCurrentNote()||!templateAccessAllowed(token)||!tabsData[tid])throw new Error('Save your changes before deleting this note.');
-            const blank=blankAfterDelete(tid);
-            let replacement=null;
             if(synced){
                 if(!navigator.onLine||!db||isSavingWorkspace||dirtyTabIds.size||metadataDirtyTabIds.size||tabsContentDirty||isTabOrderDirty)
                     throw new Error('Wait for encrypted sync before deleting this note. It is still saved.');
@@ -8777,12 +8762,12 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 if(cloudSaveUncertain)await awaitCloudWrite(db.waitForPendingWrites(),CLOUD_WRITE_TIMEOUT_MS);
                 if(!templateAccessAllowed(token)||!navigator.onLine||isSavingWorkspace||dirtyTabIds.size||metadataDirtyTabIds.size)throw new Error('Wait for encrypted sync, then retry.');
                 noteDeleteCommitActive=true;
-                const result=await confirmSyncedNoteDeletion(tid,token,tabName,blank);
-                relayConfirmed=true;replacement=result.replacement;
+                await confirmSyncedNoteDeletion(tid,token,tabName);
+                relayConfirmed=true;
                 if(!templateAccessAllowed(token))return;
-            }else if(Object.keys(tabsData).length===1)replacement=blank;
+            }
 
-            const next={...tabsData};delete next[tid];if(replacement&&!next[replacement.id])next[replacement.id]=replacement.tab;
+            const next={...tabsData};delete next[tid];
             // Do not mutate the local editor until its proposed checkpoint is
             // safely stored; a quota failure leaves the original intact.
             if(!synced){
@@ -8796,12 +8781,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             delete tabsData[tid];dirtyTabIds.delete(tid);metadataDirtyTabIds.delete(tid);delete noteBurnAt[tid];delete noteViews[tid];
             for(const cache of [lastSyncedServerTabs,lastRemoteTabs,lastRemoteWasOwnSave,previousOwnSaveBases,editBaseTabs,lastMergedRemoteKeys,lastSentBodyKeys,lastSentByMeTabs,lastWireCiphertext,lastLockManifest,lastSentBurnManifest])delete cache[tid];
             noteViewGenerations[tid]=(noteViewGenerations[tid]||0)+1;
-            if(replacement&&!tabsData[replacement.id])tabsData[replacement.id]=replacement.tab;
             tabOrder=tabOrder.filter(id=>id!==tid);ensureTabOrder();
             if(tid===activeTabId||!tabsData[activeTabId]){
-                activeTabId=tabOrder[0]||null;
-                if(activeTabId)await switchTab(activeTabId,true,true);
-                else if(editor)editor.value='';
+                selectRemainingNote();
             }
             updateMultiPaneSelectors();
             broadcastLocalSync({type:'tabs_structure',tabs:tabsData,tab_order:tabOrder,senderId:myDeviceId});
@@ -8810,8 +8792,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 if(!dirtyTabIds.size&&!metadataDirtyTabIds.size&&!tabsContentDirty&&!isTabOrderDirty){cloudSaveUncertain=false;cloudSaveCheckpoint={token,revision:saveUiRevision};setSaveStatus('settled');}
                 if(viewKey)publishViewSnapshot().then(ok=>{if(!ok&&canRestoreBackup(token))showToast('The note was deleted. Reopen Share to refresh the workspace read-only link.', 'info',8000);}).catch(()=>{});
                 if(!cached)showToast('Deleted from sync. Local storage could not be refreshed; reconnect before reopening.','warning',8000);
-                else showToast(replacement?'Note deleted. A fresh blank note is ready.':'Note deleted from sync.','success');
-            }else showToast(replacement?'Note deleted. A fresh blank note is ready.':'Note deleted.','success');
+                else showToast('Note deleted from sync.','success');
+            }else showToast('Note deleted.','success');
             if(wasNotesHomeOpen)setNotesHome(true);
         }catch(error){
             showToast(relayConfirmed?'Remote deletion was confirmed, but local refresh failed. Reopen the workspace.':error?.code==='qp/cloud-timeout'?'Deletion is not confirmed. Reconnect and check the note; the relay may finish this request.':(error.message||'Deletion could not be confirmed. Reconnect and check the note.'),'error',9000);
@@ -11064,6 +11046,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     function setNotesHome(open) {
         if (!notesHomeEl) return;
         if (open && (isBurnMode || isDuressUnlocked)) return;
+        if (!open && !isReadOnly && !isBurnMode && !isDuressUnlocked && !Object.keys(tabsData).length) open=true;
         if (open && document.body.classList.contains('zen-mode')) zenExitBtn?.click();
         notesHomeOpen = !!open;
         if (!notesHomeOpen) {
@@ -11555,6 +11538,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     function setMultiNoteLayout(count, tabIdForPane2 = null, fromRestore = false) {
         multiNoteMode = (count === 2) ? 2 : 1;
         ensureTabOrder();
+        if(!tabOrder.length || (fromRestore && tabOrder.length<2))multiNoteMode=1;
 
         if (multiNoteMode > 1 && !fromRestore && notesHomeOpen) {
             setNotesHome(false);
@@ -12370,10 +12354,10 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             notesHomeLabelFilter = '';
             if (!notebook && libraryView !== 'recent') libraryView = 'all';
         }
-        setNotesHome(false);
         const tid = dailyDay ? dailyNoteId(dailyDay) : generateToken();
         const uniqueName = dailyDay ? dailyNoteTitle(dailyDay) : makeUniqueTabName(name);
         tabsData[tid] = { name: uniqueName, content, is_encrypted: false, pinned: false, color: '', labels: notebook ? [notebook] : [], updated_at: Date.now() };
+        setNotesHome(false);
         ensureTabOrder();
         if (!tabOrder.includes(tid)) tabOrder.push(tid);
         tabsContentDirty = true;
@@ -12806,10 +12790,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         if (!currentToken || !editor) return;
 
         if (!activeTabId || !tabsData[activeTabId]) {
-            activeTabId = tabOrder[0] || Object.keys(tabsData)[0] || 'main';
-            if (!tabsData[activeTabId]) {
-                tabsData[activeTabId] = { name: 'main.txt', content: '', is_encrypted: false };
-            }
+            // An empty workspace is a valid saved state, not a request to create a note.
+            if (Object.keys(tabsData).length) selectRemainingNote();
+            else activeTabId = null;
         }
 
         // Local-first: capture the live buffers and write the encrypted cache
@@ -14188,7 +14171,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
         editor.addEventListener('input', e => {
             qpRecordEditorHistory(1, e);
-            if (isBurnMode || isReadOnly) return;
+            if (isBurnMode || isReadOnly || !tabsData[activeTabId]) return;
             if (tabsData[activeTabId] && tabsData[activeTabId].is_secret && !tabsData[activeTabId].secret_pass) return;
             lastFocusedPane = 1;
             if (tabsData[activeTabId] && !dirtyTabIds.has(activeTabId)) {
