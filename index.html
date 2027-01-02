@@ -28,7 +28,7 @@
     <link rel="stylesheet" href="vendor/fonts.css">
     <link rel="stylesheet" href="vendor/katex/katex.min.css">
     <link rel="stylesheet" href="vendor/atom-one-dark.min.css">
-    <link rel="stylesheet" href="style.css?v=194">
+    <link rel="stylesheet" href="style.css?v=196">
 
     <!-- Every library is served from this origin; boot-vendor.js pins each one
          with subresource integrity over http(s) and loads them in order. -->
@@ -1072,18 +1072,10 @@
     </dialog>
     <dialog id="workspace-private-dialog" class="workspace-mode-dialog" aria-labelledby="workspace-private-title">
         <h2 id="workspace-private-title">Sync this note?</h2>
-        <p>Sync this note across your devices using encrypted sync, or keep it local only. Other local notes will stay private.</p>
-        <p>The local note is only removed after sync is confirmed. If anything changes or fails, Quick-Pad keeps the original.</p>
+        <p>Sync this note to your current linked workspace, or keep it local only. Other local notes will stay private. Anyone with the synced workspace’s edit link may read this note.</p>
+        <p>If you have never synced before, Quick-Pad creates your first encrypted link automatically. The local note is only removed after sync is confirmed.</p>
         <button id="workspace-sync-one-note" type="button" class="btn primary-action">Sync note</button>
         <form method="dialog"><button class="btn">Keep local only</button></form>
-    </dialog>
-
-    <dialog id="sync-destination-dialog" class="workspace-mode-dialog" aria-labelledby="sync-destination-title">
-        <header class="qp-template-header"><h2 id="sync-destination-title">Where should this note sync?</h2><button id="sync-destination-close" class="btn" type="button" aria-label="Cancel sync destination">✕</button></header>
-        <p>Choose an existing encrypted sync link or start a separate one. Anyone who has that link may be able to read this note, so choose carefully.</p>
-        <ul id="sync-destination-list" aria-label="Existing synced workspaces"></ul>
-        <div class="workspace-mode-choices"><button id="sync-destination-new" class="btn" type="button">Create a separate sync link</button><button id="sync-destination-cancel" class="btn" type="button">Cancel</button></div>
-        <p id="sync-destination-status" role="status"></p>
     </dialog>
 
     <div id="share-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Share Workspace">
@@ -1697,6 +1689,11 @@
         <div class="nmp-divider"></div>
         <button id="nmp-open" class="nmp-row" type="button"><span>↗</span><span>Open note</span></button>
         <p class="nmp-schema">🔒 Pins, colors, labels and archive status are encrypted with your notes before sync.</p>
+    </div>
+
+    <div id="foreign-note-options" class="note-meta-popover hidden" role="dialog" aria-label="Note options">
+        <div class="nmp-head"><span id="foreign-note-title" class="nmp-title">Note options</span><button id="foreign-note-close" class="nmp-close" type="button" aria-label="Close note options">✕</button></div>
+        <div id="foreign-note-actions"></div>
     </div>
 
     <dialog id="workspace-size-dialog" aria-labelledby="workspace-size-title">

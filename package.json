@@ -15,7 +15,7 @@
     "test:rules": "firebase emulators:exec --only firestore --project demo-quickpad \"node tests/firestore-rules.mjs\"",
     "test:all": "npm run test:local && npm run test:rules",
     "test:live": "npm run test:clients && npm run test:extra && npm run test:lock",
-    "test:relay": "firebase emulators:exec --config firebase.lifecycle.json --only firestore --project demo-quickpad \"node tests/lifecycle-browser.cjs && node tests/unified-library.cjs && node tests/daily-sync.cjs && node tests/burn-ack-browser.cjs && node tests/burn-view-browser.cjs\""
+    "test:relay": "firebase emulators:exec --config firebase.lifecycle.json --only firestore --project demo-quickpad \"node tests/lifecycle-browser.cjs && node tests/unified-library.cjs && node tests/daily-sync.cjs && node tests/burn-ack-browser.cjs && node tests/burn-view-browser.cjs && node tests/menu-delete-browser.cjs && node tests/auto-sync-browser.cjs\""
   },
   "devDependencies": {
     "firebase-tools": "15.39.0",

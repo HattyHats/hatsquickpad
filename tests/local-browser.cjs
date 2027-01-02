@@ -91,7 +91,7 @@ async function exerciseQuickPad(browser, origin) {
        const db=firebase.firestore();
        const previous=db.runTransaction.bind(db);
        db.runTransaction=fn => fn({
-           get:async() => ({exists:!!window.testShareKey,data:()=>({view_key:window.testShareKey,view_expires_at:window.testExpiry})}),
+           get:async() => ({exists:!!window.testShareKey,data:()=>({view_key:window.testShareKey,view_expires_at:window.testExpiry,tabs:Object.fromEntries(JSON.parse(localStorage.getItem('quickpad_tab_order_'+location.hash.slice(1).split('_')[0])||'[]').map(id=>[id,{}]))})}),
            update:(ref,data)=>{ if(data.view_key) window.testShareKey=data.view_key; window.testExpiry=data.view_expires_at; },
            set:(ref, data) => { if(data.witness) return; if(ref.id.includes('_view_')) ref.set(data); else window.testShareKey=data.view_key; }
        });

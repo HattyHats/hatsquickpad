@@ -24,11 +24,15 @@ Each notebook uses a slash-prefixed label and favorites use `★ Favorite`. Exis
 
 ### What’s new in v5.5
 
+Build 196 syncs a local note straight into its current linked encrypted workspace without a destination picker. The exact link is remembered on this device, including across reloads; opening a local note from another synced workspace makes that workspace its active sync connection. A first-time user gets one encrypted sync link automatically. A missing or burned link is never silently replaced by another shared workspace.
+
+Build 195 opens options for saved notes directly in All notes without navigating until an action requires the owning workspace. Deletion waits for a durable local checkpoint or encrypted relay confirmation; individual read-only links are revoked and the existing workspace view is refreshed without the deleted note. An offline synced delete leaves the note intact. Removing the last note leaves a fresh, empty Untitled note.
+
 Build 194 reduces note storage to Local only and Synced. The entire-workspace copy action is removed. Previously shared notes keep their existing sync links; Quick-Pad never silently deletes or unshares a synced note.
 
 Build 193 cancels pending library rendering when a confirmed workspace burn replaces the editor, including when a second connected browser initiates the burn.
 
-**Reuse a synced workspace:** Choose Local only or Synced when creating a note. To sync an existing local note, select Sync note or Keep local only. Only the chosen note moves after the destination link and encrypted relay write are confirmed; the local version is retained if anything fails or changes. Select an existing encrypted link or create a separate one when needed. Anyone with the destination's edit link can access its new notes. A missing, burned, expired or full destination is rejected without erasing the original. The first synced workspace still needs a new link.
+**Reuse a synced workspace:** Choose Local only or Synced when creating a note. To sync an existing local note, select Sync note or Keep local only. Only the chosen note moves after the destination link and encrypted relay write are confirmed; the local version is retained if anything fails or changes. QuickPad uses your current linked encrypted workspace automatically, or creates the first link if needed. Anyone with the destination's edit link can access its new notes. A missing, burned, expired or full linked workspace is rejected without erasing the original. The first synced workspace still needs a new link.
 
 **Burn lifecycle:** A consumed one-time link now offers Open Quick-Pad to return to the normal notes library. Timed note burns leave unrelated notes intact. Whole-workspace burns wait for confirmation of the relay tombstone and report incomplete related cleanup honestly. Burn-link creation protects the original if its contents or workspace change while waiting for the relay. Copies and backups may remain.
 

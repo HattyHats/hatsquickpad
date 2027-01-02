@@ -41,14 +41,14 @@ try {
   const priorGamma=p.locator('.nh-card').filter({hasText:'Device only Gamma'});
   if(css==='style.css?v=189'){
     await priorGamma.waitFor();assert.equal(await priorGamma.locator('.nh-card-menu').count(),0);
-  }else if(css==='style.css?v=190'){
+  }else if(['style.css?v=190','style.css?v=191','style.css?v=192','style.css?v=193','style.css?v=194','style.css?v=195'].includes(css)){
     await priorGamma.waitFor();assert.equal(await priorGamma.locator('.nh-card-menu').count(),1);
   }else{
     // Earlier release hides the private note when leaving its workspace.
     assert.equal(await priorGamma.count(),0);
   }
   root=currentRoot;
-  await p.reload();await poll(p,()=>document.querySelector('link[href^="style.css?v="]')?.getAttribute('href')==='style.css?v=194');
+  await p.reload();await poll(p,()=>document.querySelector('link[href^="style.css?v="]')?.getAttribute('href')==='style.css?v=196');
   console.log('PASS reproduced prior library behavior, then upgraded same browser without replacing stored workspaces.');
  }
  const alpha=p.locator('.nh-card').filter({hasText:'Synced Alpha'}), beta=p.locator('.nh-card').filter({hasText:'Synced Beta'}), gamma=p.locator('.nh-card').filter({hasText:'Device only Gamma'});
@@ -69,9 +69,8 @@ try {
    assert.equal(await item.locator('.nh-star').count(),1);
    assert.ok(!(await item.textContent()).includes('Sync enabled'));
  }
- await gamma.locator('.nh-card-menu').click();await p.waitForURL(privateUrl);
- await el('note-meta-popover').waitFor();assert.match(await el('nmp-title').textContent(),/Device only Gamma/);
- await el('nmp-pin').click();await el('nmp-close').click();await gamma.locator('.nh-pin-btn[aria-pressed="true"]').waitFor();
+ await gamma.locator('.nh-card-menu').click();await el('foreign-note-options').waitFor();assert.equal(p.url(),syncUrl);assert.match(await el('foreign-note-title').textContent(),/Device only Gamma/);
+ await el('foreign-note-actions').locator('[data-foreign-action=pin]').click();await p.waitForURL(privateUrl);await gamma.locator('.nh-pin-btn[aria-pressed="true"]').waitFor();
  for(const item of [alpha,beta,gamma])await item.locator('.nh-card-menu').waitFor();
  await beta.locator('.nh-pin-btn').click();await p.waitForURL(syncUrl);
  await beta.locator('.nh-pin-btn[aria-pressed="true"]').waitFor();await gamma.locator('.nh-pin-btn[aria-pressed="true"]').waitFor();

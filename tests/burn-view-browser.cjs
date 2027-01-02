@@ -24,7 +24,7 @@ async function cloud(hash){const r=await fetch(relay+'/v1/projects/demo-quickpad
  const el=id=>p.locator('#'+id), card=(name,page=p)=>page.locator('.nh-card').filter({hasText:name});
  const home=async()=>{if(!(await el('notes-home').isVisible()))await el('notes-home-btn').click();};
  const saved=async mode=>poll(p,t=>document.querySelector('#hud-save-text')?.textContent===t,mode==='sync'?'Synced':'Saved on this device');
- const create=async(name,mode,body,dest=false)=>{await home();await el('notes-home-new-btn').click();await el('note-mode-name').fill(name);await el('note-mode-'+mode).click();if(dest)await p.locator('[data-sync-destination="existing"]').first().click();await p.locator('#editor:not(.cipher-decrypting)').waitFor();await poll(p,t=>document.querySelector('.notes-home-nav-label')?.textContent===t,name.replace(/\.(txt|md)$/,'').replace(/[_-]+/g,' '));await el('editor').fill(body);await saved(mode);};
+ const create=async(name,mode,body,dest=false)=>{await home();await el('notes-home-new-btn').click();await el('note-mode-name').fill(name);await el('note-mode-'+mode).click();await p.locator('#editor:not(.cipher-decrypting)').waitFor();await poll(p,t=>document.querySelector('.notes-home-nav-label')?.textContent===t,name.replace(/\.(txt|md)$/,'').replace(/[_-]+/g,' '));await el('editor').fill(body);await saved(mode);};
  const oldHash=syncHash(),sync=origin+'/#'+oldHash;
  await p.goto(sync);await el('notes-home-new-btn').waitFor();await create('Share before burn.txt','sync','Synthetic revocation verification');
  await el('share-btn').evaluate(b=>b.click());await poll(p,()=>document.querySelector('#share-view-link')?.value.includes('?view='));

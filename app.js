@@ -264,6 +264,9 @@
                 ? key === WORKSPACE_DIRECTORY_PREFIX + token || key.startsWith(WORKSPACE_DIRECTORY_PREFIX + token + '.')
                 : key.startsWith(WORKSPACE_DIRECTORY_PREFIX));
             keys.forEach(key => safeStorageRemove(key));
+            // Private workspace sync associations are device-only references.
+            if(token)safeStorageRemove('quickpad_sync_context_'+token);
+            else Object.keys(localStorage).filter(key=>key.startsWith('quickpad_sync_context_')).forEach(key=>safeStorageRemove(key));
         } catch (_) {}
     }
 
@@ -4794,6 +4797,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 const data = snap.exists && snap.data();
                 if (!current() || !data || data.burned || !data.view_key ||
                     openWorkspaceContent(data.view_key) !== key) return false;
+                if (snapshot.tab_order.some(tid=>!Object.hasOwn(data.tabs||{},tid))) return false;
                 if (snapshot.tab_order.some(tid => !snapshot.tabs[tid]?.is_secret && (
                     tabsData[tid]?.is_secret || !tabsData[tid] || data.tabs?.[tid]?.is_secret ||
                     Object.hasOwn(data.locked_tabs || {}, tid)))) return false;
@@ -6098,7 +6102,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     // Save the current note before any navigation. Navigation cancels the
     // debounce, so the newest keystrokes would otherwise stay only in RAM.
     async function flushCurrentNote(timeoutMs = 4000) {
-        if (workspaceBurnInFlight) return false;
+        if (workspaceBurnInFlight || noteDeleteCommitActive) return false;
         if (!currentToken || isReadOnly || isBurnMode || isDuressUnlocked) return true;
         captureActiveEditorState();
         const token = currentToken;
@@ -6131,6 +6135,18 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             if (location.protocol !== 'file:' && workspaceLinkToken(prior) && workspaceLinkToken(hash)) {
                 if (!await rememberWorkspaceDirectoryLink(prior) || !await rememberWorkspaceDirectoryLink(hash)) {
                     throw new Error('Could not safely save workspace links. No workspace was switched. Free browser storage and retry.');
+                }
+            }
+            const targetToken=workspaceLinkToken(hash);
+            if(targetToken.startsWith('local.')){
+                if(syncContextLink(prior)){
+                    if(!await bindPrivateSyncContext(targetToken,prior,false))throw new Error('Could not remember the current sync connection. No workspace was switched.');
+                }else if(isPrivateWorkspace()&&targetToken!==currentToken){
+                    // If the source link is unavailable, still allow private
+                    // navigation; never substitute another synced workspace.
+                    let context=null;
+                    try{context=await findExistingSyncContext(currentToken);}catch(_){}
+                    if(context&&!await bindPrivateSyncContext(targetToken,context.hash,context.pending))throw new Error('Could not remember the current sync connection. No workspace was switched.');
                 }
             }
             safeSessionSet('quickpad_previous_workspace', prior);
@@ -6197,42 +6213,70 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         privateWorkspaceDialog.showModal();
     }
 
-    async function chooseSavedSyncDestination() {
-        const source = currentToken;
-        const dialog = document.getElementById('sync-destination-dialog');
-        if (!dialog || !templateAccessAllowed(source)) return null;
-        const entries = (await listWorkspaceDirectory()).filter(entry=>entry.token && !entry.token.startsWith('local.') && entry.token!==source && workspaceLinkToken(entry.hash));
-        if (!templateAccessAllowed(source)) return null;
-        const hasSavedSync = recentLinksUnavailable || Object.keys(localStorage).some(k=>k.startsWith(WORKSPACE_DIRECTORY_PREFIX) && !k.slice(WORKSPACE_DIRECTORY_PREFIX.length).startsWith('local.'));
-        if (!entries.length && !hasSavedSync) return ''; // first synced workspace
-        const list = document.getElementById('sync-destination-list');
-        const status = document.getElementById('sync-destination-status');
-        list.replaceChildren();status.textContent=entries.length?'':'Saved sync links could not be opened. Open an original edit link or explicitly choose a separate link.';
-        if (privateWorkspaceDialog?.open) privateWorkspaceDialog.close();
-        return new Promise(resolve=>{
-            let chosen=null;
-            const choose=hash=>{chosen=hash;dialog.close();};
-            const clean=()=>{
-                list.replaceChildren();
-                document.getElementById('sync-destination-new').onclick=null;
-                document.getElementById('sync-destination-cancel').onclick=null;
-                document.getElementById('sync-destination-close').onclick=null;
-            };
-            for(const entry of entries) {
-                const rows=foreignCachedRows(entry);
-                const visible=rows.filter(row=>!row.protected&&!row.archived);
-                const li=document.createElement('li'),btn=document.createElement('button');
-                btn.type='button';btn.className='workspace-switch-row';btn.dataset.syncDestination='existing';
-                const title=document.createElement('strong');title.textContent=visible.length ? visible[0].title+(visible.length>1?' + '+(visible.length-1)+' more':'') : 'Saved synced workspace';
-                const detail=document.createElement('span');detail.textContent='Use existing link · '+entry.token.slice(-6)+(entry.updated?' · '+new Date(entry.updated).toLocaleString():'');
-                btn.append(title,detail);btn.addEventListener('click',()=>choose(entry.hash));li.append(btn);list.append(li);
-            }
-            document.getElementById('sync-destination-new').onclick=()=>choose('');
-            document.getElementById('sync-destination-cancel').onclick=()=>choose(null);
-            document.getElementById('sync-destination-close').onclick=()=>choose(null);
-            dialog.addEventListener('close',()=>{clean();resolve(templateAccessAllowed(source)?chosen:null);},{once:true});
-            dialog.showModal();
-        });
+    // Follow the currently used synced workspace, not an arbitrary saved
+    // share link. A private workspace remembers the exact directory entry
+    // (encrypted, no extra copy of an edit key) across reloads and sessions.
+    function syncContextLink(hash) {
+        const token=workspaceLinkToken(hash);
+        return token&&!token.startsWith('local.')?hash:'';
+    }
+
+    async function bindPrivateSyncContext(privateToken,hash,pending=false) {
+        const source=currentToken;
+        if(!privateToken?.startsWith('local.')||!syncContextLink(hash)||!workspaceLinkAllowed())return false;
+        const directoryKey=workspaceDirectoryKey(hash);
+        if(!directoryKey)return false;
+        if(!safeStorageGet(directoryKey,'')&&!await rememberWorkspaceDirectoryLink(hash))return false;
+        const sealed=await sealLocalString(JSON.stringify({directoryKey,pending:!!pending}));
+        if(!sealed||currentToken!==source||!workspaceLinkAllowed())return false;
+        return safeStorageSet('quickpad_sync_context_'+privateToken,sealed);
+    }
+
+    async function readPrivateSyncContext(privateToken) {
+        const raw=safeStorageGet('quickpad_sync_context_'+privateToken,'');
+        if(!raw)return null;
+        const plain=await openLocalString(raw);
+        if(!plain)throw new Error('The linked workspace could not be opened. Open your synced workspace once, then return to this note.');
+        let record;
+        try{record=JSON.parse(plain);}catch(_){}
+        const key=record?.directoryKey;
+        if(typeof key!=='string'||!key.startsWith(WORKSPACE_DIRECTORY_PREFIX))throw new Error('The saved sync connection is unavailable. Open your synced workspace and return to this note.');
+        const rows=await listWorkspaceDirectory();
+        const entry=rows.find(row=>syncContextLink(row.hash)&&workspaceDirectoryKey(row.hash)===key);
+        if(!entry)throw new Error('The linked workspace is no longer available. Open your synced workspace and return to this note.');
+        return {hash:entry.hash,pending:record.pending===true};
+    }
+
+    async function findExistingSyncContext(privateToken) {
+        const associated=await readPrivateSyncContext(privateToken);
+        if(associated)return associated;
+        const previous=syncContextLink(safeSessionGet('quickpad_previous_workspace',''));
+        if(previous)return {hash:previous,pending:false};
+        const rows=await listWorkspaceDirectory();
+        const synced=rows.filter(row=>syncContextLink(row.hash));
+        // Upgrade older builds using the last actually visited synced link,
+        // not a saved link's directory write time.
+        const recent=getRecentWorkspaces().find(row=>syncContextLink(row.hash)&&synced.some(entry=>entry.hash===row.hash));
+        if(recent)return {hash:recent.hash,pending:false};
+        if(synced.length===1)return {hash:synced[0].hash,pending:false};
+        if(synced.length>1||recentLinksUnavailable||Object.keys(localStorage).some(k=>k.startsWith(WORKSPACE_DIRECTORY_PREFIX)&&!k.slice(WORKSPACE_DIRECTORY_PREFIX.length).startsWith('local.')))
+            throw new Error('Open your usual synced workspace once, then return to this note. Your local note is unchanged.');
+        return null;
+    }
+
+    async function resolveCurrentSyncTarget(source) {
+        if(!templateAccessAllowed(source)||!isPrivateWorkspace())return null;
+        const previous=await findExistingSyncContext(source);
+        if(!templateAccessAllowed(source))return null;
+        const target=previous||{hash:'QP2'+generateToken(),pending:true};
+        // Keep a newly allocated link across an uncertain first write. A retry
+        // uses the very same workspace; another document is never silently made.
+        if(!await bindPrivateSyncContext(source,target.hash,target.pending))throw new Error('Could not safely remember the sync connection. The note is still local only.');
+        return target;
+    }
+
+    async function confirmPrivateSyncContext(source,target) {
+        if(templateAccessAllowed(source))await bindPrivateSyncContext(source,target.hash,false).catch(()=>false);
     }
 
     // Explicit one-note transfer to a saved synced link. The dedicated Firebase
@@ -6260,9 +6304,9 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             const result=await awaitCloudWrite(transferDb.runTransaction(async tx=>{
                 const snap=await tx.get(ref);
                 if (!active || !sourceGuard()) throw new Error('The source changed before sync could finish.');
-                if (!snap.exists && !allowCreate) throw new Error('That saved workspace no longer exists. Choose another workspace or a new link.');
+                if (!snap.exists && !allowCreate) throw new Error('Your linked workspace no longer exists. Open an active synced workspace, then return to this note.');
                 const cloud=snap.exists?(snap.data()||{}):{};
-                if(cloud.burned || (cloud.expires_at && Number(cloud.expires_at)<=Date.now())) throw new Error('That workspace was burned or expired. Choose a different destination.');
+                if(cloud.burned || (cloud.expires_at && Number(cloud.expires_at)<=Date.now())) throw new Error('Your linked workspace was burned or expired. Open an active synced workspace, then return to this note.');
                 const tabs=cloud.tabs||{};
                 if(Object.hasOwn(tabs,id)) {
                     const prior=tabs[id];
@@ -6298,7 +6342,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 // Check the current, complete encrypted destination, not a stale local estimate.
                 const next={...cloud,tabs:{...tabs,[id]:wire},tab_order:order};
                 if(note.is_secret)next.locked_tabs={...(cloud.locked_tabs||{}),[id]:wire.lock_epoch};
-                if(new Blob([JSON.stringify(next)]).size+8192>MAX_WORKSPACE_BYTES)throw new Error('That synced workspace is too large. Choose another workspace or a separate link; the original is unchanged.');
+                if(new Blob([JSON.stringify(next)]).size+8192>MAX_WORKSPACE_BYTES)throw new Error('Your synced workspace is too full for this note. Free space in that workspace or open another synced workspace. The original is unchanged.');
                 tx.set(transferDb.collection('qp_receipts').doc(docId),{witness:secret+':'+generateCryptoRandom(24)});
                 const fields={['tabs.'+id]:wire,tab_order:order,last_writer:'transfer_'+generateCryptoRandom(12),updated_at:Date.now(),is_encrypted:true};
                 if(note.is_secret)fields['locked_tabs.'+id]=wire.lock_epoch;
@@ -6335,7 +6379,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             await navigateToWorkspace(hash,true);
         } catch(error) {
             safeSessionRemove('quickpad_open_foreign_note');
-            showToast(sourceMoved?'The note is synced. Open the chosen workspace from All notes or Switch workspace.':'The synced note is saved in the chosen workspace. Use Switch workspace to open it. Your local original is unchanged.', 'success',10000);
+            showToast(sourceMoved?'The note is synced. Open your linked workspace from All notes or Switch workspace.':'The synced note is saved in your linked workspace. Use Switch workspace to open it. Your local original is unchanged.', 'success',10000);
         }
         return true;
     }
@@ -6350,15 +6394,15 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         const source=currentToken;
         if(privateWorkspaceDialog?.open)privateWorkspaceDialog.close();
         try {
-            const chosen=await chooseSavedSyncDestination();
-            if(chosen===null || !templateAccessAllowed(source))return;
+            const target=await resolveCurrentSyncTarget(source);
+            if(!target || !templateAccessAllowed(source))return;
             if(!await flushCurrentNote() || !templateAccessAllowed(source))return;
             captureActiveEditorState();
             const note=tabsData[tid];
             if(!note || noteBurnAt[tid] || countdownInterval || timerMinutes)return;
             const revision=saveUiRevision;
             const raw=safeStorageGet('quickpad_cached_tabs_'+source,'');
-            const hash=chosen || ('QP2'+generateToken());
+            const hash=target.hash;
             // Recover the confirmed destination after a reload or failed navigation.
             if(!await rememberWorkspaceDirectoryLink(hash))throw new Error('Could not save the encrypted sync link. The note is still local only.');
             let stale=false;
@@ -6367,7 +6411,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
                 !noteBurnAt[tid]&&!countdownInterval&&!timerMinutes&&raw&&safeStorageGet('quickpad_cached_tabs_'+source,'')===raw;
             if(stale || !guard() || !snapshot.main || (note.is_secret&&!snapshot.main.encrypted_blob))throw new Error('The note changed or could not be saved safely. It is still local only.');
             const fingerprint=CryptoJS.SHA256(JSON.stringify([note.name,note.is_secret?(note.secret_pass?note.content:note.encrypted_blob):note.content,normalizeNoteMeta(note)])).toString();
-            const result=await appendToSavedSyncWorkspace(hash,snapshot.main,['copy',source,tid,fingerprint],'',guard,!chosen);
+            const result=await appendToSavedSyncWorkspace(hash,snapshot.main,['copy',source,tid,fingerprint],'',guard,target.pending);
+            await confirmPrivateSyncContext(source,target);
             // Changes during an acknowledgement, or an existing destination
             // that has been edited independently, must not erase local text.
             if(!guard() || (!result.created&&!result.exact)) {
@@ -8664,53 +8709,114 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         return true;
     }
 
+    let noteDeleteBusy=false, noteDeleteCommitActive=false;
+    function blankAfterDelete(tid){
+        const name=String(tabsData[tid]?.name||'');
+        return {id:generateToken(),tab:{name:name==='Untitled.txt'?'New note.txt':'Untitled.txt',content:'',is_encrypted:false}};
+    }
+    async function confirmSyncedNoteDeletion(tid,token,expectedName,blank){
+        const ref=liveWorkspaceRef();
+        if(!ref||!navigator.onLine)throw new Error('Reconnect before deleting this synced note. Nothing was removed.');
+        let active=true;
+        try{
+            return await awaitCloudWrite(db.runTransaction(async tx=>{
+                const snap=await tx.get(ref), data=snap.exists&&snap.data();
+                if(!active||!templateAccessAllowed(token)||!data||data.burned)throw new Error('The workspace is unavailable. No deletion confirmed.');
+                const serverTabs=data.tabs||{},serverTab=serverTabs[tid];
+                if(serverTab&&openTabName(serverTab.name)!==expectedName)throw new Error('The note was renamed on another device. Open it again before deleting.');
+                const remaining=Object.keys(serverTabs).filter(id=>id!==tid);
+                const replacement=remaining.length?null:blank;
+                const fields={tab_order:[...new Set([...(Array.isArray(data.tab_order)?data.tab_order:[]).filter(id=>remaining.includes(id)),...remaining,...(replacement?[replacement.id]:[])])],last_writer:myDeviceId,updated_at:Date.now()};
+                const del=firebase.firestore.FieldValue.delete();
+                if(serverTab)fields['tabs.'+tid]=del;
+                if(data.locked_tabs&&Object.hasOwn(data.locked_tabs,tid))fields['locked_tabs.'+tid]=del;
+                if(data.note_burn&&Object.hasOwn(data.note_burn,tid))fields['note_burn.'+tid]=del;
+                const clearView=key=>{
+                    if(!key)throw new Error('The shared link could not be verified. Nothing was deleted.');
+                    const viewId=deriveViewDocId(token,key);
+                    if(!viewId)throw new Error('The shared link could not be verified.');
+                    writeView(tx,db.collection('workspaces').doc(viewId),key,null);
+                };
+                if(data.note_views&&Object.hasOwn(data.note_views,tid)){
+                    const info=JSON.parse(openWorkspaceContent(data.note_views[tid]));
+                    clearView(info?.key);fields['note_views.'+tid]=del;
+                }
+                if(data.view_key)clearView(openWorkspaceContent(data.view_key));
+                if(replacement){
+                    const sealedName=sealTabName(replacement.tab.name),meta=sealNoteMetaRecord(normalizeNoteMeta(replacement.tab));
+                    if(!sealedName||!meta)throw new Error('Could not create a fresh blank note securely.');
+                    fields['tabs.'+replacement.id]={name:sealedName,content:'',meta,is_secret:false,lock_epoch:0,unlock_epoch:0};
+                }
+                authorizeEdit(tx);tx.update(ref,fields);
+                return {replacement};
+            }),CLOUD_WRITE_TIMEOUT_MS);
+        }finally{active=false;}
+    }
+
     async function performDeleteTab(tid) {
         if (isReadOnly || isBurnMode || isDuressUnlocked) {
             showToast("Cannot delete notes in Read-Only mode.", 'error');
             return;
         }
         if (!tid || !tabsData[tid]) return;
-        const wasNotesHomeOpen = notesHomeOpen;
-        const tabName = tabsData[tid].name || 'note.txt';
-        const token = currentToken;
-        const confirmed = await showCustomConfirm("Delete Note", `Are you sure you want to delete note "${tabName}"?`);
-        if (!confirmed || !tabsData[tid] || !canRestoreBackup(token)) return;
-        qpEditorHistory.delete(tid);
+        const wasNotesHomeOpen=notesHomeOpen, tabName=tabsData[tid].name||'note.txt',token=currentToken;
+        const confirmed=await showCustomConfirm('Delete Note',`Are you sure you want to delete note "${tabName}"? Copies and backups may remain.`);
+        if(!confirmed||!tabsData[tid]||!templateAccessAllowed(token))return;
+        if(noteDeleteBusy)return;
+        noteDeleteBusy=true;
+        const synced=!!liveDocId;
+        let relayConfirmed=false;
+        try{
+            if(!await flushCurrentNote()||!templateAccessAllowed(token)||!tabsData[tid])throw new Error('Save your changes before deleting this note.');
+            const blank=blankAfterDelete(tid);
+            let replacement=null;
+            if(synced){
+                if(!navigator.onLine||!db||isSavingWorkspace||dirtyTabIds.size||metadataDirtyTabIds.size||tabsContentDirty||isTabOrderDirty)
+                    throw new Error('Wait for encrypted sync before deleting this note. It is still saved.');
+                showToast('Deleting synced note…','info',3000);
+                if(cloudSaveUncertain)await awaitCloudWrite(db.waitForPendingWrites(),CLOUD_WRITE_TIMEOUT_MS);
+                if(!templateAccessAllowed(token)||!navigator.onLine||isSavingWorkspace||dirtyTabIds.size||metadataDirtyTabIds.size)throw new Error('Wait for encrypted sync, then retry.');
+                noteDeleteCommitActive=true;
+                const result=await confirmSyncedNoteDeletion(tid,token,tabName,blank);
+                relayConfirmed=true;replacement=result.replacement;
+                if(!templateAccessAllowed(token))return;
+            }else if(Object.keys(tabsData).length===1)replacement=blank;
 
-        clearTabRemoteActivity(tid);
-        deletedTabIds.add(tid);
-        delete tabsData[tid];
-        dirtyTabIds.add(tid);
-        metadataDirtyTabIds.delete(tid);
-        if (noteBurnAt[tid] !== undefined) {
-            delete noteBurnAt[tid];
-            noteBurnDirty = true;
-        }
-        reportNoteViewRevocation(tid);
-        isTabOrderDirty = true;
-        tabOrder = tabOrder.filter(id => id !== tid);
-        ensureTabOrder();
-        tabsContentDirty = true;
-        if (tid === activeTabId) {
-            activeTabId = tabOrder[0] || null;
-            if (!activeTabId) {
-                activeTabId = generateToken();
-                tabsData[activeTabId] = { name: 'main.txt', content: '', is_encrypted: false };
-                tabOrder = [activeTabId];
-                dirtyTabIds.add(activeTabId);
+            const next={...tabsData};delete next[tid];if(replacement&&!next[replacement.id])next[replacement.id]=replacement.tab;
+            // Do not mutate the local editor until its proposed checkpoint is
+            // safely stored; a quota failure leaves the original intact.
+            if(!synced){
+                const snapshot=buildTabsSnapshotCore(next,false);
+                if(Object.values(snapshot).some(t=>t.is_secret&&!t.encrypted_blob))throw new Error('Could not safely save the remaining notes.');
+                const sealed=sealWorkspaceContent(JSON.stringify(snapshot));
+                if(!sealed||!safeStorageSet('quickpad_cached_tabs_'+token,'QP_LC_ENC1:'+sealed))throw new Error('Local storage is full. The note was not deleted.');
+                ++tabsCacheWriteGeneration;
             }
-            switchTab(activeTabId, true);
-        }
-        updateMultiPaneSelectors();
-        broadcastLocalSync({
-            type: 'tabs_structure',
-            tabs: tabsData,
-            tab_order: tabOrder,
-            senderId: myDeviceId
-        });
-        saveWorkspace();
-        showToast("Note deleted", 'info');
-        if (wasNotesHomeOpen) setNotesHome(true);
+            qpEditorHistory.delete(tid);clearTabRemoteActivity(tid);deletedTabIds.add(tid);
+            delete tabsData[tid];dirtyTabIds.delete(tid);metadataDirtyTabIds.delete(tid);delete noteBurnAt[tid];delete noteViews[tid];
+            for(const cache of [lastSyncedServerTabs,lastRemoteTabs,lastRemoteWasOwnSave,previousOwnSaveBases,editBaseTabs,lastMergedRemoteKeys,lastSentBodyKeys,lastSentByMeTabs,lastWireCiphertext,lastLockManifest,lastSentBurnManifest])delete cache[tid];
+            noteViewGenerations[tid]=(noteViewGenerations[tid]||0)+1;
+            if(replacement&&!tabsData[replacement.id])tabsData[replacement.id]=replacement.tab;
+            tabOrder=tabOrder.filter(id=>id!==tid);ensureTabOrder();
+            if(tid===activeTabId||!tabsData[activeTabId]){
+                activeTabId=tabOrder[0]||null;
+                if(activeTabId)await switchTab(activeTabId,true,true);
+                else if(editor)editor.value='';
+            }
+            updateMultiPaneSelectors();
+            broadcastLocalSync({type:'tabs_structure',tabs:tabsData,tab_order:tabOrder,senderId:myDeviceId});
+            if(synced){
+                const cached=persistTabsCacheSync(token);
+                if(!dirtyTabIds.size&&!metadataDirtyTabIds.size&&!tabsContentDirty&&!isTabOrderDirty){cloudSaveUncertain=false;cloudSaveCheckpoint={token,revision:saveUiRevision};setSaveStatus('settled');}
+                if(viewKey)publishViewSnapshot().then(ok=>{if(!ok&&canRestoreBackup(token))showToast('The note was deleted. Reopen Share to refresh the workspace read-only link.', 'info',8000);}).catch(()=>{});
+                if(!cached)showToast('Deleted from sync. Local storage could not be refreshed; reconnect before reopening.','warning',8000);
+                else showToast(replacement?'Note deleted. A fresh blank note is ready.':'Note deleted from sync.','success');
+            }else showToast(replacement?'Note deleted. A fresh blank note is ready.':'Note deleted.','success');
+            if(wasNotesHomeOpen)setNotesHome(true);
+        }catch(error){
+            showToast(relayConfirmed?'Remote deletion was confirmed, but local refresh failed. Reopen the workspace.':error?.code==='qp/cloud-timeout'?'Deletion is not confirmed. Reconnect and check the note; the relay may finish this request.':(error.message||'Deletion could not be confirmed. Reconnect and check the note.'),'error',9000);
+        }finally{noteDeleteCommitActive=false;noteDeleteBusy=false;
+            if(templateAccessAllowed(token)&&(dirtyTabIds.size||metadataDirtyTabIds.size||tabsContentDirty||isTabOrderDirty))scheduleWorkspaceSave();}
     }
 
     // ==================================================================
@@ -9339,8 +9445,6 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         clearForeignLibrary();
         closeWorkspaceSwitcher();
         if (document.getElementById('burn-link-modal')?.classList.contains('hidden') === false) closeBurnLinkModal();
-        const syncDialog=document.getElementById('sync-destination-dialog');
-        if(syncDialog?.open)syncDialog.close();
         if (ptDialog.open) ptDialog.close();
         scrubPersonalTemplateManager();
         const noteDialog = document.getElementById('note-mode-dialog');
@@ -10076,6 +10180,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     },{capture:true,passive:true});
     let foreignLibraryRows = [], foreignLibraryGeneration = 0, foreignLibraryTimer = null;
     function clearForeignLibrary() {
+        if(document.getElementById('foreign-note-options')?.classList.contains('hidden')===false)closeForeignOptions();
         ++foreignLibraryGeneration;
         if (foreignLibraryTimer) clearTimeout(foreignLibraryTimer);
         foreignLibraryTimer = null;
@@ -10174,7 +10279,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     async function finishForeignCardAction(requested) {
         const token = currentToken, tid = requested.tid;
-        if (requested.token !== token || !['menu','pin','favorite','restore'].includes(requested.action)) return;
+        if (requested.token !== token || !['menu','pin','favorite','restore','command','delete'].includes(requested.action)) return;
         // On a synced workspace, wait briefly for the first snapshot, so a stale
         // cached card cannot cause an action against a note removed elsewhere.
         if (!isPrivateWorkspace() && liveDocId && navigator.onLine) {
@@ -10186,13 +10291,28 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         }
         if (token !== currentToken || !workspaceLinkAllowed() || !notesHomeOpen || !Object.hasOwn(tabsData,tid)) return;
         const tab = tabsData[tid];
+        if (requested.action === 'delete') { await performDeleteTab(tid); return; }
+        if (requested.action === 'command') {
+            const allowed=new Set(['nmp-storage','nmp-download','nmp-template','nmp-share','nmp-burn','nmp-rename','nmp-lock','nmp-archive']);
+            if(!allowed.has(requested.desired))return;
+            const target=document.getElementById(requested.desired);
+            libraryView=tab.archived?'archive':'all';notesHomeSearch.value='';notesHomeLabelFilter='';
+            if(tab.pinned)safeStorageSet('quickpad_pinned_collapsed','no');
+            renderNotesHome();
+            const anchor=Array.from(notesHomeGroups.querySelectorAll('.nh-card[data-tid]')).find(c=>c.dataset.tid===tid)?.querySelector('.nh-card-menu');
+            if(!anchor)return showToast('Open this note to use its options.', 'info');
+            openNoteMetaPopover(tid,anchor);
+            if(target&&!target.disabled&&!target.hidden)target.click();
+            else closeNoteMetaPopover();
+            return;
+        }
         if (requested.action === 'menu') {
             libraryView = tab.archived ? 'archive' : 'all';
             notesHomeSearch.value = ''; notesHomeLabelFilter = '';
             if (tab.pinned) safeStorageSet('quickpad_pinned_collapsed','no');
             renderNotesHome();
             const anchor = Array.from(notesHomeGroups.querySelectorAll('.nh-card[data-tid]')).find(card=>card.dataset.tid===tid)?.querySelector('.nh-card-menu');
-            if (anchor) { anchor.scrollIntoView({block:'nearest'}); openNoteMetaPopover(tid,anchor); }
+            if (anchor) { anchor.scrollIntoView({block:'nearest',behavior:'instant'}); await new Promise(r=>setTimeout(r,90)); if(currentToken===token&&workspaceLinkAllowed()&&notesHomeOpen&&anchor.isConnected)openNoteMetaPopover(tid,anchor); }
         } else if (requested.action === 'pin' && !tab.archived && typeof requested.desired === 'boolean') {
             if (requested.desired) safeStorageSet('quickpad_pinned_collapsed','no');
             updateNoteMeta(tid,{pinned:requested.desired});
@@ -10208,6 +10328,56 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         }
     }
 
+    // Foreign summaries stay read-only until an action requiring the origin is
+    // chosen. Merely opening the menu shouldn't switch workspace or reload.
+    const foreignOptions=document.getElementById('foreign-note-options');
+    let foreignOptionsAnchor=null;
+    function closeForeignOptions(focus=false){
+        const anchor=foreignOptionsAnchor;foreignOptionsAnchor=null;
+        foreignOptions?.classList.add('hidden');
+        foreignOptions?.querySelector('#foreign-note-actions')?.replaceChildren();
+        if(foreignOptions)foreignOptions.querySelector('#foreign-note-title').textContent='Note options';
+        if(focus&&anchor?.isConnected)anchor.focus({preventScroll:true});
+    }
+    function openForeignOptions(row,anchor){
+        if(!foreignOptions||!workspaceLinkAllowed()||!notesHomeOpen)return;
+        closeNoteMetaPopover();closeForeignOptions();
+        const fresh=foreignCachedRows(row).find(r=>r.tid===row.tid);
+        if(!fresh)return showToast('This note is no longer in the library. Refresh and try again.','warning');
+        foreignOptionsAnchor=anchor;
+        foreignOptions.querySelector('#foreign-note-title').textContent=fresh.title;
+        const list=foreignOptions.querySelector('#foreign-note-actions');
+        const add=(label,action,desired=null,danger=false)=>{
+            const b=document.createElement('button');b.type='button';b.className='nmp-row'+(danger?' nmp-row-danger':'');b.textContent=label;
+            b.dataset.foreignAction=action;b.addEventListener('click',()=>{closeForeignOptions();openForeignNote(fresh,action,desired);});list.append(b);
+        };
+        add('↗ Open note','open');
+        if(!fresh.archived){add(fresh.pinned?'📌 Unpin note':'📌 Pin note','pin',!fresh.pinned);
+            const fav=fresh.labels.some(isFavorite);add(fav?'☆ Remove from favorites':'★ Favorite note','favorite',!fav);}
+        add(fresh.archived?'▣ Restore to active notes':'▣ Archive note',fresh.archived?'restore':'command',fresh.archived?null:'nmp-archive');
+        if(fresh.local)add('⇄ Sync note','command','nmp-storage');
+        add('↓ Download note','command','nmp-download');
+        if(!fresh.protected&&!fresh.name.endsWith('.draw'))add('▤ Save as personal template','command','nmp-template');
+        add('✏ Rename note','command','nmp-rename');add(fresh.protected?'🔑 Unlock note':'🔒 Lock note','command','nmp-lock');
+        if(!fresh.local)add('🔗 Share view link','command','nmp-share');
+        add('🔥 Set burn timer','command','nmp-burn');
+        add('🎨 Colors, labels & notebooks','menu');
+        add('🗑 Delete note','delete',null,true);
+        foreignOptions.classList.remove('hidden');
+        positionNoteMetaPopover(anchor,foreignOptions);
+        foreignOptions.querySelector('#foreign-note-close').focus({preventScroll:true});
+    }
+    document.getElementById('foreign-note-close')?.addEventListener('click',()=>closeForeignOptions(true));
+    document.addEventListener('pointerdown',event=>{
+        if(!foreignOptionsAnchor||foreignOptions?.contains(event.target)||event.target.closest?.('.nh-card-menu'))return;
+        closeForeignOptions();
+    });
+    document.addEventListener('keydown',event=>{
+        if(event.key==='Escape'&&foreignOptionsAnchor){event.preventDefault();event.stopImmediatePropagation();closeForeignOptions(true);}
+    },true);
+    window.addEventListener('resize',()=>closeForeignOptions());
+    notesHomeEl?.addEventListener('scroll',()=>closeForeignOptions(),{passive:true});
+
     function buildForeignNoteCard(row) {
         const card = document.createElement('article');
         card.className = 'nh-card nh-foreign-card';
@@ -10220,7 +10390,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         const icon=document.createElement('span');icon.className='nh-card-icon';icon.textContent=row.protected?'🔒':row.name.endsWith('.draw')?'🎨':'📝';icon.setAttribute('aria-hidden','true');
         const title=document.createElement('h3');title.className='nh-card-title';title.textContent=row.title;
         const menu=document.createElement('button');menu.type='button';menu.className='nh-card-menu';menu.textContent='⋯';menu.title='Note options';menu.setAttribute('aria-label','Options for '+row.title);menu.setAttribute('aria-haspopup','dialog');
-        menu.addEventListener('click',e=>{e.stopPropagation();openForeignNote(row,'menu');});
+        menu.addEventListener('click',e=>{e.stopPropagation();openForeignOptions(row,menu);});
         top.append(icon,title,menu);
         const preview=document.createElement('p');preview.className='nh-card-preview';
         preview.textContent=row.protected?'Protected note · open to unlock':row.local?(row.preview||'Empty note'):'Last saved · open to check sync';
@@ -10992,18 +11162,18 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
         }
     }
 
-    function positionNoteMetaPopover(anchor) {
-        if (!noteMetaPopover || !anchor) return;
+    function positionNoteMetaPopover(anchor, popover = noteMetaPopover) {
+        if (!popover || !anchor) return;
         const isSheet = window.innerWidth <= 680;
-        noteMetaPopover.classList.toggle('nmp-sheet', isSheet);
-        noteMetaPopover.style.left = '';
-        noteMetaPopover.style.top = '';
-        noteMetaPopover.style.bottom = '';
+        popover.classList.toggle('nmp-sheet', isSheet);
+        popover.style.left = '';
+        popover.style.top = '';
+        popover.style.bottom = '';
         if (isSheet) return;
 
         const rect = anchor.getBoundingClientRect();
-        const width = noteMetaPopover.offsetWidth || 292;
-        const height = noteMetaPopover.offsetHeight || 380;
+        const width = popover.offsetWidth || 292;
+        const height = popover.offsetHeight || 380;
         let left = rect.right - width;
         let top = rect.bottom + 6;
         if (left < 8) left = 8;
@@ -11012,8 +11182,8 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             const above = rect.top - height - 6;
             top = above > 8 ? above : Math.max(8, window.innerHeight - height - 8);
         }
-        noteMetaPopover.style.left = Math.round(left) + 'px';
-        noteMetaPopover.style.top = Math.round(top) + 'px';
+        popover.style.left = Math.round(left) + 'px';
+        popover.style.top = Math.round(top) + 'px';
     }
 
     function renderNoteMetaPopover() {
@@ -11212,6 +11382,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
 
     function openNoteMetaPopover(tid, anchor) {
         if (!noteMetaPopover || !tabsData[tid]) return;
+        closeForeignOptions();
         noteMetaPopoverTabId = tid;
         bookInput.value = '';
         nmpLabelInput.value = '';
@@ -12157,13 +12328,14 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             changingWorkspace = true;
             try {
                 if (!await flushCurrentNote() || !templateAccessAllowed(token)) return false;
-                const destination=privateMode?'':await chooseSavedSyncDestination();
-                if(destination===null || !templateAccessAllowed(token))return false;
                 const newTab={name,content,is_encrypted:false,updated_at:Date.now()};
-                if(destination){
+                if(!privateMode){
+                    const target=await resolveCurrentSyncTarget(token);
+                    if(!target||!templateAccessAllowed(token))return false;
                     const operation=generateCryptoRandom(24);
-                    const result=await appendToSavedSyncWorkspace(destination,newTab,['new',token,operation],dailyDay,()=>templateAccessAllowed(token));
-                    return await navigateAfterNoteTransfer(destination,result);
+                    const result=await appendToSavedSyncWorkspace(target.hash,newTab,['new',token,operation],dailyDay,()=>templateAccessAllowed(token),target.pending);
+                    await confirmPrivateSyncContext(token,target);
+                    return await navigateAfterNoteTransfer(target.hash,result);
                 }
                 const hash = stageWorkspaceSnapshot({ main: newTab }, privateMode, ['main'], true, dailyDay);
                 await navigateToWorkspace(hash, true);
@@ -12621,7 +12793,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
             captureActiveEditorState();
             return !backupExportBusy && !document.querySelector('#screen-lock[open]') &&
                 !debounceTimeout && !saveMaxWaitTimer && !pendingSaveAfterCurrent && !changingWorkspace &&
-                !isTabOrderDirty && !isPollsDirty && !noteBurnDirty &&
+                !isTabOrderDirty && !isPollsDirty && !noteBurnDirty && !noteDeleteBusy &&
                 !tabsContentDirty && dirtyTabIds.size === 0 && metadataDirtyTabIds.size === 0 && !isSavingWorkspace && !document.querySelector('.modal:not(.hidden), dialog[open]');
         } catch (e) { return false; }
     };
@@ -12630,7 +12802,7 @@ document.getElementById("pass").onkeydown=(e)=>{if(e.key==="Enter")unlock();};
     async function saveWorkspace() {
         if (debounceTimeout) { clearTimeout(debounceTimeout); debounceTimeout = null; }
         if (saveMaxWaitTimer) { clearTimeout(saveMaxWaitTimer); saveMaxWaitTimer = null; }
-        if (workspaceBurnInFlight || isReadOnly || isBurnMode || isDuressUnlocked) return;
+        if (workspaceBurnInFlight || noteDeleteCommitActive || isReadOnly || isBurnMode || isDuressUnlocked) return;
         if (!currentToken || !editor) return;
 
         if (!activeTabId || !tabsData[activeTabId]) {
